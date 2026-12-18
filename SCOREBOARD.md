@@ -6,19 +6,29 @@ texts and the user's truth files. A blank cell means there is nothing to count y
 | project | rooms within 5 % of area text: as read | after the snap | storeys with a level mark; count right | facade openings matched | v1 corrections that hold | views accepted by judges | $ | min |
 |---|---|---|---|---|---|---|---|---|
 | real13 | 53 of 59 | 51 of 59 | 7 of 8; count right no (8 vs 9) | 74 of 83 | 0 of 0 (4 untestable) | 0 of 2 | 0.90 | 74 |
-| real19 | not read yet |  |  |  |  |  |  |  |
+| real19 | 59 of 62 | 59 of 62 | 0 of 4; count right | 0 of 0 | 0 of 0 (1 untestable) |  |  |  |
 | real10 | 1 of 1 | 1 of 1 | 10 of 10; count right yes | 112 of 206 | 41 of 73 (57 untestable) | 1 of 1 | 0.90 | 74 |
 | real02 | not read yet |  |  |  |  |  |  |  |
 | real04 | not read yet |  |  |  |  |  |  |  |
-| real06 | not read yet |  |  |  |  |  |  |  |
+| real06 | 12 of 12 | 12 of 12 | 2 of 2; count right no (2 vs 4) | 20 of 21 | 1 of 1 (8 untestable) |  |  |  |
 | real26 | not read yet |  |  |  |  |  |  |  |
-| real17 | not read yet |  |  |  |  |  |  |  |
-| real15 | not read yet |  |  |  |  |  |  |  |
-| real07 | not read yet |  |  |  |  |  |  |  |
+| real17 | 55 of 55 | 55 of 55 | 6 of 6; count right no (6 vs 8) | 58 of 59 | 0 of 0 (9 untestable) |  |  |  |
+| real15 | 28 of 30 | 27 of 30 | 2 of 2; count right no (2 vs 4) | 38 of 41 | 2 of 3 (2 untestable) |  |  |  |
+| real07 | 12 of 17 | 13 of 17 | 0 of 2; count right | 14 of 22 | 4 of 6 (12 untestable) |  |  |  |
 
 real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
 
+real19: v1 corrections failed none; untestable C0025.
+
 real10: v1 corrections failed C0017 room x1, C0020 room x2, C0028 room x1, C0032 window x6, C0034 door x7, C0040 door x7, C0043 door x7, C0086 window x1; untestable C0018, C0019, C0021, C0023, C0024, C0031, C0033, C0034, C0035, C0036, C0037, C0041, C0042, C0055, C0066, C0067, C0068, C0069, C0070, C0085, C0087, C0089, C0091, C0093, C0094.
+
+real06: v1 corrections failed none; untestable C0022, C0061, C0062, C0064, C0065, C0100.
+
+real17: v1 corrections failed none; untestable C0029, C0030, C0038, C0039.
+
+real15: v1 corrections failed C0098 opening x1; untestable C0073, C0079.
+
+real07: v1 corrections failed C0044 room x1, C0047 door x1; untestable C0002, C0010, C0012, C0045, C0047, C0048, C0049, C0050, C0051, C0053, C0080, C0083.
 
 How the columns are counted:
 
