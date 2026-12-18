@@ -381,3 +381,15 @@ def test_a_room_that_reaches_the_outline_still_gets_a_continuous_outer_wall(brie
     assert len(walls.interiors) == 1 and walls.interiors[0].bounds == pytest.approx((-4.8, -3.8, 4.8, 3.8), abs=1e-6)
     room = next(r for r in m.rooms if r["storey"] == "S0")
     assert room["polygon"].area == pytest.approx(9.6 * 7.6, abs=0.01)           # cameras get the clipped room
+
+
+def test_an_opening_where_two_rooms_touch_has_no_glass_or_frame_and_a_note(brief):
+    b = copy.deepcopy(brief)
+    st = b["storeys"][0]
+    st["rooms"][1]["outline"] = [[600, 25], [975, 25], [975, 775], [600, 775]]   # the salon's and the kitchen's outlines touch
+    st["openings"][0]["at"] = [[600, 300], [600, 390]]                              # D1 sits in no wall
+    m = recipe.build(b)
+    assert not [p for p in m.prisms if p["id"] == "ZEMİN KAT:D1" or str(p["id"]).endswith(":D1")]
+    assert any("opening without a wall" in n and "D1" in n for n in m.notes)
+    assert not any("W1" in n for n in m.notes)                                      # a window in a real wall is built
+    assert [p for p in m.prisms if str(p["id"]).endswith(":W1")]

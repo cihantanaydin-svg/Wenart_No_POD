@@ -1,14 +1,17 @@
 """Snap room outlines and opening ends onto the DWG's drawn segments. Geometry only, no reading rules.
 
 An edge of a room outline moves onto a drawn line that is nearly parallel to it, overlaps it and lies within
-TOL_M. Lines that lie close together are told apart by the room's `area_text` (the choice that brings the room's
-area closest), without one by the candidate nearest the room's inside. New corners are the intersections of the
+NEAR_M of the edge as read. Lines that lie close together are told apart by the room's `area_text` (the choice that
+brings the room's area closest); without one the nearest line wins. A snapped room whose area is under 70 % or over
+130 % of its area as read stays as read. A room or opening the reader settled in the second look (`second_look.json`,
+verdict corrected or kept) is not snapped. New corners are the intersections of the
 snapped edges. Opening ends move to the nearest segment end along their wall line.
 
 A room edge never snaps onto a line that lies on or outside the storey outline, or closer than INSET_M inside it (that
 is the facade wall's outer face); and the snapped room is never further from its area text than the room as read.
 A sheet the reader split into parts (s03b, s03c) has no segments file of its own: its parent's (s03) serves.
 """
+import json
 import math
 import re
 from pathlib import Path
@@ -16,7 +19,9 @@ from pathlib import Path
 import numpy as np
 from shapely.geometry import Point, Polygon
 
-TOL_M = 0.30        # how far a corner or edge may move
+TOL_M = 0.30        # how far a corner may move
+NEAR_M = 0.15       # how far an edge may move from where it was read
+KEEP_AREA = (0.70, 1.30)   # a snapped room outside this share of its area as read is thrown away
 ANGLE_DEG = 6.0     # "nearly parallel"
 GAP_M = 0.005       # lines closer than this are one line
 MIN_SUPPORT = 0.25  # a line must cover this share of the edge
@@ -102,6 +107,7 @@ def snap_ring(sheet, ring, area_text, unit_m, outline=None):
     pts = np.asarray(ring, float)
     n = len(pts)
     tol = TOL_M / unit_m
+    near = NEAR_M / unit_m
     ccw = signed_area(pts) > 0
     x0, y0 = pts.min(0) - tol
     x1, y1 = pts.max(0) + tol
@@ -124,7 +130,9 @@ def snap_ring(sheet, ring, area_text, unit_m, outline=None):
         d = d / L
         read.append((a, d))
         nrm = np.array([-d[1], d[0]]) if ccw else np.array([d[1], -d[0]])
-        cands.append(edge_candidates(sheet, ids, S, a, b, nrm, tol, GAP_M / unit_m, inside) if len(S) else [])
+        cands.append(edge_candidates(sheet, ids, S, a, b, nrm, near, GAP_M / unit_m, inside) if len(S) else [])
+    if not area_text:                        # nothing to tell lines apart: the nearest one
+        cands = [[min(c, key=lambda x: abs(x["offset"]))] if c else [] for c in cands]
     choice = [0 if c else None for c in cands]
 
     def build(ch):
@@ -158,6 +166,10 @@ def snap_ring(sheet, ring, area_text, unit_m, outline=None):
             if miss(ch) <= was + 1e-9:
                 choice = ch
                 break
+    if any(c is not None for c in choice):   # a snap that changes the room's size that much is a wrong line
+        was, now = Polygon(pts).area, Polygon(build(choice)).area
+        if was <= 0 or not (KEEP_AREA[0] <= now / was <= KEEP_AREA[1]):
+            choice = [None] * n
     new = build(choice)
     info = [{"snapped": c is not None, "n_lines": len(cands[i]),
              "offset_m": round(cands[i][c]["offset"] * unit_m, 4) if c is not None else None,
@@ -216,8 +228,18 @@ def _sheet_of(ingest_dir, sid):
     return None
 
 
-def snap(brief, ingest_dir):
+def settled_items(read_dir):
+    """{(room | opening, storey, id)} the reader settled in the second look (last verdict corrected or kept)."""
+    f = Path(read_dir) / "second_look.json" if read_dir else None
+    last = {}
+    for v in (json.loads(f.read_text(encoding="utf-8")) if f and f.exists() else []):
+        last[tuple(v["key"])] = v["verdict"]
+    return {k for k, v in last.items() if v in ("corrected", "kept")}
+
+
+def snap(brief, ingest_dir, read_dir=None):
     """Snaps the brief in place. Returns a report: per room the edge infos, and what found no line."""
+    done = settled_items(read_dir)
     unit_m = brief["unit_m"]
     rep = {"rooms": [], "openings": [], "unsnapped": []}
     sheets = {}
@@ -231,6 +253,9 @@ def snap(brief, ingest_dir):
         for ri, room in enumerate(st.get("rooms", [])):
             path = f"storeys[{si}].rooms[{ri}]"
             n = len(room["outline"])
+            if ("room", st["name"], room["id"]) in done:
+                rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * n})
+                continue
             if sh is None:
                 rep["unsnapped"].append({"path": path, "reason": f"no segments file for {sid}"})
                 rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * n})
@@ -239,9 +264,12 @@ def snap(brief, ingest_dir):
             room["outline"] = new
             _add_handles(room, [h for e in info for h in e["handles"]], sid)
             rep["rooms"].append({"path": path, "edges": info})
-            rep["unsnapped"] += [{"path": f"{path}.outline[{i}]", "reason": "no line within 0.30 m"} for i, e in enumerate(info) if not e["snapped"]]
+            rep["unsnapped"] += [{"path": f"{path}.outline[{i}]", "reason": "no line within 0.15 m"} for i, e in enumerate(info) if not e["snapped"]]
         for oi, op in enumerate(st.get("openings", [])):
             path = f"storeys[{si}].openings[{oi}]"
+            if ("opening", st["name"], op["id"]) in done:
+                rep["openings"].append({"path": path, "ends_snapped": [False, False]})
+                continue
             if sh is None:
                 rep["unsnapped"].append({"path": path, "reason": f"no segments file for {sid}"})
                 continue

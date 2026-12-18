@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 
 from shapely import affinity, constrained_delaunay_triangles
-from shapely.geometry import MultiPolygon, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
@@ -46,6 +46,7 @@ class Model:
     street_side: str | None = None
     origin: tuple = (0.0, 0.0)
     storeys: list = field(default_factory=list)    # {name, level, z1, footprint}
+    notes: list = field(default_factory=list)      # what the build left out, in words
 
 
 def build(brief: dict) -> Model:
@@ -118,6 +119,9 @@ def build(brief: dict) -> Model:
         cuts = []
         for o in p.get("openings") or []:
             c, ps, rec = _opening(o, Pof(s), level, zt, zmax, name, s["height"])
+            if not _cuts_wall(c, rec, walls):   # the outlines touch here: no wall, so no glass or frame in the air
+                m.notes.append(f"opening without a wall: {name}:{o['id']}")
+                c, ps = {**c, "rect": Polygon(), "span": False}, []
             cuts.append(c)
             out.extend(ps)
             m.openings.append(rec)
@@ -324,6 +328,20 @@ def _opening(o, P, level, zt, zmax, storey, height):
     rec = {"id": o["id"], "kind": kind, "storey": storey, "mid": mid, "width": w, "z0": cut["z0"], "z1": cut["z1"],
            "rooms": o.get("rooms") or [], "inferred": inferred, "dir": d, "shape": shape, "span": span}
     return cut, parts, rec
+
+
+def _cuts_wall(cut, rec, walls, samples=20):
+    """True when the opening's cut removes wall material along most (over half) of its span."""
+    if walls is None or walls.is_empty:
+        return False
+    (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
+    cutwall, hit = walls.intersection(cut["rect"]), 0
+    for k in range(samples):
+        t = w * ((k + 0.5) / samples - 0.5)
+        x, y = mx + dx * t, my + dy * t
+        across = LineString([(x - dy * CUT_HALF_DEPTH, y + dx * CUT_HALF_DEPTH), (x + dy * CUT_HALF_DEPTH, y - dx * CUT_HALF_DEPTH)])
+        hit += cutwall.intersects(across)
+    return hit > samples / 2
 
 
 def _plane(sa, za, sb, zb, mid, d):
