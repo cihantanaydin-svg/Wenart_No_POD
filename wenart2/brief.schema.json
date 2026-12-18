@@ -123,7 +123,8 @@
       "required": ["form"],
       "unevaluatedProperties": false,
       "properties": {
-        "form": {"enum": ["flat", "terrace", "gable", "hip", "shed", "mansard"]},
+        "form": {"enum": ["flat", "terrace", "gable", "hip", "shed", "mansard", "barrel"]},
+        "rise": {"type": ["number", "null"], "description": "barrel roofs: m, the height of the arc above the eaves"},
         "pitch": {"type": ["number", "null"], "description": "degrees"},
         "overhang": {"type": ["number", "null"], "description": "m"},
         "parapet": {"type": ["number", "null"], "description": "m, for flat and terrace roofs"},
