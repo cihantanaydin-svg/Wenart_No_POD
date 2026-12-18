@@ -253,3 +253,89 @@ def test_an_edit_model_can_work_over_an_earlier_render(guide):
     r = views.paint_view(c, guide, "p", seeds=1, model="klein", guide_input="render:zimage", tag="zk")
     assert c.controls[0].shape[:2] == (368, 480) and int(c.controls[0][0, 0, 0]) == 150 and r["guide"] == "render:zimage"
     assert (guide / "render_zk.png").is_file()
+
+
+# ------------------------------------------------------------------ --check / --ingest: the fronts in view
+
+def _corner_build(tmp_path):
+    """A build with one exterior view at a corner (it faces E_down and E_right), the brief with words, check.json, an ingest folder."""
+    brief = json.loads((FIX / "house.json").read_text())
+    side = lambda word, sheet, text: {"side": word, "sheet": sheet, "openings": [], "details": text,
+                                       "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}
+    brief["facade"] = {"bands": [], "sides": [side("south", "E_down", "Two fluted columns."), side("east", "E_right", "Arched windows."),
+                                              side("north", "E_up", "Plain rendered walls.")]}
+    cam = {"id": "ext_a", "kind": "exterior", "position": [6.0, -10.0, 1.6], "target": [0.0, 0.0, 4.0]}
+    build = tmp_path / "build"
+    (build / "views" / "ext_a").mkdir(parents=True)
+    lines_png(build / "views" / "ext_a" / "lines.png")
+    (build / "cameras.json").write_text(json.dumps([cam]))
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    check = tmp_path / "check"
+    check.mkdir()
+    (check / "check.json").write_text(json.dumps({"facade": {"sides": {s: {"plan_side": p} for s, p in
+                                                                        (("E_down", "down"), ("E_right", "right"), ("E_up", "up"))}}}))
+    ingest = tmp_path / "ingest"
+    ingest.mkdir()
+    for i, sheet in enumerate(("E_down", "E_right", "E_up")):
+        (ingest / f"{sheet}.json").write_text("{}")
+        Image.fromarray(np.full((40, 60, 3), 50 + i * 60, np.uint8)).save(ingest / f"{sheet}.png")
+    Image.fromarray(np.full((50, 70, 3), 90, np.uint8)).save(tmp_path / "mine.png")
+    return build, check, ingest
+
+
+def _args(tmp_path, build, check, ingest, *more):
+    return [str(build), "--brief", str(tmp_path / "brief.json"), "--style", "late sun", "--check", str(check), "--ingest", str(ingest), *more]
+
+
+def test_dry_run_prints_the_fronts_words_and_the_reference_files(tmp_path, capsys):
+    build, check, ingest = _corner_build(tmp_path)
+    assert views.main(_args(tmp_path, build, check, ingest, "--model", "klein", "--dry-run")) == 0
+    out = capsys.readouterr().out
+    assert "Front 1: Two fluted columns. Front 2: Arched windows." in out and "The other images are the architect's elevations" in out
+    assert out.index(f"ref: {ingest / 'E_down.png'}") < out.index(f"ref: {ingest / 'E_right.png'}") and "E_up" not in out
+    assert views.main(_args(tmp_path, build, check, ingest, "--model", "zimage", "--dry-run")) == 0
+    out = capsys.readouterr().out
+    assert "Front 1: Two fluted columns" in out and "The other images" not in out and "ref:" not in out     # Z-Image: words only
+
+
+def test_an_edit_model_gets_the_guide_then_its_ref_then_the_elevations_and_zimage_gets_none(tmp_path, monkeypatch):
+    from wenart2.paint import client as client_mod
+    build, check, ingest = _corner_build(tmp_path)
+    fake = RefClient([100])
+    fake.wait_ready = lambda: {}
+    monkeypatch.setattr(client_mod.PaintClient, "from_pod_json", classmethod(lambda cls, path=None, **kw: fake))
+    monkeypatch.setattr(views, "kept", lambda lines, img: 0.5)
+    Image.fromarray(np.full((368, 480, 3), 200, np.uint8)).save(build / "views" / "ext_a" / "clay.png")
+    args = _args(tmp_path, build, check, ingest, "--seeds", "1", "--input", "clay", "--ref", f"ext_a={tmp_path / 'mine.png'}")
+    assert views.main(args + ["--model", "klein"]) == 0
+    call = fake.calls[0]
+    assert int(call["control"][0, 0, 0]) == 200                                    # the guide (clay) comes first
+    assert [r.shape for r in call["refs"]] == [(50, 70, 3), (40, 60, 3), (40, 60, 3)]
+    assert [int(r[0, 0, 0]) for r in call["refs"]] == [90, 50, 110]                # the --ref, then E_down, then E_right
+    assert "Front 1: Two fluted columns." in call["prompt"] and "The other images" in call["prompt"]
+    fake.calls.clear()
+    assert views.main(args + ["--model", "zimage"]) == 0
+    assert fake.calls[0]["refs"] is None and "Front 1: Two fluted columns." in fake.calls[0]["prompt"]
+    assert "The other images" not in fake.calls[0]["prompt"]
+
+
+def test_a_front_without_a_picture_is_left_out_of_the_numbering(tmp_path, capsys):
+    build, check, ingest = _corner_build(tmp_path)
+    (ingest / "E_down.png").unlink()
+    assert views.main(_args(tmp_path, build, check, ingest, "--model", "klein", "--dry-run")) == 0
+    out = capsys.readouterr().out
+    assert "Front 1: Arched windows." in out and "Two fluted" not in out and out.count("ref:") == 1
+
+
+def test_without_check_the_prompt_and_refs_are_as_before(tmp_path, capsys):
+    build, _, _ = _corner_build(tmp_path)
+    base = [str(build), "--brief", str(tmp_path / "brief.json"), "--style", "late sun", "--model", "klein", "--dry-run"]
+    assert views.main(base) == 0
+    out = capsys.readouterr().out
+    assert "Front" not in out and "ref:" not in out and "The other images" not in out
+    brief = json.loads((tmp_path / "brief.json").read_text())
+    cam = json.loads((build / "cameras.json").read_text())[0]
+    from wenart2.paint.prompts import view_prompt
+    assert out == f"ext_a: {view_prompt(brief, cam, 'late sun')}\n\n"
+    with pytest.raises(SystemExit):
+        views.main(base + ["--check", str(tmp_path / "check")])                      # one of the two is an error
