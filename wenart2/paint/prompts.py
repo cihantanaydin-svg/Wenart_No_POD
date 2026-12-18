@@ -145,7 +145,8 @@ def _plans(brief: dict) -> list[dict]:
 
 
 def _above(model: Model) -> list[dict]:
-    return [s for s in model.storeys if s["level"] + s["height"] > model.ground_z + 1.0]
+    # a storey counts when more than half of its height stands above the ground (a half-sunk basement does not)
+    return [s for s in model.storeys if s["level"] + 0.5 * s["height"] > model.ground_z]
 
 
 def _storeys_phrase(model: Model, brief: dict) -> str:
