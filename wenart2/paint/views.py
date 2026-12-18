@@ -1,5 +1,5 @@
 """python -m wenart2.paint.views <build dir> --brief brief.json --style TEXT [--seeds 3] [--refine] [--model zimage|klein|qwen|flux2dev]
-[--ref VIEW=IMAGE ...] [--only ID ...] [--dry-run] [--pod out/pod.json]
+[--ref VIEW=IMAGE ...] [--lines NAME] [--only ID ...] [--dry-run] [--pod out/pod.json]
 
 Paints every view of a build folder (cameras.json and views/<id>/lines.png): the prompt is made from the brief and the
 camera (prompts.py), ``--seeds`` seeds are painted with the lines control (scale 1.0) and the one with the highest
@@ -7,7 +7,10 @@ geometry kept (kept.py) wins. With ``--refine`` the winner is upscaled 1.4 (size
 2160) and painted again from that image (strength 0.375, same lines control scaled up, control scale 0.8); the refined
 render replaces the winner unless its kept is more than 0.02 lower. Writes views/<id>/render.png and render.json
 (prompt, model, each seed's kept, the chosen seed, refined or not, seconds). ``--ref VIEW=IMAGE`` (repeatable; the edit models only) gives that view one reference image after the guide, for
-example the architect's elevation; a view without a ``--ref`` gets none. ``--dry-run`` only prints the prompts.
+example the architect's elevation; a view without a ``--ref`` gets none. ``--lines NAME`` (default ``lines``) reads the control
+picture from ``views/<id>/NAME.png`` (for example ``lines_drawn``, which also carries the drawing's own facade lines);
+a view without that file uses lines.png and prints one line. The geometry kept is always measured against lines.png;
+render.json's ``lines`` is the name used. ``--dry-run`` only prints the prompts.
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from wenart2.paint.controls import make_control
+from wenart2.paint.controls import lines_control, make_control, size16
 from wenart2.paint.kept import kept
 from wenart2.paint.models import EDIT_MODELS
 from wenart2.paint.prompts import make_model, view_prompt
@@ -53,18 +56,31 @@ def upscale_lines(control: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     return np.where(g > 96, 255, 0).astype(np.uint8)
 
 
+def lines_picture(guide: Path, name: str = "lines") -> tuple[np.ndarray, str]:
+    """(the control picture, the name used): guide/<name>.png as a lines control, or lines.png when that file is missing."""
+    if name != "lines" and (guide / f"{name}.png").is_file():
+        import cv2
+        arr = lines_control(guide / f"{name}.png")
+        w, h = size16(arr.shape[1], arr.shape[0])
+        return (arr if (w, h) == (arr.shape[1], arr.shape[0]) else cv2.resize(arr, (w, h), interpolation=cv2.INTER_AREA)), name
+    if name != "lines":
+        print(f"{guide.name}: no {name}.png, using lines.png")
+    return make_control(guide, "lines"), "lines"
+
+
 def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool = False, model: str = "zimage",
-               refs=None, guide_input: str = "lines", tag: str = "") -> dict:
+               refs=None, guide_input: str = "lines", tag: str = "", lines_name: str = "lines") -> dict:
     """Paint one view folder; writes render.png and render.json there (render_<tag>.* with ``tag``) and returns the
     json. ``refs``: uint8 images after the guide (edit models; the client sends none for Z-Image). ``guide_input``
-    "clay": an edit model gets the clay picture as its guide instead of the lines."""
+    "clay": an edit model gets the clay picture as its guide instead of the lines. ``lines_name``: the control
+    picture is guide/<lines_name>.png when it exists (else lines.png); kept is still measured against lines.png."""
     if refs:
         refs = {"refs": list(refs)}
     else:
         refs = {}
     t0 = time.time()
     lines = guide / "lines.png"
-    control = make_control(guide, "lines")
+    control, used = lines_picture(guide, lines_name)
     h, w = control.shape[:2]
     from_clay = guide_input == "clay" and model in EDIT_MODELS
     if from_clay:
@@ -78,7 +94,7 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
         if best is None or k > best[0]:
             best = (k, seed, img)
     k, seed, img = best
-    out = {"prompt": prompt, "model": model, "guide": guide_input if model in EDIT_MODELS else "lines", "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
+    out = {"prompt": prompt, "model": model, "guide": guide_input if model in EDIT_MODELS else "lines", "lines": used, "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
            "refined": False}
     if refine and not from_clay:                          # the refine pass scales the lines control up
         rw, rh = refine_size(w, h)
@@ -108,6 +124,8 @@ def main(argv=None) -> int:
     ap.add_argument("--ref", action="append", default=[], metavar="VIEW=IMAGE",
                     help="edit models: a reference image for that view only (repeatable)")
     ap.add_argument("--input", default="lines", choices=("lines", "clay"), help="edit models: the guide image (default lines)")
+    ap.add_argument("--lines", default="lines", metavar="NAME",
+                    help="the control picture is views/<id>/NAME.png when it exists (e.g. lines_drawn), else lines.png")
     ap.add_argument("--tag", default="", help="write render_<tag>.png and .json, so several models can paint one build")
     ap.add_argument("--only", nargs="*", help="view ids; default every view")
     ap.add_argument("--dry-run", action="store_true", help="print the prompts and paint nothing")
@@ -143,7 +161,7 @@ def main(argv=None) -> int:
     client.wait_ready()
     for guide, prompt in todo:
         r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=refs.get(guide.name),
-                       guide_input=a.input, tag=a.tag)
+                       guide_input=a.input, tag=a.tag, lines_name=a.lines)
         print(f"{guide.name}: kept {r['kept']:.3f} seed {r['chosen_seed']} refined {r['refined']} {r['seconds']} s")
     return 0
 

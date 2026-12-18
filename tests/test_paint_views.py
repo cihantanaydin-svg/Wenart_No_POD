@@ -196,3 +196,44 @@ def test_clay_guide_and_tag_for_an_edit_model(guide):
     assert len(c.controls) == 1 and r["refined"] is False                           # no refine pass from a clay guide
     assert (guide / "render_klein_clay.png").is_file() and json.loads((guide / "render_klein_clay.json").read_text())["guide"] == "clay"
     assert not (guide / "render.png").exists()
+
+
+def test_lines_name_is_the_control_and_kept_still_uses_lines_png(guide, monkeypatch):
+    drawn = np.zeros((368, 480), np.uint8)
+    drawn[100:102, 100:380] = 255                                # a picture that differs from lines.png
+    Image.fromarray(drawn).save(guide / "lines_drawn.png")
+    seen = []
+    monkeypatch.setattr(views, "kept", lambda lines, img: seen.append(Path(lines).name) or 0.5)
+    client = FakeClient([100])
+    r = views.paint_view(client, guide, "p", seeds=1, lines_name="lines_drawn")
+    assert r["lines"] == "lines_drawn" and json.loads((guide / "render.json").read_text())["lines"] == "lines_drawn"
+    assert client.calls[0]["control"][100, 200, 0] == 255 and client.calls[0]["control"][60, 200, 0] == 0
+    assert seen == ["lines.png"]
+    assert views.paint_view(FakeClient([100]), guide, "p", seeds=1)["lines"] == "lines"   # the default
+
+
+def test_missing_lines_name_falls_back_and_says_so(guide, capsys):
+    client = FakeClient([100])
+    r = views.paint_view(client, guide, "p", seeds=1, lines_name="lines_drawn")
+    assert r["lines"] == "lines" and client.calls[0]["control"][60, 200, 0] == 255
+    out = capsys.readouterr().out
+    assert out == "view: no lines_drawn.png, using lines.png\n"
+
+
+def test_main_passes_lines_option(tmp_path, monkeypatch, capsys):
+    from wenart2.paint import client as client_mod
+    brief = json.loads((FIX / "house.json").read_text())
+    cams = cameras.interior_cameras(recipe.build(brief), "salon")[:1]
+    build = tmp_path / "build"
+    g = build / "views" / cams[0]["id"]
+    g.mkdir(parents=True)
+    lines_png(g / "lines.png")
+    lines_png(g / "lines_drawn.png")
+    (build / "cameras.json").write_text(json.dumps(cams))
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    fake = FakeClient([100])
+    fake.wait_ready = lambda: {}
+    monkeypatch.setattr(client_mod.PaintClient, "from_pod_json", classmethod(lambda cls, path=None, **kw: fake))
+    monkeypatch.setattr(views, "kept", lambda lines, img: 0.5)
+    assert views.main([str(build), "--brief", str(tmp_path / "brief.json"), "--style", "s", "--seeds", "1", "--lines", "lines_drawn"]) == 0
+    assert json.loads((g / "render.json").read_text())["lines"] == "lines_drawn"

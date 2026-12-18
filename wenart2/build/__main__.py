@@ -21,7 +21,7 @@ def main(argv=None):
     model = recipe.build(brief)
     res = None if a.res == "auto" else tuple(int(v) for v in a.res.split("x"))
     try:
-        cams = cameras.plan(model, a.interior, a.exterior, res)
+        cams = cameras.plan(model, a.interior, a.exterior, res, (brief.get("site") or {}).get("streets"))
     except KeyError as e:
         ap.error(e.args[0])
     if not cams:
