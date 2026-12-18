@@ -13,7 +13,7 @@ Write this JSON:
      "unread":  [ "..." ]}
 
 - `storeys`: confirm or correct pass 1 from the sections: each storey's floor level (level marks) and its floor to
-  floor height. Say in `ev.text` which marks you used.
+  floor height. Say in `ev.text` which marks you used. Write only the keys shown above (no `sheet`, no `like`).
 - `roof`: the form (flat, terrace, gable, hip, shed, mansard) from the sections, elevations and the roof plan;
   the pitch in degrees (from a written slope such as %33, or measured off the section); the eaves overhang; the
   parapet height for flat and terrace roofs; `ridge`: the plan axis the ridge runs along (x or y).
