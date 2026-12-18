@@ -50,7 +50,7 @@ def test_exterior_views_frame_the_whole_building(model):
                 px, py, d = cameras.project(c, (x, y, z))
                 assert abs(px) < 1 and abs(py) < 1
         assert c["position"][1] < model.footprint.bounds[1]  # street side is down: cameras stand south of the house
-    assert cams[0]["position"][2] == pytest.approx(1.6) and cams[2]["position"][2] > 8
+    assert cams[0]["position"][2] == pytest.approx(1.6) and cams[2]["position"][2] > model.top_z
     assert cams[0]["position"][0] * cams[1]["position"][0] < 0  # one at each street-side corner
 
 
@@ -60,7 +60,7 @@ def test_street_views_are_two_point_perspective(model):
     street = [c for c in cameras.exterior_cameras(model) if c["id"].startswith("ext_street")]
     assert len(street) == 2
     for c in street:
-        assert c["position"][2] == pytest.approx(c["target"][2]) and 28 <= c["lens"] <= 35
+        assert c["position"][2] == pytest.approx(c["target"][2]) and 24 <= c["lens"] <= 90
         assert abs(c["shift_y"]) > 0.01
         half_w = c["resolution"][0] / 2
         xs, ys = [], []
@@ -71,7 +71,7 @@ def test_street_views_are_two_point_perspective(model):
             xs += [lo[0], hi[0]]
             ys += [lo[1], hi[1]]
         hx, hy = _box_extent(c, model)  # the whole building incl. roof and balconies
-        assert max(hx, hy) == pytest.approx(0.94, abs=0.01)  # the tight axis is full, 6 % free
+        assert 0.8 <= max(hx, hy) <= 0.95  # the tight axis is full, 6 % free (less only when the 90 mm lens runs out)
         assert max(map(abs, xs + ys)) < 0.95
 
 
@@ -190,12 +190,43 @@ def test_wide_low_building_gets_a_landscape_frame_and_a_cube_a_square_one():
     for c in cameras.exterior_cameras(low):
         assert c["resolution"] == [1536, 1024], c["id"]
         assert max(_box_extent(c, low)) >= 0.9
-    assert cameras.exterior_cameras(_block(10, 10, 15))[0]["resolution"] == [1280, 1280]
+    assert cameras.exterior_cameras(_block(10, 10, 12))[0]["resolution"] == [1280, 1280]
 
 
 def test_explicit_res_wins_over_the_automatic_frame():
     m = _block(10, 10, 25)
     for c in cameras.exterior_cameras(m, (1536, 1024)):
         assert c["resolution"] == [1536, 1024] and c["aspect"] == pytest.approx(1.5)
-        assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.01)
+        assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.01) or c["lens"] in (35.0, 90.0)
     assert all(c["resolution"] == [800, 600] for c in cameras.plan(m, [], True, (800, 600)))
+
+
+def test_street_views_stand_back_and_the_lens_frames_a_tall_block():
+    """An 18 x 9 x 21 m block: the street cameras stand 31 m or more from the nearest corner (1.5 x the height), level,
+    with a 24 to 90 mm lens that still fills the tight axis; the high one is 2 x the height away and looks down gently."""
+    m = _block(18, 9, 21)
+    street = [c for c in cameras.exterior_cameras(m) if c["id"].startswith("ext_street")]
+    assert len(street) == 2
+    for c in street:
+        px, py, _ = c["position"]
+        assert min(math.hypot(px - x, py - y) for x, y in m.footprint.exterior.coords) >= 31.4
+        assert c["distance"] >= 31.4 and 24 <= c["lens"] <= 90
+        assert c["position"][2] == pytest.approx(c["target"][2]) and abs(c["shift_y"]) <= 0.45
+        assert max(_box_extent(c, m)) >= 0.8
+        json.dumps(c)
+    high = cameras.exterior_cameras(m)[2]
+    hx, hy, hz = high["position"]
+    assert min(math.hypot(hx - x, hy - y) for x, y in m.footprint.exterior.coords) >= 42.0
+    assert 35 <= high["lens"] <= 90 and hz == pytest.approx(21 + 7)
+    f = [high["target"][i] - high["position"][i] for i in range(3)]
+    assert high["target"][:2] == [0.0, 0.0] and high["target"][2] == pytest.approx(10.5)
+    assert math.degrees(math.atan2(-f[2], math.hypot(f[0], f[1]))) < 35
+    assert max(_box_extent(high, m)) >= 0.8
+
+
+def test_a_huge_block_steps_back_until_24_mm_fits_and_the_shift_stays_small():
+    m = _block(120, 10, 12)
+    for c in cameras.exterior_cameras(m)[:2]:
+        assert c["lens"] >= 24 and abs(c["shift_y"]) <= 0.45
+        assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.01)
+        assert c["distance"] >= 1.2 * 120 * 0.5  # from the corner, at least the projected width
