@@ -35,6 +35,8 @@ For each packet write `<id>.answer.json` next to it:
   with a new `id`. To remove a misreading: `{"index": n, "delete": true}` or `{"id": "...", "delete": true}`.
   `index` always means the position the packet showed. Say in `reason` why each added or deleted entry is needed.
 
+A `facade_offset` mismatch means a plan opening and an elevation opening were matched but sit `difference` m apart along the wall (the orange line in the elevation picture is where the plan puts it). Decide which drawing is right: `corrected` (give the plan opening a new `at`), `kept` (the elevation shows another thing, e.g. a window of a set-back wall) or `drawing_disagrees`.
+
 Rules: change only what the picture and the drawn numbers support. A mismatch is not proof that you were wrong:
 code measures your outline against the wall lines and dimensions, and a dimension can belong to something else.
 When you are not sure, answer `kept` and say what you saw. Never invent numbers. Write only the answer files.
