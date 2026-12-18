@@ -73,6 +73,11 @@ writes its JSON to one file (tools Read, Write). Plans of one set are stacked on
 A project may come with client notes (`golden/<p>/client_notes.md`: the client's own statements, for example which
 untitled plan is which floor); the reader gets them and they count as evidence (user decision, 18 Dec 2026).
 Readers run as session subagents until a key is added (user decision, 18 Dec 2026).
+Found in Step 2: the reader names the real sheets (a part of an ingest sheet, or several joined); `ingest resheet`
+gives each its own picture, texts and segments. A set without axes stacks on a shared point the set reader names (a
+stair core). Area texts are often wrong or round: the second look settles them as `drawing_disagrees` with the
+dimension chains, and the scoreboard counts those beside the misses. Elevation titles can contradict the north arrow:
+the check picks the wall by fit. Readers skip a mirrored flat's openings unless told; the second look adds them.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
