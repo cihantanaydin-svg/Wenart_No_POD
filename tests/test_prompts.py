@@ -147,3 +147,75 @@ def test_wide_glass_at_street_level_alone_is_not_a_shop():
     brief = {"project": "p", "unit_m": 0.01, "sheets": [], "site": {**EV, "street_side": "down", "ground_level": 0.0},
              "roof": {**EV, "form": "hip"}, "facade": {"bands": []}, "storeys": [storey("GROUND", 0.0, glass, rooms=[living_room()])]}
     assert "shop" not in prompts.view_prompt(brief, {"id": "ext", "kind": "exterior", "position": [0, -30, 1.6], "target": [0, 0, 1.6]}, "").lower()
+
+
+# ------------------------------------------------------------------ fronts (the reader's words about the sides in view)
+
+LONG = " ".join(f"word{i}" for i in range(44)) + " end"       # 45 words
+
+
+def corner_house(house):
+    """The fixture house with an elevation per plan side, each with its own words, and the check.json that names the plan sides."""
+    b = copy.deepcopy(house)
+    side = lambda word, sheet, text: {**EV, "side": word, "sheet": sheet, "openings": [], "details": text}
+    b["facade"] = {"bands": [], "sides": [side("south", "E_down", "Two columns on the ground floor."), side("east", "E_right", LONG),
+                                          side("north", "E_up", "Plain rendered walls."), side("west", "E_left", None)]}
+    check = {"facade": {"sides": {s: {"plan_side": p} for s, p in (("E_down", "down"), ("E_right", "right"), ("E_up", "up"), ("E_left", "left"))}}}
+    return b, check
+
+
+CORNER_CAM = {"id": "ext_street_l", "kind": "exterior", "position": [6.0, -10.0, 1.6], "target": [0.0, 0.0, 4.0]}
+
+
+def test_fronts_at_a_corner_are_the_two_facing_sides_most_frontal_first(house):
+    from wenart2.paint import fronts
+    b, check = corner_house(house)
+    got = fronts.fronts_facing(b, check, CORNER_CAM)
+    assert [f["sheet"] for f in got] == ["E_down", "E_right"]           # dots 0.86 and 0.51; up and left face away
+    assert got[0]["details"] == "Two columns on the ground floor."
+    swung = {**CORNER_CAM, "position": [10.0, -6.0, 1.6]}                 # the same corner seen from the other side
+    assert [f["sheet"] for f in fronts.fronts_facing(b, check, swung)] == ["E_right", "E_down"]
+    square = {**CORNER_CAM, "position": [0.0, -10.0, 1.6]}                # square on: one side only (the others are at 0)
+    assert [f["sheet"] for f in fronts.fronts_facing(b, check, square)] == ["E_down"]
+    b["facade"]["sides"][3]["details"] = None
+    left = {**CORNER_CAM, "position": [-10.0, 0.0, 1.6]}
+    assert fronts.fronts_facing(b, check, left) == [{"sheet": "E_left", "details": None}]    # no words: still a front
+
+
+def test_front_words_come_after_the_building_sentence(house):
+    b, check = corner_house(house)
+    from wenart2.paint import fronts
+    fr = fronts.fronts_facing(b, check, CORNER_CAM)
+    text = prompts.view_prompt(b, CORNER_CAM, "late sun", None, fr, images=True)
+    assert text.index("Front 1: Two columns on the ground floor.") < text.index("Front 2: word0 ")
+    assert text.index("two-storey") < text.index("Front 1")
+    assert "The other images are the architect's elevations of the fronts in view: keep the building of the first image exactly" in text
+    assert prompts.words(text) <= prompts.MAX_WORDS
+    no_images = prompts.view_prompt(b, CORNER_CAM, "late sun", None, fr)
+    assert "Front 1: Two columns" in no_images and "The other images" not in no_images
+    assert prompts.view_prompt(b, CORNER_CAM, "late sun", None, None, images=True) == prompts.view_prompt(b, CORNER_CAM, "late sun")
+
+
+def test_front_words_survive_the_cap_and_the_generic_phrases_go_first(house):
+    b, _ = corner_house(house)
+    b["facade"]["bands"] = [{**EV, "storeys": ["ZEMİN KAT", "1. KAT"], "material": "stone cladding", "colour": "cream"}]
+    b["roof"] = {**EV, "form": "gable"}
+    fr = [{"sheet": "a", "details": LONG}, {"sheet": "b", "details": LONG}]
+    plain = prompts.view_prompt(b, CORNER_CAM, "late sun")
+    assert "stone cladding" in plain and "gable roof" in plain
+    text = prompts.view_prompt(b, CORNER_CAM, "late sun", None, fr, images=True)
+    assert prompts.words(text) <= prompts.MAX_WORDS
+    assert f"Front 1: {LONG}." in text and f"Front 2: {LONG}." in text                         # both fronts whole
+    assert "gable roof" not in text                                                            # the generic phrases go from the back
+    assert "Late sun" in text and "Only the windows" in text                                   # the style and the tail stay
+    long2 = [{"sheet": "a", "details": LONG + " " + LONG}, {"sheet": "b", "details": LONG + " " + LONG}]   # too long even alone
+    cut = prompts.view_prompt(b, CORNER_CAM, "late sun", None, long2, images=True)
+    assert prompts.words(cut) <= prompts.MAX_WORDS and "Late sun" in cut and "Only the windows" in cut
+    assert "Front 1: word0" in cut and "Front 2: word0" in cut     # the back of the second front goes first, not the whole
+
+
+def test_fronts_do_not_touch_interiors(house):
+    model = recipe.build(house)
+    cam = cameras.interior_cameras(model, "salon")[0]
+    fr = [{"sheet": "a", "details": "Two columns."}]
+    assert prompts.view_prompt(house, cam, "s", model, fr, images=True) == prompts.view_prompt(house, cam, "s", model)

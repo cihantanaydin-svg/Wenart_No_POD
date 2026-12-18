@@ -1,5 +1,5 @@
 """python -m wenart2.paint.views <build dir> --brief brief.json --style TEXT [--seeds 3] [--refine] [--model zimage|klein|qwen|flux2dev]
-[--ref VIEW=IMAGE ...] [--lines NAME] [--only ID ...] [--dry-run] [--pod out/pod.json]
+[--ref VIEW=IMAGE ...] [--check DIR --ingest DIR] [--lines NAME] [--only ID ...] [--dry-run] [--pod out/pod.json]
 
 Paints every view of a build folder (cameras.json and views/<id>/lines.png): the prompt is made from the brief and the
 camera (prompts.py), ``--seeds`` seeds are painted with the lines control (scale 1.0) and the one with the highest
@@ -7,10 +7,13 @@ geometry kept (kept.py) wins. With ``--refine`` the winner is upscaled 1.4 (size
 2160) and painted again from that image (strength 0.375, same lines control scaled up, control scale 0.8); the refined
 render replaces the winner unless its kept is more than 0.02 lower. Writes views/<id>/render.png and render.json
 (prompt, model, each seed's kept, the chosen seed, refined or not, seconds). ``--ref VIEW=IMAGE`` (repeatable; the edit models only) gives that view one reference image after the guide, for
-example the architect's elevation; a view without a ``--ref`` gets none. ``--lines NAME`` (default ``lines``) reads the control
+example the architect's elevation; a view without a ``--ref`` gets none. ``--check DIR --ingest DIR`` (both, or neither): every exterior view gets
+the sides it faces (fronts.py: check.json's plan sides, the camera) and the brief's words about them (``facade.sides[].details``)
+in the prompt, and an edit model also gets the elevation sheet pictures of those fronts as reference images, after the
+view's ``--ref`` images; Z-Image gets the words only. ``--lines NAME`` (default ``lines``) reads the control
 picture from ``views/<id>/NAME.png`` (for example ``lines_drawn``, which also carries the drawing's own facade lines);
 a view without that file uses lines.png and prints one line. The geometry kept is always measured against lines.png;
-render.json's ``lines`` is the name used. ``--dry-run`` only prints the prompts.
+render.json's ``lines`` is the name used. ``--dry-run`` only prints the prompts and the reference files.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from wenart2.paint.fronts import front_pictures, fronts_facing
 from wenart2.paint.controls import lines_control, make_control, size16
 from wenart2.paint.kept import kept
 from wenart2.paint.models import EDIT_MODELS
@@ -124,6 +128,8 @@ def main(argv=None) -> int:
                     help="the edit models take the lines image as their guide; --refine paints them again at the larger size")
     ap.add_argument("--ref", action="append", default=[], metavar="VIEW=IMAGE",
                     help="edit models: a reference image for that view only (repeatable)")
+    ap.add_argument("--check", default=None, help="the check folder (check.json): exterior prompts name the fronts in view; needs --ingest")
+    ap.add_argument("--ingest", default=None, help="the ingest folder: the elevation pictures of the fronts in view; needs --check")
     ap.add_argument("--input", default="lines", help="edit models: the guide image: lines (default), clay, or render:<tag> "
                     "(views/<id>/render_<tag>.png, an earlier render of the same view that the edit model works over)")
     ap.add_argument("--lines", default="lines", metavar="NAME",
@@ -135,36 +141,49 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.input not in ("lines", "clay") and not a.input.startswith("render:"):
         ap.error("--input is lines, clay or render:<tag>")
+    if bool(a.check) != bool(a.ingest):
+        ap.error("--check and --ingest go together")
 
     build = Path(a.build)
     brief = json.loads(Path(a.brief).read_text(encoding="utf-8"))
     cams = [c for c in json.loads((build / "cameras.json").read_text(encoding="utf-8")) if not a.only or c["id"] in a.only]
-    refs = {}                                     # view id -> the images of its --ref
+    refs = {}                                     # view id -> the files of its --ref
     for item in a.ref:
         vid, sep, name = item.partition("=")
         if not sep or vid not in {c["id"] for c in cams} or not Path(name).is_file():
             raise SystemExit(f"--ref {item}: needs VIEW=IMAGE with a view of this build and an existing image")
-        refs.setdefault(vid, []).append(np.asarray(Image.open(name).convert("RGB")))
+        refs.setdefault(vid, []).append(Path(name))
     if refs and a.model not in EDIT_MODELS:
         print(f"--ref ignored: model {a.model} takes no image reference")
         refs = {}
     model = make_model(brief)
+    check = json.loads((Path(a.check) / "check.json").read_text(encoding="utf-8")) if a.check else None
+    centre = model.footprint.centroid.coords[0] if check and model.footprint is not None else None
     todo = []
     for cam in cams:
         guide = build / "views" / cam["id"]
         if not (guide / "lines.png").is_file():
             print(f"{cam['id']}: no lines.png, skipped")
             continue
-        todo.append((guide, view_prompt(brief, cam, a.style, model)))
+        files = list(refs.get(cam["id"], []))
+        if check is not None and cam.get("kind") == "exterior":
+            fronts = fronts_facing(brief, check, cam, centre)
+            if a.model in EDIT_MODELS:             # a front without a picture would shift the numbering of the others
+                shown = front_pictures(a.ingest, brief, fronts)
+                fronts, files = [f for f, _ in shown], files + [path for _, path in shown]
+            todo.append((guide, view_prompt(brief, cam, a.style, model, fronts, images=a.model in EDIT_MODELS and bool(fronts)), files))
+        else:
+            todo.append((guide, view_prompt(brief, cam, a.style, model), files))
     if a.dry_run:
-        for guide, prompt in todo:
-            print(f"{guide.name}: {prompt}\n")
+        for guide, prompt, files in todo:
+            print(f"{guide.name}: {prompt}" + "".join(f"\n  ref: {f}" for f in files) + "\n")
         return 0
     from wenart2.paint.client import POD_JSON, PaintClient
     client = PaintClient.from_pod_json(a.pod or POD_JSON)
     client.wait_ready()
-    for guide, prompt in todo:
-        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=refs.get(guide.name),
+    for guide, prompt, files in todo:
+        images = [np.asarray(Image.open(f).convert("RGB")) for f in files]
+        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=images or None,
                        guide_input=a.input, tag=a.tag, lines_name=a.lines)
         print(f"{guide.name}: kept {r['kept']:.3f} seed {r['chosen_seed']} refined {r['refined']} {r['seconds']} s")
     return 0

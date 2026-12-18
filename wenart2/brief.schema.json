@@ -700,6 +700,13 @@
                   null
                 ],
                 "description": "the same for terraces at ground level; null means none drawn"
+              },
+              "details": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "one or two plain sentences: what the elevation draws on this front beyond plain walls and openings (columns, arches, balustrades, surrounds, cornices, grooves, roof covering), where; 'plain rendered walls' when plain"
               }
             }
           }

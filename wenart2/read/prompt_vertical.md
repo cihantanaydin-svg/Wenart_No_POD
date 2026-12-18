@@ -7,7 +7,7 @@ Write this JSON:
     {"storeys": [ {"name", "level", "height", "ev", "conf", "by"} ],
      "roof":    {"form", "pitch", "overhang", "parapet", "ridge", "top", "eaves", "ev", "conf", "by"},
      "facade":  {"bands": [ {"storeys", "material", "colour", "ev", "conf", "by"} ],
-                 "sides": [ {"side", "sheet", "railing", "ground_railing", "openings": [ {"storey", "kind", "x", "width", "height", "sill", "shape", "arch_rise", "spans"} ],
+                 "sides": [ {"side", "sheet", "railing", "ground_railing", "details", "openings": [ {"storey", "kind", "x", "width", "height", "sill", "shape", "arch_rise", "spans"} ],
                              "ev", "conf", "by"} ]},
      "site":    {"ground_level", "ev", "conf", "by"},
      "unread":  [ "..." ]}
@@ -27,6 +27,12 @@ Write this JSON:
   `railing`: the kind the elevation draws on that side's balconies above the ground (solid, glass, bars,
   balusters, none; null when no balcony is drawn there); `ground_railing`: the same for terraces at ground level
   (null when none is drawn).
+  `details`: one or two plain sentences (at most 45 words) on what the elevation draws on that front beyond plain walls
+  and plain rectangular openings, so that a painter who sees only a plain 3D block can add it: columns or pilasters
+  (how many, where, how high), arcades and arches, balustrade kinds, window and door surrounds, keystones, cornices and
+  string courses, grooves in the render, stone or brick bands, bay windows, canopies, shutters, chimneys, the roof
+  covering. Say where each thing is. Only what is drawn on that sheet: never guess, never add style words. A plain
+  facade gets "plain rendered walls" plus the railing kind and roof covering if drawn.
 - `facade.bands`: the materials and colours the elevations show or note, per band of storeys (for example a stone
   base on the ground storey, render above). Quote the note when there is one.
 - `site.ground_level`: the level of the ground line at the street side.

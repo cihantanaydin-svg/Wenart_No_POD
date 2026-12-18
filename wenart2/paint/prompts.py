@@ -1,12 +1,16 @@
 """Prompts for the paint step, made from the brief and the camera (no person writes them, no model is asked).
 
-``view_prompt(brief, cam, style, model=None)`` -> one English prompt of at most MAX_WORDS words.
+``view_prompt(brief, cam, style, model=None, fronts=None, images=False)`` -> one English prompt of at most MAX_WORDS words.
 
 Interior: the room's type with a short furniture list (ROOM table), the glazing this camera sees (``cam["score"]["seen"]``,
 or the windows in frame when the camera has no score) named by kind, size and where it sits in the picture (the projected
 x of the opening's middle), each said to be a real window with daylight; the doors in frame; the style line; light; photo.
 Exterior: storeys above ground, a shop storey at street level, facade material and colour (``facade.bands``), the opening
 shapes, balcony railings, the roof form, the site, sky, light, photo, and "only what is drawn".
+With ``fronts`` (the sides in view, most frontal first, each {"sheet", "details"}, see fronts.py) an exterior prompt also
+carries "Front 1: <details>. Front 2: <details>." after the building sentence, and with ``images`` the sentence that says the
+other images are the architect's elevations of those fronts. The fronts' words stay: the generic facade and opening phrases go
+first, only a front's own words are cut when they alone do not fit. Interiors take no fronts.
 The geometry comes from ``wenart2.build.recipe.build`` (pass ``model`` to skip building it again).
 """
 from __future__ import annotations
@@ -35,6 +39,8 @@ LIGHT_IN = "soft daylight from the windows, gentle shadows"
 PHOTO_IN = "interior architecture photograph, natural colours, sharp focus"
 LIGHT_OUT = "clear sky with a few soft clouds, natural daylight"
 PHOTO_OUT = "architecture photograph, natural colours, sharp focus"
+ELEVATIONS = ("The other images are the architect's elevations of the fronts in view: keep the building of the first image "
+              "exactly (shape, openings, camera) and give its facades what they show")
 ONLY_DRAWN = "only the windows, doors and balconies that are drawn; plain walls stay plain"
 ROOFS = {"flat": "a flat roof", "terrace": "a roof terrace with a parapet", "gable": "a gable roof", "hip": "a hip roof",
          "shed": "a single-pitch roof", "mansard": "a mansard roof", "barrel": "a barrel-vaulted roof"}
@@ -215,9 +221,32 @@ def _view(cam: dict, model: Model) -> str:
     return "seen from a high viewpoint looking down" if z > model.ground_z + 8 else "seen from street level"
 
 
-def exterior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None) -> str:
+def _front_parts(fronts: list[dict]) -> list[str]:
+    return [f"Front {i}: {f['details'].strip().rstrip('.')}" for i, f in enumerate(fronts or [], 1) if f.get("details")]
+
+
+def _trim_fronts(parts: list[str], room: int) -> list[str]:
+    """The front sentences cut from the back, a word at a time, until they fit in ``room`` words."""
+    parts = list(parts)
+    while parts and sum(words(p) for p in parts) > room:
+        if words(parts[-1]) > 3:
+            parts[-1] = " ".join(parts[-1].split()[:-1])
+        else:
+            parts.pop()
+    return parts
+
+
+def exterior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, fronts: list[dict] | None = None,
+                    images: bool = False) -> str:
     model = model or make_model(brief)
-    parts = [_storeys_phrase(model, brief) + " " + _site(brief) + ", " + _view(cam, model)]
+    head = _storeys_phrase(model, brief) + " " + _site(brief) + ", " + _view(cam, model)
+    tail = [style, LIGHT_OUT, PHOTO_OUT, ONLY_DRAWN]
+    said = [ELEVATIONS] if images and fronts else []
+    front = _front_parts(fronts)
+    if front:
+        used = sum(words(t) for t in [head, *said, *tail] if t)
+        front = _trim_fronts(front, MAX_WORDS - used)
+    parts = [head, *front, *said]
     if _shop(model, brief):
         parts.append("a shop storey at street level with glazed shopfronts")
     for p in (_walls(brief),):
@@ -232,7 +261,7 @@ def exterior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None
     roof = (brief.get("roof") or {}).get("form")
     if roof in ROOFS:
         parts.append(ROOFS[roof])
-    return fit(parts, [style, LIGHT_OUT, PHOTO_OUT, ONLY_DRAWN])
+    return fit(parts, tail)
 
 
 # ------------------------------------------------------------------ both
@@ -251,6 +280,8 @@ def fit(parts: list[str], tail: list[str]) -> str:
     return " ".join(text.split()[:MAX_WORDS]).rstrip(".") + "."
 
 
-def view_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None) -> str:
-    fn = interior_prompt if cam.get("kind") == "interior" else exterior_prompt
-    return fn(brief, cam, style, model)
+def view_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, fronts: list[dict] | None = None,
+                images: bool = False) -> str:
+    if cam.get("kind") == "interior":
+        return interior_prompt(brief, cam, style, model)
+    return exterior_prompt(brief, cam, style, model, fronts, images)
