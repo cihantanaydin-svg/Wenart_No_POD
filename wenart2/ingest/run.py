@@ -174,6 +174,29 @@ def crop(out: Path, sheet_id: str, region, dest: Path) -> render.View:
     return view
 
 
+def crop_part(out: Path, parent: str, region, new_id: str, grid: int = 3) -> list:
+    """A part of ingest sheet ``parent`` (one plan of a sheet that holds several) as its own sheet ``new_id``:
+    ``<new_id>.png`` and a grid x grid set of overlapping tiles ``<new_id>_tiles/rNcM.png``, written beside the
+    ingest files (the texts stay in ``<parent>.json``). Returns [{name, region}] of the tiles."""
+    data, _ = load_sheet(out, parent)
+    x0, y0, x1, y1 = (float(v) for v in region)
+    pad = VIEW_PAD * max(x1 - x0, y1 - y0, 1e-12)
+    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+    render.save_png(render.render(data, render.fit_view((x0, y0, x1, y1))), out / f"{new_id}.png")
+    step = 1 - TILE_OVERLAP
+    tw, th = (x1 - x0) / (1 + (grid - 1) * step), (y1 - y0) / (1 + (grid - 1) * step)
+    tdir = out / f"{new_id}_tiles"
+    tdir.mkdir(exist_ok=True)
+    tiles = []
+    for r in range(grid):
+        for c in range(grid):
+            tx0, ty1 = x0 + c * tw * step, y1 - r * th * step
+            reg = (tx0, ty1 - th, tx0 + tw, ty1)
+            render.save_png(render.render(data, render.fit_view(reg)), tdir / f"r{r}c{c}.png")
+            tiles.append({"name": f"r{r}c{c}.png", "region": list(reg)})
+    return tiles
+
+
 # ---------------------------------------------------------------- main
 
 def ingest(src: str | Path, out: str | Path, log=print) -> dict:

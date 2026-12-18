@@ -1,0 +1,166 @@
+"""Reader jobs on a small synthetic ingest: job files, tiles of a part of a sheet, status and lint."""
+import json
+from pathlib import Path
+
+import ezdxf
+import pytest
+
+from wenart2.ingest import run
+from wenart2.read import check, jobs
+from wenart2.read.__main__ import main
+
+
+def _cluster(msp, x, y, size, label):
+    step = size / 10
+    for i in range(11):
+        msp.add_line((x, y + i * step), (x + size, y + i * step))
+        msp.add_line((x + i * step, y), (x + i * step, y + size))
+    msp.add_text(label, height=size * 0.05, dxfattribs={"insert": (x + size * 0.1, y + size * 0.55)})
+
+
+@pytest.fixture(scope="module")
+def ingest(tmp_path_factory):
+    d = tmp_path_factory.mktemp("jobs")
+    doc = ezdxf.new("R2018")
+    _cluster(doc.modelspace(), 0, 0, 100, "SALON")
+    _cluster(doc.modelspace(), 400, 0, 100, "BANYO")
+    doc.saveas(d / "in.dxf")
+    out = d / "ingest"
+    idx = run.ingest(d / "in.dxf", out, log=lambda *_: None)
+    assert [s["id"] for s in idx["sheets"]] == ["s01", "s02"]
+    return out
+
+
+def ev(sheet="s01"):
+    return {"sheet": sheet, "text": "read"}
+
+
+def item(**kw):
+    return {"ev": ev(), "conf": 0.9, "by": "model", **kw}
+
+
+SET = {
+    "project": "t", "unit_m": 0.01,
+    "sheets": [item(id="s01", role="plan", title="ZEMIN KAT PLANI", scale=50, region=[0, 0, 100, 100]),
+               item(id="s02a", role="plan", title="1. KAT PLANI", scale=50, region=[400, 0, 450, 100], ev=ev("s02")),
+               item(id="s02b", role="elevation", title="DOGU CEPHESI", scale=50, region=[450, 0, 500, 100], ev={"text": "no sheet named"},
+                    side="east", zero_y=10.0)],
+    "storeys": [item(name="ZEMIN KAT", level=0.0, height=3.0, sheet="s01"),
+                item(name="1. KAT", level=3.0, height=3.0, sheet="s02a"),
+                item(name="2. KAT", level=6.0, height=3.0, like="1. KAT")],
+    "anchor_axes": {"up": "3", "across": "C", "ev": ev()},
+}
+
+
+def plan(sheet, storey, **kw):
+    return {"storey": storey, "sheet": sheet,
+            "rooms": [item(id="r1", name="SALON", type="living", area_text=12.0,
+                           outline=[[0, 0], [10, 0], [10, 10], [0, 10]])],
+            "openings": [item(id="o1", kind="door", at=[[0, 0], [1, 0]], width=1.0)], **kw}
+
+
+@pytest.fixture()
+def read(tmp_path):
+    return tmp_path / "read"
+
+
+def test_set_job_only(ingest, read):
+    made = jobs.write_jobs(ingest, read)
+    assert [m["job"] for m in made] == ["01_set"]
+    text = (read / "jobs" / "01_set.md").read_text()
+    for must in (ingest / "overview.png", ingest / "index.json", ingest / "s01.png", ingest / "s02.png",
+                 jobs.PROMPT["common"], jobs.PROMPT["set"], jobs.CONVENTIONS, jobs.SCHEMA, read.resolve() / "set.json"):
+        assert str(must) in text
+    assert "at most 3 lines" in text
+    assert not list((read / "jobs").glob("plan_*")) and not (read / "jobs" / "vertical.md").exists()
+
+
+def test_plan_and_vertical_jobs_with_a_part_of_a_sheet(ingest, read):
+    read.mkdir()
+    (read / "set.json").write_text(json.dumps(SET))
+    (read / "plan_s01.json").write_text(json.dumps(plan("s01", "ZEMIN KAT")))
+    made = jobs.write_jobs(ingest, read)
+    assert [m["job"] for m in made] == ["01_set", "plan_s01", "plan_s02a", "vertical"]
+    # the part s02a gets its own picture and 3 x 3 tiles beside the ingest files
+    assert (ingest / "s02a.png").is_file() and (ingest / "s02b.png").is_file()
+    assert sorted(p.name for p in (ingest / "s02a_tiles").glob("*.png")) == [f"r{r}c{c}.png" for r in range(3) for c in range(3)]
+    t = (read / "jobs" / "plan_s02a.md").read_text()
+    assert str(ingest / "s02a.png") in t and str(ingest / "s02a_tiles") in t
+    assert str(ingest / "s02.json") in t and "x 400 to 450, y 0 to 100" in t   # the parent's texts, the range
+    assert '"1. KAT"' in t and "storey to write" in t and '"s02a"' in t
+    assert '"anchor_axes"' not in t and '"up": "3"' in t and "0.01" in t
+    assert "2. KAT" in t                                     # the typical floor that repeats this plan
+    assert str(read.resolve() / "plan_s01.json") in t        # the storey below, already read
+    assert str(read.resolve() / "plan_s02a.json") in t
+    whole = (read / "jobs" / "plan_s01.md").read_text()
+    assert str(ingest / "s01.png") in whole and str(ingest / "s01.json") in whole and "not read yet" not in whole
+    v = (read / "jobs" / "vertical.md").read_text()
+    assert str(ingest / "s02b.png") in v and "side east" in v and "level 0.00 at y 10.0" in v
+    assert str(ingest / "s01.png") not in v                  # plans with a storey are not in pass 3
+    assert str(read.resolve() / "vertical.json") in v
+    assert not (read / "jobs" / "plan_s02b.md").exists()
+    # the one-line promise: everything a reader needs is in the file, with absolute paths
+    for n in ("plan_s01", "plan_s02a", "vertical"):
+        assert str(jobs.PROMPT["common"]) in (read / "jobs" / f"{n}.md").read_text()
+    assert all(Path(m["file"]).is_absolute() for m in made)
+
+
+def test_status_and_lint(ingest, read):
+    read.mkdir()
+    (read / "set.json").write_text(json.dumps(SET))
+    jobs.write_jobs(ingest, read)
+    good = plan("s01", "ZEMIN KAT", anchor=item(name="3/C", at=[5, 5]), outline=[[0, 0], [10, 0], [10, 10]])
+    (read / "plan_s01.json").write_text(json.dumps(good))
+    bad = plan("s02a", "1. KAT", extra="x")
+    bad["rooms"][0].pop("conf")
+    bad["rooms"][0]["outline"][1] = ["10", 0]
+    bad["openings"][0]["by"] = "guess"
+    (read / "plan_s02a.json").write_text(json.dumps(bad))
+    st = check.status(read)
+    assert st[0].startswith("01_set: sheets 3, storeys 3")
+    assert st[1] == "plan_s01: rooms 1, openings 1, stairs 0, balconies 0"
+    assert st[2].startswith("plan_s02a: rooms 1")
+    assert st[3].startswith("vertical: output missing")
+    assert check.lint_file(read / "plan_s01.json", "plan", SET) == []
+    assert check.lint_file(read / "set.json", "set") == []
+    probs = check.lint(read)
+    assert not any(p.startswith(("set.json", "plan_s01.json")) for p in probs)
+    text = "\n".join(probs)
+    assert "plan_s02a.json: key `extra` is not allowed" in text
+    assert "conf" in text and "outline" in text and "by" in text
+    assert not any(p.startswith("vertical") for p in probs)       # a missing output is status's business
+    (read / "vertical.json").write_text("{not json")
+    assert any("does not parse" in p for p in check.lint(read))
+    assert "does not parse" in "\n".join(check.status(read))
+
+
+def test_second_jobs_and_answers(ingest, read, tmp_path):
+    read.mkdir()
+    (read / "set.json").write_text(json.dumps(SET))
+    pk = tmp_path / "packets"
+    pk.mkdir()
+    plist = [{"id": f"s02a_opening_1-KAT_o{i}", "type": "opening", "storey": "1. KAT", "item": f"o{i}", "mismatches": 1,
+              "images": [f"s02a_opening_1-KAT_o{i}.png"]} for i in (1, 2)]
+    (pk / "packets.json").write_text(json.dumps({"packets": {"s02a": plist}}))
+    made = jobs.write_jobs(ingest, read, pk)
+    assert made[-1]["job"] == "second_s02a" and len(made[-1]["outputs"]) == 2
+    t = (read / "jobs" / "second_s02a.md").read_text()
+    for p in plist:
+        assert str(pk.resolve() / f"{p['id']}.answer.json") in t and str(pk.resolve() / f"{p['id']}.json") in t
+    assert str(jobs.PROMPT["second"]) in t and str(ingest / "s02.json") in t
+    assert check.status(read)[-1].startswith("second_s02a: output missing (0 of 2")
+    (pk / f"{plist[0]['id']}.answer.json").write_text(json.dumps({"id": plist[0]["id"], "verdict": "kept", "reason": "tag of one leaf"}))
+    (pk / f"{plist[1]['id']}.answer.json").write_text(json.dumps({"id": plist[1]["id"], "verdict": "corrected", "reason": "x"}))
+    assert check.status(read)[-1] == "second_s02a: answers 2 of 2 (corrected 1, kept 1)"
+    probs = check.lint(read)
+    assert len(probs) == 1 and "verdict corrected but no `item`" in probs[0]
+
+
+def test_command_line(ingest, read, capsys):
+    assert main(["jobs", str(ingest), str(read)]) == 0
+    assert "01_set" in capsys.readouterr().out
+    assert main(["status", str(read)]) == 0
+    assert "01_set: output missing" in capsys.readouterr().out
+    (read / "set.json").write_text(json.dumps({"project": "t", "unit_m": 0.01, "sheets": [], "storeys": [], "zzz": 1}))
+    assert main(["lint", str(read)]) == 1
+    assert "set.json: key `zzz` is not allowed" in capsys.readouterr().out

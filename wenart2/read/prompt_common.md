@@ -7,6 +7,9 @@ it against the drawing's own numbers, so be honest and close; never invent.
 - Files of a sheet `<id>`: `<id>.png` (whole sheet), `<id>_tiles/rNcM.png` (the same sheet zoomed, overlapping),
   `<id>.json` (texts, dimensions, block inserts with their handles and positions). Look at the tiles before you give
   any coordinate: the whole-sheet image is only for orientation.
+- A job file (`jobs/<name>.md`) names the exact files, paths and output of your run, with absolute paths; where it says
+  more than this page about a sheet (a sheet that is only part of an ingest sheet: its picture, its tiles, the x and y
+  range of its texts in the parent's `<id>.json`), follow the job file.
 - Coordinates are in the drawing's own units, as [x, y]. Read them off the labelled ticks on the image margins and
   off the x, y of nearby texts in `<id>.json` (a text's x, y is exact). Aim to be within one wall thickness.
 - Metres for widths, heights, sills and levels; square metres for areas. `unit_m` (metres per drawing unit) converts.
