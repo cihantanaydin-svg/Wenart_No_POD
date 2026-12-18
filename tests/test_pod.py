@@ -231,7 +231,7 @@ def test_up_creates_the_pod(world):
     assert up() == 0
     body = next(c[2] for c in fake.calls if c[0] == "POST")
     assert body["name"].startswith("wenart2-")
-    assert body["image"] == pod.IMAGE and body["ports"] == ["8000/http"] and body["disk"] == 80
+    assert body["image"] == pod.IMAGE and body["ports"] == ["8000/http"] and body["disk"] == pod.DISK_GB
     assert body["mounts"] == {"network": [{"volumeId": "vol1", "path": "/workspace"}]}
     assert body["dataCenterIds"] == ["EU-RO-1"] and body["gpu"]["id"] == "NVIDIA RTX 4090"  # cheapest 24 GB+ in stock
     env = body["env"]

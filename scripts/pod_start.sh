@@ -10,23 +10,13 @@ trap 'echo "[pod_start] ERROR at line $LINENO" >&2' ERR
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT=/opt/wenart2
 VENV=$ROOT/venv
-# The model files (Z-Image 40 GB, klein 16, Qwen 58, FLUX.2 dev 113) do not fit the pod's 80 GB disk and are worth keeping
-# between pods: the Hugging Face cache lives on the network volume under /workspace/v2/ (never anywhere else on the
-# volume). Without a volume (a test box) it falls back to the container disk. The venv and the notes stay on the disk.
-if [ -d /workspace ] && [ -w /workspace ]; then export HF_HOME=/workspace/v2/hf; else export HF_HOME=$ROOT/hf; fi
-# The volume is shared with v1 and is the user's: v2 never fills it. KEEP_FREE_GB stay free after every download; when
-# even Z-Image (40 GB) does not fit under that rule, the cache goes back to the container disk.
-export WENART2_KEEP_FREE_GB=60
-if [ "$HF_HOME" = /workspace/v2/hf ]; then
-  mkdir -p "$HF_HOME"
-  FREE_GB=$(df -BG --output=avail "$HF_HOME" | tail -1 | tr -dc '0-9')
-  HAVE_GB=$(du -s -BG "$HF_HOME" 2>/dev/null | cut -f1 | tr -dc '0-9')
-  echo "[pod_start] volume: ${FREE_GB} GB free, ${HAVE_GB:-0} GB already in $HF_HOME"
-  if [ "${HAVE_GB:-0}" -lt 30 ] && [ "$FREE_GB" -lt $((40 + WENART2_KEEP_FREE_GB)) ]; then
-    echo "[pod_start] not enough room on the volume for Z-Image: the cache stays on the container disk"
-    export HF_HOME=$ROOT/hf
-  fi
-fi
+# The model files (Z-Image 40 GB, klein 16, Qwen 58, FLUX.2 dev 113) live on the pod's own disk (scripts/pod.py asks for a
+# disk that holds them). Not on the network volume: it is the user's, shared with v1, and its quota is full (a download
+# there failed with "Disk quota exceeded" on 2026-12-18; df does not show the quota). What that try left behind in v2's
+# own folder is removed, nothing else on the volume is touched.
+export HF_HOME=$ROOT/hf
+if [ -d /workspace/v2/hf ]; then rm -rf /workspace/v2/hf && echo "[pod_start] removed the unused /workspace/v2/hf"; fi
+export WENART2_KEEP_FREE_GB=8
 # RunPod leaves the literal template when the secret does not exist: that is no token.
 case "${HF_TOKEN:-}" in ""|"{{"*) unset HF_TOKEN ;; esac
 export HF_XET_HIGH_PERFORMANCE=1
