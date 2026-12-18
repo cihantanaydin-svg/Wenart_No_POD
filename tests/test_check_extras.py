@@ -4,7 +4,7 @@ import json
 
 
 from test_check import run as run_check
-from test_inspect_elevation import C, OX, OY, make_brief
+from test_inspect_elevation import C, OX, OY, ZERO_Y, make_brief
 from wenart2.check import extras as ex
 
 U = 0.01
@@ -81,3 +81,54 @@ def test_check_without_extras_json_has_no_extras_and_with_it_writes_notes(tmp_pa
     (tmp_path / "read" / "extras.json").write_text(json.dumps({"extras": [it(sheet="nope")]}))
     totals, errors, load = run_check(tmp_path)
     assert errors == [] and "extras" not in load("brief.json") and "nope" in load("notes.json")["extras"][0]
+
+
+# ---- `depth`: the part's x range on a neighbouring elevation (e2: the east wall, along = plan y from the anchor)
+E2 = {"plan_side": "right", "direction": 1, "offset_m": 3.0}
+
+
+def brief2(side="east"):
+    """the box with a second elevation e2 (east by default, north for the opposite side), fitted: x = s * along + c"""
+    b = make_brief()
+    b["sheets"].append({"id": "e2", "role": "elevation", "side": side, "zero_y": ZERO_Y, "region": [0, ZERO_Y - 100, 2000, ZERO_Y + 600],
+                        "ev": {"sheet": "e2"}, "conf": 0.9, "by": "model"})
+    b["facade"]["sides"].append({"side": side, "sheet": "e2", "openings": []})
+    return b
+
+
+def deep(tmp_path, brief=None, e2=E2, **k):
+    report = {"sides": {**REPORT["sides"], "e2": e2}}
+    return ex.convert(brief or brief2(), report, read_dir(tmp_path, it(**k)))
+
+
+def ex2(a0, a1, e2=E2):
+    """sheet x of the along range a0..a1 (m, plan y from the anchor) on e2"""
+    return [(e2["direction"] * a + e2["offset_m"]) / U for a in (a0, a1)]
+
+
+def test_depth_places_the_part_by_two_elevations(tmp_path):
+    (e,), notes = deep(tmp_path, depth={"sheet": "e2", "x": ex2(-2.0, 1.0)}, out=9.0, back=9.0)    # out and back are not used
+    assert notes == []
+    assert sorted({round(p[0]) for p in e["outline"]}) == [OX + 400, OX + 500]
+    assert sorted({round(p[1]) for p in e["outline"]}) == [OY - 200, OY + 100]
+
+
+def test_depth_with_mirrored_sheet_and_x_right_to_left(tmp_path):
+    e2 = {"plan_side": "right", "direction": -1, "offset_m": 12.0}
+    (e,), notes = deep(tmp_path, e2=e2, depth={"sheet": "e2", "x": ex2(-2.0, 1.0, e2)})
+    assert notes == [] and sorted({round(p[1]) for p in e["outline"]}) == [OY - 200, OY + 100]
+    (f,), _ = deep(tmp_path, depth={"sheet": "e2", "x": ex2(-2.0, 1.0)[::-1]})
+    assert f["outline"] == deep(tmp_path, depth={"sheet": "e2", "x": ex2(-2.0, 1.0)})[0][0]["outline"]
+
+
+def test_depth_lean_to_keeps_the_axis_and_posts_at_the_outer_face(tmp_path):
+    (e,), _ = deep(tmp_path, kind="lean_to", posts=2, levels=[2.4, 3.0], depth={"sheet": "e2", "x": ex2(-2.0, 0.0)})
+    assert e["axis"] == [0.0, -1.0] and sorted({round(p[1]) for p in e["outline"]}) == [OY - 200, OY]
+    assert [round(p[1]) for p in e["posts"]] == [OY - 190, OY - 190]
+
+
+def test_unusable_depth_falls_back_to_out_and_back_with_a_note(tmp_path):
+    plain, _ = one(tmp_path, kind="lean_to", out=2.0)
+    for b, e2, sheet in ((brief2(), E2, "nope"), (brief2("north"), {"plan_side": "up", "direction": 1, "offset_m": 3.0}, "e2")):
+        out, notes = deep(tmp_path, b, e2, kind="lean_to", out=2.0, depth={"sheet": sheet, "x": ex2(-2.0, 1.0)})
+        assert out == plain and len(notes) == 1 and sheet in notes[0]

@@ -29,9 +29,13 @@ For each one write:
   slanted line belongs to the first; name the other sheet in `ev.text`). Write every part once.
 - `x`: [left, right] on that sheet, in drawing units, read off the ticks or off nearby texts in `<sheet>.json`.
 - `levels`: [low, high] in metres against 0.00.
-- `out`: how far its front stands in front of this side's wall, in metres: read it on the elevation of the next side
-  or on the plan; 0 when it is in the wall's plane (a gable end, a chimney on the wall line).
-- `back`: how far it runs back from its front, in metres, when a drawing shows it; else null and code decides.
+- `depth`: the same part on the elevation of a neighbouring side: `{"sheet": id, "x": [left, right]}`, that sheet's id and
+  its left and right x there (a porch seen from its side is a band as wide as it is deep). Give it whenever a
+  neighbouring elevation shows the part: code then places the front and back from the two sheets and needs no wall. Not
+  the opposite side. Else null.
+- `out`, `back`: only when no other elevation shows the part. `out`: how far its front stands in front of the nearest
+  wall plane behind the part, in metres (read it on the plan); 0 when it is in the wall's plane (a gable end, a chimney
+  on the wall line). `back`: how far it runs back from its front, in metres; else null and code decides.
 - `cls`: `roof` for tiled or sloped things, `wall` for masonry.
 - `what`: three to eight words. `ev`, `conf` (0 to 1) and `by` as in every reading.
 
@@ -41,8 +45,9 @@ empty list is a good answer.
 
 Your whole answer is one JSON object and nothing else:
 
-    {"extras": [{"id": "x1", "kind": "gable", "sheet": "s04", "x": [796900, 797350], "levels": [6.25, 7.9], "out": 0,
-                 "back": null, "cls": "roof", "posts": 0, "what": "cross gable over the right wing",
+    {"extras": [{"id": "x1", "kind": "gable", "sheet": "s04", "x": [796900, 797350], "levels": [6.25, 7.9],
+                 "depth": {"sheet": "s05", "x": [412300, 412950]}, "out": 0, "back": null, "cls": "roof", "posts": 0,
+                 "what": "cross gable over the right wing",
                  "ev": {"sheet": "s04", "text": "red triangle above the eaves; s18 shows its ridge running back"},
                  "conf": 0.7, "by": "model"}],
      "unread": ["s05: the main roof is drawn 0.4 m higher than the model"]}
