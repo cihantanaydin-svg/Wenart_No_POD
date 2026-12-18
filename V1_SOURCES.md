@@ -20,3 +20,21 @@ v1: github.com/cihantanaydin-svg/WenArt_RUN, branch `Fable_2nd`, commit `a4697dd
 | `wenart2/render/guide_bpy.py` (light rig) | `wenart/blender/lighting.py` (sun lamp plus sky world, soft sun) | one sun lamp and a sky colour world | no portals, no room rig, no mood table; sun 3.5 W/m2 in Blender units (v1 used 1000 W/m2 with a matching exposure). Test: `tests/test_guide.py` |
 | `wenart2/ingest/extract.py` (`decode_cad_text`) | `wenart/textfold.py` (`decode_cad_text`, with `wenart/cad_text.py`'s idea of decoding every text once) | turns `\U+00DC` and `%%c %%d %%p` into the real characters; ezdxf leaves them in MTEXT | only the one function and its two regexes; v1's whole-document walker, `fold_ascii` and the word tables are not taken; applied to each text as it is read. Test: `tests/test_ingest.py::test_decode_cad_text` |
 | `wenart2/ingest/run.py` (`convert`) | `wenart/ingest/dwg.py` (`_convert`) | DWG to DXF with `dwg2dxf -y -o`, never `--as` (v1 measured an empty model space with it) | the tool path comes from `wenart2.tools.dwg2dxf()`; v1's cache, audit, version and magic-number code is dropped; an empty model space is refused in `ingest()` (no drawable entity). Test: the `golden` tests in `tests/test_ingest.py` |
+
+## Decisions on the rest of the stock-take (2026-12-18)
+
+| v1 piece | decision | why |
+|---|---|---|
+| `projects/real*` (20 DWGs, briefs, style photos) | taken into `golden/` by `scripts/make_golden.sh` | the golden set; out of git while this repository is public |
+| `results/reading_corrections.jsonl`, `results/reading_truth/real*.json` | taken into `golden/truth/` | the 100 corrections for the scoreboard (Step 2) |
+| `results/baseline/latest/final/`, `results/final/` | previews taken into `golden/<p>/v1_renders/` | the v1-against-v2 sheets |
+| `wenart/blender/architect_lessons.json`, the corrections | distilled into `docs/drawing_conventions.md` | hints in the reader's prompt, never rules |
+| `results/read_bakeoff/p0/` | read, not copied | its numbers chose the reader (Opus and Fable tie at 81 %); its prompts forbid coordinates, v2's ask for them |
+| `wenart/ingest/dxf_extract.py`, `wenart/sheets/` | not taken | tied to the rule reader's model; v2's extract and split are new and small |
+| `wenart/units.py` | later (Step 2) | area and length texts for the brief checks |
+| `wenart/reading_check/elevation.py` | later (Step 2), as an idea | the scoreboard's facade check; the code hangs on v1's sheet reader |
+| `wenart/gate/` beyond the edge recall | not taken | depth and mask gates need more models; the edge recall is the "kept" number for now |
+| `wenart/polish/prompt.py`, `wenart/style/` | not taken yet | v2's prompts are short; one style line per project comes from the v1 briefs |
+| `assets/references/` (93 Pexels photos) | later (Step 3) | style references for models that take a reference image; Z-Image cannot |
+| `scripts/gpu_run.py` job runner, `scripts/jobs/` | not taken | v2 calls one small paint server; no job scripts |
+| `wenart/ingest` decision logic, `defaults.yaml`, reading-check gates, the Blender build, v1's `CLAUDE.md` rules | never | the brief says so |
