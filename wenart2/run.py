@@ -333,7 +333,9 @@ def s_sheets(p: Project) -> None:
             panels += [("the plan", f.png if f else None), ("guide: clay lines", view("ext_front", "lines.png"))]
         panels += [("front render", view("ext_front", f"render_{EXT_TAG}.png")), ("corner render", view("ext_street_l", f"render_{EXT_TAG}.png"))]
         sheet.make_sheet(f"{p.name}: exterior", [(a, str(b) if b else None) for a, b in panels],
-                         str(p.results / f"{p.name}_exterior.png"), "painted over the drawing's own lines, seen through the camera",
+                         str(p.results / f"{p.name}_exterior.png"),
+                         "painted over the drawing's own lines, seen through the camera" if p.sides()
+                         else "this set has no elevation the check could place: painted over the model's own lines",
                          rows=2 if len(panels) > 3 else 1)
     cards = {c["view"]: c["card"] for c in json.loads((p.dir / "rooms" / "rooms.json").read_text(encoding="utf-8"))} \
         if (p.dir / "rooms" / "rooms.json").is_file() else {}
