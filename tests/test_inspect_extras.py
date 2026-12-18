@@ -167,3 +167,12 @@ def test_job_file_names_existing_absolute_paths(tmp_path, built):
     sil = json.loads((insp / "elevations.json").read_text())["sheets"]["e1"]
     assert f"zero_y: {sil['zero_y']}" in text and f"unit_m: {sil['unit_m']}" in text
     assert str(sil["silhouette"]["model_covers_drawing"]) in text and "JSON object and nothing else" in text
+
+
+def test_gate_leaves_an_extra_inside_the_outline_to_the_judges(tmp_path, built, monkeypatch):
+    monkeypatch.setattr(recipe, "build", fake_build)
+    root, read = project(tmp_path, built, drawn_box(0.0, 10.5), [extra("inside", 3.0, 5.0, z1=2.0)])   # in front of the wall, within its outline
+    extras.gate(root / "check", root / "ingest", read)
+    g = json.loads((read / "extras_gate.json").read_text())["extras"]["inside"]
+    assert g["verdict"] == "unmeasured" and "judges" in g["why"] and abs(g["iou_with"] - g["iou_without"]) <= extras.GATE_MIN
+    assert "dropped" not in json.loads((read / "extras.json").read_text())["extras"][0]

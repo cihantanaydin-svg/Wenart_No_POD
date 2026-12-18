@@ -15,7 +15,7 @@ from wenart2.inspect.mapping import SideMap
 
 HERE = Path(__file__).resolve().parent
 PROMPT = HERE / "prompt_extras.md"
-GATE_MIN = 0.0005             # an extra stays when the IoU with it is higher by more than this
+GATE_MIN = 0.0005             # the sides' IoU summed: higher by more than this with the extra = kept, lower = dropped, between = for the judges
 
 
 def _load(path):
@@ -75,26 +75,27 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
         m, segs = side(sid, model)
         return el.score(recipe.to_json(model.prisms), m, segs)
 
-    res, with_cache = {}, {}
+    fitted = [sid for sid, sh in sheets.items() if sh.get("role") == "elevation" and sid in fits and sh.get("zero_y") is not None]
+    with_all = {sid: iou(sid, base) for sid in fitted} if extras else {}
+    res = {}
     for x in extras:
-        sid, row = x.get("sheet"), {"sheet": x.get("sheet")}
-        sh = sheets.get(sid) or {}
-        if sh.get("role") != "elevation" or sid not in fits or sh.get("zero_y") is None:
-            row.update(verdict="unmeasured", why="the extra's sheet has no facade fit")
+        row = {"sheet": x.get("sheet")}
+        without = recipe.build({**brief, "extras": [y for y in extras if y is not x]})
+        pairs = [(with_all[sid], iou(sid, without)) for sid in fitted]
+        pairs = [(a, b) for a, b in pairs if a["usable"] and b["usable"]]      # every side that can be measured counts
+        if not pairs:
+            row.update(verdict="unmeasured", why="no side has a usable silhouette measure")
         else:
-            if sid not in with_cache:
-                with_cache[sid] = iou(sid, base)
-            a = with_cache[sid]
-            b = iou(sid, recipe.build({**brief, "extras": [y for y in extras if y is not x]}))
-            row.update(iou_with=a["iou"], iou_without=b["iou"])
-            if not (a["usable"] and b["usable"]):
-                row.update(verdict="unmeasured", why="the silhouette measure is not usable")
-            elif a["iou"] > b["iou"] + GATE_MIN:
+            a, b = round(sum(q["iou"] for q, _ in pairs), 4), round(sum(q["iou"] for _, q in pairs), 4)
+            row.update(iou_with=a, iou_without=b, sides=len(pairs))
+            if a > b + GATE_MIN:
                 row["verdict"] = "kept"
+            elif a < b - GATE_MIN:
+                row.update(verdict="dropped", why=f"{a} with against {b} without")
             else:
-                row.update(verdict="dropped", why=f"{a['iou']} with against {b['iou']} without")
+                row.update(verdict="unmeasured", why="the outline does not change: left to the judges")
         res[x["id"]] = row
-        print(f"{x['id']} ({x.get('kind')}, {sid}): {row['verdict']}"
+        print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): {row['verdict']}"
               + (f", iou {row['iou_with']} with, {row['iou_without']} without" if "iou_with" in row else "")
               + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
     read = Path(read_dir)
