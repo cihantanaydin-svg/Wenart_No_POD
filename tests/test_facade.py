@@ -185,3 +185,72 @@ def test_like_storeys_sharing_a_plan_opening_do_not_overwrite_each_other():
     b, rep, mism = shared(same, same, {"height": 1.5, "sill": 1.1})              # the sill differs by 0.20 m
     assert [m["storey"] for m in mism] == ["2"] and ops(b, 1)["f-e1"]["sill"] == 0.9
     jsonschema.Draft202012Validator(SCHEMA).validate(b)
+
+
+def renamed(swap):
+    """The box with some elevation names changed: swap = {sheet: new name}."""
+    b = box()
+    for sd in b["facade"]["sides"]:
+        sd["side"] = swap.get(sd["sheet"], sd["side"])
+    return b
+
+
+def test_names_that_are_right_change_nothing(done):
+    _, rep, _ = done
+    assert rep["notes"] == []
+    assert {n: (v["plan_side"], v["named_side_pairs"] == v["fit_pairs"]) for n, v in rep["sides"].items()} == {
+        "south": ("down", True), "east": ("right", True), "north": ("up", True), "west": ("left", True)}
+
+
+def wall_brief(*sides):
+    """One storey, north straight up. The north wall has openings of widths 0.9 1.2 1.5 1.0 at 1 3 5 8 m, the south wall 0.8 1.4 2.0 at 1 4 7 m.
+    Each side is (title, wall, [positions in m]); its elevation draws that wall's openings, x = 100 * position + 4000 (not mirrored)."""
+    walls = {"north": [(1, 0.9), (3, 1.2), (5, 1.5), (8, 1.0)], "south": [(1, 0.8), (4, 1.4), (7, 2.0)]}
+    plan = [plan_opening(f"{w}{i}", w, p, wd) for w, v in walls.items() for i, (p, wd) in enumerate(v)]
+    b = brief_of([storey("ZEMIN", 0.0, plan)], [(t, [eop("ZEMIN", 4000 + 100 * p, wd) for p, wd in walls[w] if p in ps]) for t, w, ps in sides])
+    b["site"]["north"] = 0
+    return b
+
+
+def test_an_elevation_named_south_that_only_fits_the_up_wall_is_matched_there():
+    b = wall_brief(("south", "north", [1, 3, 5, 8]))
+    rep, _ = facade.apply(b)
+    row = rep["sides"]["south"]
+    assert (row["plan_side"], row["fit_pairs"], row["named_side_pairs"]) == ("up", 4, 2)
+    assert rep["notes"] == ["e0 'south': fits the plan's up side (4 pairs) better than the named side (2)"]
+    assert facade.totals(rep)["facade_matched"] == 4 and all(o["by"] == "code" for o in ops(b, 0).values() if o["id"].startswith("north"))
+    assert not any(o["by"] == "code" for o in ops(b, 0).values() if o["id"].startswith("south"))
+
+
+def test_a_small_gain_does_not_move_an_elevation_off_its_named_wall():
+    b = wall_brief(("south", "south", [1, 4, 7]))
+    rep, _ = facade.apply(b)
+    assert rep["sides"]["south"]["plan_side"] == "down" and rep["notes"] == []
+    b = wall_brief(("north", "north", [1, 3, 5, 8]))                    # names right: nothing noted
+    rep, _ = facade.apply(b)
+    assert rep["sides"]["north"]["plan_side"] == "up" and rep["notes"] == []
+
+
+def test_swapped_titles_are_matched_to_the_walls_they_fit(done):
+    _, rep0, _ = done
+    b = renamed({"e0": "north", "e2": "south"})                          # the south and north titles swapped
+    rep, _ = facade.apply(b)
+    assert facade.totals(rep) == facade.totals(rep0)
+    assert rep["sides"]["north"]["plan_side"] == "down" and rep["sides"]["south"]["plan_side"] == "up"
+    assert len(rep["notes"]) == 2 and all("better than the named side" in n for n in rep["notes"])
+
+
+def test_two_elevations_never_share_a_wall():
+    # both drawings show the north wall but are titled "south"; the better fit (4 pairs) keeps the up wall, the other (3) falls back to down
+    b = wall_brief(("south", "north", [1, 3, 5, 8]), ("south", "north", [1, 3, 5]))
+    rep, mism = facade.apply(b)
+    assert rep["sides"]["south"]["plan_side"] == "down"                  # the report is keyed by title: the second one is the one kept here
+    assert "e0 'south': fits the plan's up side (4 pairs) better than the named side (2)" in rep["notes"]
+    assert len(rep["notes"]) == 1                                        # e1 stays on its named wall, no note
+    assert "facade e0" in ops(b, 0)["north0"]["ev"]["text"] and "facade e1" not in ops(b, 0)["north0"]["ev"]["text"]
+    # the same two titles on the box: the south and north drawings both say "north"
+    b = renamed({"e0": "north"})
+    rep, _ = facade.apply(b)
+    assert rep["notes"] == ["e0 'north': fits the plan's down side (4 pairs) better than the named side (2)"]
+    assert "facade e0" in ops(b, 0)["g-s1"]["ev"]["text"] and "facade e2" in ops(b, 0)["g-n1"]["ev"]["text"]
+    assert "facade e2" not in ops(b, 0)["g-s1"]["ev"]["text"]
