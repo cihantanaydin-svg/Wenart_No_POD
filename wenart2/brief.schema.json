@@ -4,142 +4,526 @@
   "title": "WenArt v2 building brief",
   "description": "What the reader writes and everything after it uses. Plan points are [x, y] in the DXF's own drawing units (see unit_m), so code can snap them to the DWG's lines. Heights, widths, levels and areas are in metres and square metres. Every item carries ev (where it came from), conf (0 to 1) and by (who made it).",
   "type": "object",
-  "required": ["project", "unit_m", "sheets", "storeys"],
+  "required": [
+    "project",
+    "unit_m",
+    "sheets",
+    "storeys"
+  ],
   "additionalProperties": false,
   "properties": {
-    "project": {"type": "string"},
-    "unit_m": {"type": "number", "exclusiveMinimum": 0, "description": "metres per DXF drawing unit (0.01 when drawn in cm); taken from a dimension text and the distance it measures"},
-    "sheets": {"type": "array", "items": {"$ref": "#/$defs/sheet"}},
-    "storeys": {"type": "array", "items": {"$ref": "#/$defs/storey"}, "description": "bottom to top"},
-    "roof": {"$ref": "#/$defs/roof"},
-    "facade": {"$ref": "#/$defs/facade"},
-    "site": {"$ref": "#/$defs/site"}
+    "project": {
+      "type": "string"
+    },
+    "unit_m": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "metres per DXF drawing unit (0.01 when drawn in cm); taken from a dimension text and the distance it measures"
+    },
+    "sheets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sheet"
+      }
+    },
+    "storeys": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/storey"
+      },
+      "description": "bottom to top"
+    },
+    "roof": {
+      "$ref": "#/$defs/roof"
+    },
+    "facade": {
+      "$ref": "#/$defs/facade"
+    },
+    "site": {
+      "$ref": "#/$defs/site"
+    }
   },
   "$defs": {
-    "pt": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-    "ring": {"type": "array", "items": {"$ref": "#/$defs/pt"}, "minItems": 3, "description": "closed outline, first point not repeated"},
+    "pt": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "ring": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pt"
+      },
+      "minItems": 3,
+      "description": "closed outline, first point not repeated"
+    },
     "ev": {
       "type": "object",
       "description": "evidence: the sheet and the DXF handles of the entities, or the text the value came from",
       "additionalProperties": false,
       "properties": {
-        "sheet": {"type": "string"},
-        "handles": {"type": "array", "items": {"type": "string"}},
-        "text": {"type": "string"}
+        "sheet": {
+          "type": "string"
+        },
+        "handles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        }
       }
     },
     "item": {
       "type": "object",
-      "required": ["ev", "conf", "by"],
+      "required": [
+        "ev",
+        "conf",
+        "by"
+      ],
       "properties": {
-        "ev": {"$ref": "#/$defs/ev"},
-        "conf": {"type": "number", "minimum": 0, "maximum": 1},
-        "by": {"enum": ["model", "code", "inferred"]}
+        "ev": {
+          "$ref": "#/$defs/ev"
+        },
+        "conf": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "by": {
+          "enum": [
+            "model",
+            "code",
+            "inferred"
+          ]
+        }
       }
     },
     "sheet": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["id", "role", "region"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "id",
+        "role",
+        "region"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "id": {"type": "string"},
-        "role": {"enum": ["plan", "section", "elevation", "site", "area_table", "other"]},
-        "title": {"type": "string", "description": "as drawn, e.g. ZEMİN KAT PLANI"},
-        "scale": {"type": "number", "description": "N of 1:N"},
-        "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[xmin, ymin, xmax, ymax] in drawing units"},
-        "side": {"type": "string", "description": "elevations: front, back, left, right (front faces the street) or a compass side"},
-        "zero_y": {"type": "number", "description": "sections and elevations: the sheet y of level 0.00"}
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "plan",
+            "section",
+            "elevation",
+            "site",
+            "area_table",
+            "other"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "as drawn, e.g. ZEMİN KAT PLANI"
+        },
+        "scale": {
+          "type": "number",
+          "description": "N of 1:N"
+        },
+        "region": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "[xmin, ymin, xmax, ymax] in drawing units"
+        },
+        "side": {
+          "type": "string",
+          "description": "elevations: front, back, left, right (front faces the street) or a compass side"
+        },
+        "zero_y": {
+          "type": "number",
+          "description": "sections and elevations: the sheet y of level 0.00"
+        }
       }
     },
     "storey": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["name", "level", "height"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "name",
+        "level",
+        "height"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "name": {"type": "string", "description": "as drawn, e.g. 2. BODRUM, ZEMİN KAT, 1. KAT, ÇATI KATI"},
-        "level": {"type": "number", "description": "finished floor level in m, from the level marks"},
-        "height": {"type": "number", "description": "floor to floor in m, from the sections"},
-        "sheet": {"type": "string", "description": "the plan sheet that draws this storey"},
-        "like": {"type": "string", "description": "typical floors: the name of the storey whose plan this one repeats; then rooms, openings, stairs and balconies are left out here"},
-        "anchor": {"$ref": "#/$defs/anchor"},
-        "outline": {"$ref": "#/$defs/ring", "description": "outer face of the outer walls"},
-        "rooms": {"type": "array", "items": {"$ref": "#/$defs/room"}},
-        "openings": {"type": "array", "items": {"$ref": "#/$defs/opening"}},
-        "stairs": {"type": "array", "items": {"$ref": "#/$defs/stair"}},
-        "balconies": {"type": "array", "items": {"$ref": "#/$defs/balcony"}}
+        "name": {
+          "type": "string",
+          "description": "as drawn, e.g. 2. BODRUM, ZEMİN KAT, 1. KAT, ÇATI KATI"
+        },
+        "level": {
+          "type": "number",
+          "description": "finished floor level in m, from the level marks"
+        },
+        "height": {
+          "type": "number",
+          "description": "floor to floor in m, from the sections"
+        },
+        "sheet": {
+          "type": "string",
+          "description": "the plan sheet that draws this storey"
+        },
+        "like": {
+          "type": "string",
+          "description": "typical floors: the name of the storey whose plan this one repeats; then rooms, openings, stairs and balconies are left out here"
+        },
+        "anchor": {
+          "$ref": "#/$defs/anchor"
+        },
+        "outline": {
+          "$ref": "#/$defs/ring",
+          "description": "outer face of the outer walls"
+        },
+        "rooms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/room"
+          }
+        },
+        "openings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/opening"
+          }
+        },
+        "stairs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stair"
+          }
+        },
+        "balconies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/balcony"
+          }
+        }
       }
     },
     "anchor": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["name", "at"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "name",
+        "at"
+      ],
       "unevaluatedProperties": false,
       "description": "a point that is the same point of the building on every plan sheet: an axis crossing named as drawn, in this sheet's drawing units; storeys are stacked on it",
       "properties": {
-        "name": {"type": "string", "description": "the axis crossing as drawn, e.g. 3/C"},
-        "at": {"$ref": "#/$defs/pt"}
+        "name": {
+          "type": "string",
+          "description": "the axis crossing as drawn, e.g. 3/C"
+        },
+        "at": {
+          "$ref": "#/$defs/pt"
+        }
       }
     },
     "room": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["id", "name", "type", "outline"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "id",
+        "name",
+        "type",
+        "outline"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "id": {"type": "string"},
-        "name": {"type": "string", "description": "as drawn, e.g. SALON, YATAK ODASI"},
-        "type": {"enum": ["living", "kitchen", "bedroom", "bath", "wc", "hall", "corridor", "storage", "laundry", "shop", "office", "parking", "technical", "stair_hall", "lift", "shaft", "other"]},
-        "flat": {"type": ["string", "null"], "description": "the flat this room belongs to (as drawn, or A, B, ...); null for common areas"},
-        "area_text": {"type": ["number", "null"], "description": "the area in m² as written in the room, null when none is drawn"},
-        "outline": {"$ref": "#/$defs/ring", "description": "inner face of the room's walls"}
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "description": "as drawn, e.g. SALON, YATAK ODASI"
+        },
+        "type": {
+          "enum": [
+            "living",
+            "kitchen",
+            "bedroom",
+            "bath",
+            "wc",
+            "hall",
+            "corridor",
+            "storage",
+            "laundry",
+            "shop",
+            "office",
+            "parking",
+            "technical",
+            "stair_hall",
+            "lift",
+            "shaft",
+            "other"
+          ]
+        },
+        "flat": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the flat this room belongs to (as drawn, or A, B, ...); null for common areas"
+        },
+        "area_text": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "the area in m² as written in the room, null when none is drawn"
+        },
+        "outline": {
+          "$ref": "#/$defs/ring",
+          "description": "inner face of the room's walls"
+        }
       }
     },
     "opening": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["id", "kind", "at", "width"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "id",
+        "kind",
+        "at",
+        "width"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "id": {"type": "string"},
-        "kind": {"enum": ["door", "window", "glazed_door"]},
-        "at": {"type": "array", "items": {"$ref": "#/$defs/pt"}, "minItems": 2, "maxItems": 2, "description": "the two ends of the opening on the centre line of the wall it sits in"},
-        "rooms": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2, "description": "the room ids on its two sides; \"out\" for outside"},
-        "width": {"type": "number"},
-        "height": {"type": ["number", "null"]},
-        "sill": {"type": ["number", "null"], "description": "above the finished floor; 0 for doors"},
-        "tag": {"type": "string", "description": "the size tag as drawn, e.g. P1 or 120/140"}
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "door",
+            "window",
+            "glazed_door"
+          ]
+        },
+        "at": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pt"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "the two ends of the opening on the centre line of the wall it sits in"
+        },
+        "rooms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "description": "the room ids on its two sides; \"out\" for outside"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sill": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "above the finished floor; 0 for doors"
+        },
+        "tag": {
+          "type": "string",
+          "description": "the size tag as drawn, e.g. P1 or 120/140"
+        },
+        "shape": {
+          "enum": [
+            "rect",
+            "arch",
+            "pointed_arch",
+            "round"
+          ],
+          "description": "the opening's outline as the elevation draws it: rect; arch (a round or segmental arch on top); pointed_arch; round (a circle). Left out means rect."
+        },
+        "arch_rise": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "arch and pointed_arch: the height of the curved top part in m (half the width for a full round arch)"
+        }
       }
     },
     "stair": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["outline"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "outline"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "outline": {"$ref": "#/$defs/ring"},
-        "form": {"enum": ["straight", "u", "l", "winder", "spiral"]},
-        "up": {"$ref": "#/$defs/pt", "description": "direction of the first flight going up, as [dx, dy]"}
+        "outline": {
+          "$ref": "#/$defs/ring"
+        },
+        "form": {
+          "enum": [
+            "straight",
+            "u",
+            "l",
+            "winder",
+            "spiral"
+          ]
+        },
+        "up": {
+          "$ref": "#/$defs/pt",
+          "description": "direction of the first flight going up, as [dx, dy]"
+        }
       }
     },
     "balcony": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["kind", "outline"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "kind",
+        "outline"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "kind": {"enum": ["balcony", "terrace"]},
-        "outline": {"$ref": "#/$defs/ring"},
-        "flat": {"type": ["string", "null"]},
-        "railing": {"enum": ["solid", "glass", "bars", "none"]},
-        "area_text": {"type": ["number", "null"]}
+        "kind": {
+          "enum": [
+            "balcony",
+            "terrace"
+          ]
+        },
+        "outline": {
+          "$ref": "#/$defs/ring"
+        },
+        "flat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "railing": {
+          "enum": [
+            "solid",
+            "glass",
+            "bars",
+            "none"
+          ]
+        },
+        "area_text": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "railing_height": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "m above the balcony floor"
+        }
       }
     },
     "roof": {
-      "allOf": [{"$ref": "#/$defs/item"}],
-      "required": ["form"],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "form"
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "form": {"enum": ["flat", "terrace", "gable", "hip", "shed", "mansard", "barrel"]},
-        "rise": {"type": ["number", "null"], "description": "barrel roofs: m, the height of the arc above the eaves"},
-        "pitch": {"type": ["number", "null"], "description": "degrees"},
-        "overhang": {"type": ["number", "null"], "description": "m"},
-        "parapet": {"type": ["number", "null"], "description": "m, for flat and terrace roofs"},
-        "ridge": {"enum": ["x", "y", null], "description": "the plan axis the ridge runs along"}
+        "form": {
+          "enum": [
+            "flat",
+            "terrace",
+            "gable",
+            "hip",
+            "shed",
+            "mansard",
+            "barrel"
+          ]
+        },
+        "rise": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "barrel roofs: m, the height of the arc above the eaves"
+        },
+        "pitch": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "degrees"
+        },
+        "overhang": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "m"
+        },
+        "parapet": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "m, for flat and terrace roofs"
+        },
+        "ridge": {
+          "enum": [
+            "x",
+            "y",
+            null
+          ],
+          "description": "the plan axis the ridge runs along"
+        }
       }
     },
     "facade": {
@@ -150,13 +534,30 @@
           "type": "array",
           "description": "materials per storey band, from the elevations",
           "items": {
-            "allOf": [{"$ref": "#/$defs/item"}],
-            "required": ["storeys", "material"],
+            "allOf": [
+              {
+                "$ref": "#/$defs/item"
+              }
+            ],
+            "required": [
+              "storeys",
+              "material"
+            ],
             "unevaluatedProperties": false,
             "properties": {
-              "storeys": {"type": "array", "items": {"type": "string"}},
-              "material": {"type": "string", "description": "e.g. render, stone cladding, brick, timber, composite panel"},
-              "colour": {"type": "string"}
+              "storeys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "material": {
+                "type": "string",
+                "description": "e.g. render, stone cladding, brick, timber, composite panel"
+              },
+              "colour": {
+                "type": "string"
+              }
             }
           }
         },
@@ -164,26 +565,92 @@
           "type": "array",
           "description": "what each elevation sheet draws: the openings per storey",
           "items": {
-            "allOf": [{"$ref": "#/$defs/item"}],
-            "required": ["side", "sheet", "openings"],
+            "allOf": [
+              {
+                "$ref": "#/$defs/item"
+              }
+            ],
+            "required": [
+              "side",
+              "sheet",
+              "openings"
+            ],
             "unevaluatedProperties": false,
             "properties": {
-              "side": {"type": "string"},
-              "sheet": {"type": "string"},
+              "side": {
+                "type": "string"
+              },
+              "sheet": {
+                "type": "string"
+              },
               "openings": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["storey", "kind", "x", "width"],
+                  "required": [
+                    "storey",
+                    "kind",
+                    "x",
+                    "width"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "storey": {"type": "string"},
-                    "kind": {"enum": ["door", "window", "glazed_door"]},
-                    "x": {"type": "number", "description": "sheet x of the opening's centre, in drawing units"},
-                    "width": {"type": "number"},
-                    "height": {"type": ["number", "null"]},
-                    "sill": {"type": ["number", "null"]},
-                    "handles": {"type": "array", "items": {"type": "string"}}
+                    "storey": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "door",
+                        "window",
+                        "glazed_door"
+                      ]
+                    },
+                    "x": {
+                      "type": "number",
+                      "description": "sheet x of the opening's centre, in drawing units"
+                    },
+                    "width": {
+                      "type": "number"
+                    },
+                    "height": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "sill": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "handles": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "shape": {
+                      "enum": [
+                        "rect",
+                        "arch",
+                        "pointed_arch",
+                        "round"
+                      ],
+                      "description": "the opening's outline as the elevation draws it: rect; arch (a round or segmental arch on top); pointed_arch; round (a circle). Left out means rect."
+                    },
+                    "arch_rise": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "arch and pointed_arch: the height of the curved top part in m (half the width for a full round arch)"
+                    },
+                    "spans": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "the number of storeys one tall opening or glass panel runs through (1 when left out)"
+                    }
                   }
                 }
               }
@@ -193,12 +660,34 @@
       }
     },
     "site": {
-      "allOf": [{"$ref": "#/$defs/item"}],
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
       "unevaluatedProperties": false,
       "properties": {
-        "north": {"type": ["number", "null"], "description": "degrees clockwise from the sheet's up direction to north"},
-        "street_side": {"type": ["string", "null"], "description": "the side of the plan that faces the street: up, down, left or right on the plan sheets"},
-        "ground_level": {"type": ["number", "null"], "description": "the level of the ground at the street in m, from the sections and elevations; storeys below it are basements"}
+        "north": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "degrees clockwise from the sheet's up direction to north"
+        },
+        "street_side": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the side of the plan that faces the street: up, down, left or right on the plan sheets"
+        },
+        "ground_level": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "the level of the ground at the street in m, from the sections and elevations; storeys below it are basements"
+        }
       }
     }
   }
