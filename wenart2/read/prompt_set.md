@@ -29,7 +29,10 @@ Write this JSON:
   one axis that runs up the sheet (a number or letter bubble at both its ends) and `across`, one that runs across
   (for example "3" and "C"); both must be drawn on every plan sheet. Their crossing is the anchor. `ev` is the
   evidence as everywhere (the sheet, the handles of the bubble texts, what you read). If no pair is on every plan, or the
-  plans draw no axes, leave `anchor_axes` out and say so in `unread`.
+  plans draw no axes, leave `anchor_axes` out and say so in `unread`; then give each storey that has a `sheet` its own
+  `anchor` instead ({"name", "at": [x, y], "ev", "conf", "by"}): one point that every plan draws at the same place of the
+  building, named the same on every storey (the insert point of the stair core block that every plan repeats, a lift
+  shaft corner). Leave it out where you find no such point.
 - `site`: north arrow, the street side on the plan sheets (up, down, left, right), the ground level at the street.
   `streets` lists every plan side that faces a street (a corner plot has two); `street_side` is the main one.
 - If the set draws more than one building, read the first one and name the others in `unread`.

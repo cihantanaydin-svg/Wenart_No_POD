@@ -20,7 +20,7 @@ PASSES = {
              "stairs": ["stair"], "balconies": ["balcony"], "unread": None},
     "vertical": {"storeys": ["storey"], "roof": "roof", "facade": "facade", "site": "site", "unread": None},
 }
-STOREY_KEYS = {"set": {"name", "level", "height", "sheet", "like", *ITEM_KEYS}, "vertical": {"name", "level", "height", *ITEM_KEYS}}
+STOREY_KEYS = {"set": {"name", "level", "height", "sheet", "like", "anchor", *ITEM_KEYS}, "vertical": {"name", "level", "height", *ITEM_KEYS}}
 ANSWER_KEYS = {"id", "verdict", "item", "reason"}
 VERDICTS = ("corrected", "kept", "drawing_disagrees")
 
