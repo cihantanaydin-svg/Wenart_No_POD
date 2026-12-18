@@ -1,0 +1,12 @@
+[project]
+name = "wenart2"
+version = "0.1.0"
+description = "WenArt v2: Turkish permit drawings (DWG) to client renders"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "golden: needs the private golden/ folder (skipped when it is absent)",
+  "blender: needs Blender (skipped when it is absent)",
+]

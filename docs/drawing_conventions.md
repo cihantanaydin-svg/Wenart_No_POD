@@ -1,26 +1,37 @@
 # Turkish permit drawings: usual conventions (hints, not rules)
 
-Usual look of drawings, as hints. Sources: UL = architect_lessons.json id; c = reading_corrections.jsonl line (0-based).
+Usual look of drawings, as hints for the reader. When the drawing disagrees, the drawing wins.
+Sources: UL = v1 architect_lessons.json id; c = v1 reading_corrections.jsonl line (0-based); probe = DXF probe of 2026-12-18.
+The sheets write Turkish letters (İ, Ş, Ç, Ö, Ü, Ğ); this page mostly writes them plain.
 
 ## 1. Sheets, titles and roles
 - Plan titles: BODRUM KAT PLANI (basement), ZEMIN KAT PLANI (ground), NORMAL KAT PLANI, CATI KAT PLANI [real readings].
-- KESIT is a section, GORUNUS an elevation, VAZIYET PLANI the site plan [real readings; layer_names.py].
-- A bracketed level mark in a title is the storey height, e.g. "(+3.50) 1. KAT PLANI" [UL707].
+- KESİT is a section ("A-A KESİTİ"); CEPHE or GÖRÜNÜŞ is an elevation, often named by compass side: KUZEY north,
+  GÜNEY south, DOĞU east, BATI west ("BATI CEPHESİ"); VAZİYET PLANI is the site plan [probe real13, real10].
+- All sheets usually sit side by side in model space in one long strip, each with its title under it; detail
+  sheets (DETAYI, 1/20) sit at the end [probe real13].
+- A level in a title is that storey's floor level: "ZEMİN (+2.50 KOTU) KAT PLANI", "3.BODRUM (-5.50 KOTU) KAT
+  PLANI", "TERAS (+13.30 KOTU) KAT PLANI" [UL707; probe real13].
 - Roman numerals in titles are floor numbers: "I.KAT PLANI" is the 1st floor [c079].
 - A title written twice does not turn a plan into a site plan [UL708].
 - A frame holding two or more titles is a sheet frame, one plan per region [c073, UL268].
 - One sheet area often holds two sections and two elevations [UL428].
-- Scale: not found in the sources read [all sources listed above].
+- The scale stands beside the title: "Ö: 1/50" or "ÖLÇEK : 1/50"; plans, sections and elevations 1/50 or 1/100,
+  the site plan 1/200, details 1/20 [probe real13, real10].
 
 ## 2. Units
 - A bare whole number like 315 is in centimetres or millimetres, never metres [UL270, c076].
+- Drawing units vary and the file header does not say: real13 is drawn in cm; real10's whole sheet set is only
+  5 drawing units wide. Take the unit from a dimension text and the distance it measures [probe].
 
 ## 3. Layer names (any language)
 - Wall words: DUVAR (masonry), SIVA (plaster), KOLON (column or concrete wall); all three draw walls [c067].
 - Other words: KAPI door, PENCERE or PENC window, CAM glass, MERDIVEN stair, DIM or OLCU dimension,
   AKS axis, HATCH or TARAMA hatch, MOBILYA or TEFRIS furniture, KARO tile, KESIT section, YAZI text
   [ingest/generic/layer_names.py].
-- Real layer names seen: KAPI-PENCERE, KAPI-ACILIM, DUVAR-PENC, AKS_NK, AKS-NO [real readings].
+- Real layer names seen: KAPI-PENCERE, KAPI-ACILIM, KAPI-KASA, DUVAR-PENC, AKS_NK, AKS-NO, MAHAL (room names),
+  pafta ismi (sheet title), doğrama (joinery), ADAKENARI (plot edge), AĞAÇ (tree), MERD, TEF, İÇ ÖLÇÜ; some files
+  name layers by pen width (0.3, 0.5) and explode everything to lines [real readings; probe real13, real10].
 - A layer naming both door and window says nothing about one opening's kind [UL533].
 - Axis lines: grid layer, centre or dash-dot linetype, or a numbered bubble; never walls [c066, UL261].
 - Dimension and text strokes are notation, not walls or windows [c023, c022].
@@ -50,7 +61,6 @@ Usual look of drawings, as hints. Sources: UL = architect_lessons.json id; c = r
 - Level marks read KOT, KOTU, KOTH, or a bare +/- number on plans and sections [real readings].
 - The ground floor's printed mark is the zero of the relative plan marks [c060, UL30].
 - A ground line with a -0.50 mark in a section is terrain, not a wall [c030].
-- A printed -0 mark may sit on a build frame where z 0 is the ground storey's floor (+2.50) [UL863].
 - Stair rise comes from marks at its foot and head, then numbered treads [UL879].
 
 ## 7. Storey heights in sections
@@ -91,7 +101,6 @@ Usual look of drawings, as hints. Sources: UL = architect_lessons.json id; c = r
 - A basement walled all round is entered from the stair core, then a door [UL263, c068].
 
 ## 12. Balconies, terraces, railings
-- Balconies and terraces are shown green on reading sheets [c007, UL281].
 - A balcony is a cantilevered slab with a guard, high above the ground [c035].
 - A balcony line touching the facade closes a terrace in the plan [c013].
 - A roof terrace edge usually has a low wall with a handrail; the section gives its height [c040, UL317].
@@ -107,7 +116,8 @@ Usual look of drawings, as hints. Sources: UL = architect_lessons.json id; c = r
 ## 14. Elevations
 - An elevation is a source of the building's shape: storey lines, openings and roof profile [UL868].
 - Facade drawings show a glazed shopfront as full glass with its frames [c037].
-- Material notes: a stone or stone-look base, render above, an accent at the entrance [UL157].
+- Material notes: a stone or stone-look base, render above, an accent at the entrance [UL157]; a note may give
+  the colour, e.g. "CEPHE KREM RENKLER OLACAKTIR" (the facade will be cream) [probe real13].
 - Small boxes outside upper-floor plans are often air-conditioner units (KLIMA), not ground items [UL318, UL874].
 
 ## 15. Site plan (VAZIYET)

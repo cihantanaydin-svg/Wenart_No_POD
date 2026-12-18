@@ -2,13 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "wenart2/brief.schema.json",
   "title": "WenArt v2 building brief",
-  "description": "What the reader writes and everything after it uses. Plan points are [x, y] in the DXF's own drawing units (see units), so code can snap them to the DWG's lines. Heights, widths, levels and areas are in metres and square metres. Every item carries ev (where it came from), conf (0 to 1) and by (who made it).",
+  "description": "What the reader writes and everything after it uses. Plan points are [x, y] in the DXF's own drawing units (see unit_m), so code can snap them to the DWG's lines. Heights, widths, levels and areas are in metres and square metres. Every item carries ev (where it came from), conf (0 to 1) and by (who made it).",
   "type": "object",
-  "required": ["project", "units", "sheets", "storeys"],
+  "required": ["project", "unit_m", "sheets", "storeys"],
   "additionalProperties": false,
   "properties": {
     "project": {"type": "string"},
-    "units": {"enum": ["mm", "cm", "m"], "description": "the length of one DXF drawing unit"},
+    "unit_m": {"type": "number", "exclusiveMinimum": 0, "description": "metres per DXF drawing unit (0.01 when drawn in cm); taken from a dimension text and the distance it measures"},
     "sheets": {"type": "array", "items": {"$ref": "#/$defs/sheet"}},
     "storeys": {"type": "array", "items": {"$ref": "#/$defs/storey"}, "description": "bottom to top"},
     "roof": {"$ref": "#/$defs/roof"},
@@ -185,7 +185,8 @@
       "unevaluatedProperties": false,
       "properties": {
         "north": {"type": ["number", "null"], "description": "degrees clockwise from the sheet's up direction to north"},
-        "street_side": {"type": ["string", "null"], "description": "the side of the plan that faces the street: up, down, left or right on the plan sheets"}
+        "street_side": {"type": ["string", "null"], "description": "the side of the plan that faces the street: up, down, left or right on the plan sheets"},
+        "ground_level": {"type": ["number", "null"], "description": "the level of the ground at the street in m, from the sections and elevations; storeys below it are basements"}
       }
     }
   }
