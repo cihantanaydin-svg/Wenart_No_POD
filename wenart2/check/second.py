@@ -4,7 +4,9 @@
         One packet per item with open mismatches (a room, an opening, a storey, or a facade side and storey):
         `<id>.json` (the item as it stands, its path, storey, sheet, the mismatches with the drawing's text or tag and
         its handle) and `<id>.png` (the sheet around the item, at least 1.5 m on every side, drawn by ingest's `crop`,
-        with the item drawn over it in colour). A facade packet also has `<id>_plan.png`. `packets.json` lists them per
+        with the item drawn over it in colour). A facade packet also has `<id>_plan.png`; a `facade_offset`
+        mismatch (a matched pair whose positions differ) lands in the facade packet of its side and plan storey: the elevation
+        opening with an orange line where the plan puts it, and the plan opening. `packets.json` lists them per
         sheet. A dimension mismatch of a room whose area as read (before the snap) is within 5 % of
         its area text is held back: the area already confirms the room.
     python -m wenart2.check apply <read dir> <answers dir> [--packets <dir>]
@@ -114,7 +116,8 @@ def _loc(path):
 
 def _row(m, data):
     """One mismatch as the reader sees it: what the drawing says, what code measured, the text or tag and its handle."""
-    row = {k: m[k] for k in ("kind", "what", "drawn", "measured", "unit", "tag", "where", "side", "note") if k in m}
+    row = {k: m[k] for k in ("kind", "what", "drawn", "measured", "difference", "unit", "tag", "where", "side", "elevation_sheet",
+                             "elevation_opening", "elevation_storey", "note") if k in m}
     h = m.get("handle")
     if h:
         row["handle"] = h
@@ -183,33 +186,45 @@ def _one(brief, key, ms, ingest_dir, cache):
         stn = mrg.norm(storey)
         elev = [m for m in ms if m.get("where") == "elevation"]
         plan = [m for m in ms if m.get("where") == "plan"]
+        off = [m for m in ms if m["kind"] == "facade_offset"]       # a matched pair whose positions differ: plan opening and elevation opening
         sides = brief["facade"]["sides"]
-        ai = int(FACADE_PATH.search(elev[0]["path"]).group(1)) if elev else next(i for i, s in enumerate(sides) if s["side"] == side)
-        eitems = []
+        epath = elev[0]["path"] if elev else off[0]["elevation_path"] if off else None
+        ai = int(FACADE_PATH.search(epath).group(1)) if epath else next(i for i, s in enumerate(sides) if s["side"] == side)
+        eitems, seen = [], set()
         shapes, boxes = [], []
         sheet_row = next((s for s in brief.get("sheets", []) if s["id"] == sides[ai]["sheet"]), {})
         st = next((s for s in brief["storeys"] if mrg.norm(s["name"]) == stn), None)
-        for m in elev:
-            j = int(FACADE_PATH.search(m["path"]).group(2))
+
+        def draw_elevation(j, ste, crop, plan_x=None):
+            """The elevation opening j of side ai in the picture, with the plan's position as an orange line when `plan_x` is given."""
             o = sides[ai]["openings"][j]
             eitems.append({"index": j, **o})
+            seen.add(j)
             x0, x1 = o["x"] - o["width"] / 2 / unit_m, o["x"] + o["width"] / 2 / unit_m
-            if sheet_row.get("zero_y") is not None and st is not None:
-                lo = st["level"] + (o.get("sill") or 0.0)
-                y0 = sheet_row["zero_y"] + lo / unit_m
-                y1 = y0 + (o.get("height") or st["height"]) / unit_m
+            if sheet_row.get("zero_y") is not None and ste is not None:
+                y0 = sheet_row["zero_y"] + (ste["level"] + (o.get("sill") or 0.0)) / unit_m
+                y1 = y0 + (o.get("height") or ste["height"]) / unit_m
             else:
-                y0, y1 = m["crop"][1], m["crop"][3]
+                y0, y1 = crop[1], crop[3]
             shapes.append(("poly", [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ITEM, f"#{j} {o['kind']} {o['width']} m"))
             boxes.append(_box([[x0, y0], [x1, y1]], g))
+            if plan_x is not None:
+                shapes.append(("line", [[plan_x, y0], [plan_x, y1]], BAD, "the plan puts it here"))
+                boxes.append(_box([[plan_x, y0], [plan_x, y1]], g))
+
+        for m in elev:
+            draw_elevation(int(FACADE_PATH.search(m["path"]).group(2)), st, m["crop"])
         pitems, ptarget, pshapes, pboxes = [], {}, [], []
-        for m in plan:
+        for m in plan + off:
             si, _, k = _loc(m["path"])
             op = brief["storeys"][si]["openings"][k]
             pitems.append(op)
             ptarget[op["id"]] = {"storey": brief["storeys"][si]["name"], "sheet": brief["storeys"][si].get("sheet")}
-            pshapes.append(("line", op["at"], ITEM, f"{op['id']} {op.get('tag') or ''}"))
+            pshapes.append(("line", op["at"], ITEM, f"{op['id']} {op.get('tag') or ''}" + (f": {abs(m['difference'])} m from where the elevation draws it" if m["kind"] == "facade_offset" else "")))
             pboxes.append(_box(op["at"], g))
+            ste = next((s for s in brief["storeys"] if mrg.norm(s["name"]) == mrg.norm(m.get("elevation_storey", ""))), None)
+            if m["kind"] == "facade_offset" and m["elevation_path"].startswith(f"facade.sides[{ai}]") and m["elevation_opening"] not in seen:
+                draw_elevation(m["elevation_opening"], ste, m["crop"], m["measured"] / unit_m)
         if not pitems and st is not None:                    # an elevation opening with no plan opening: show the storey's outline
             src = fac._sources(brief["storeys"])[brief["storeys"].index(st)]
             ring = brief["storeys"][src].get("outline") or []
@@ -218,11 +233,11 @@ def _one(brief, key, ms, ingest_dir, cache):
                 pboxes.append(_box(ring, g))
         pk.update(path=[m["path"] for m in ms], item={"side": side, "storey": storey, "elevation_openings": eitems, "plan_openings": pitems},
                   targets=[{"part": "facade", "side": side, "side_index": ai, "storey": storey, "plan": ptarget}], notes=sorted({m["note"] for m in ms}))
-        if elev:
+        if boxes:
             pk["sheet"] = sides[ai]["sheet"]
             pics.append((_union(boxes), shapes, "elevation"))
         if pboxes:
-            psheet = next((m["sheet"] for m in plan), None) or (st or {}).get("sheet")
+            psheet = next((m["sheet"] for m in plan + off), None) or (st or {}).get("sheet")
             pk["plan_sheet"] = psheet
             pics.append((_union(pboxes), pshapes, "plan", psheet))
     return pk, pics

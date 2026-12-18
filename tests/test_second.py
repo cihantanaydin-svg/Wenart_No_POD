@@ -290,3 +290,39 @@ def test_two_sides_with_the_same_name_use_the_packets_side_index(tmp_path):
     assert second.apply(read, pk)[0]["note"] is None
     sides = json.loads((read / "vertical.json").read_text())["facade"]["sides"]
     assert [len(s["openings"]) for s in sides] == [3, 0]
+
+
+# ---------------------------------------------------------------- a facade_offset packet
+
+def test_a_facade_offset_gets_a_packet_with_the_elevation_and_the_plan_picture(tmp_path):
+    from tests import test_facade as tf
+    from wenart2.check import facade
+    write_ingest(tmp_path / "ingest")
+    ing = tmp_path / "ingest"
+    for sid in ("p1", "e0", "e1", "e2", "e3"):                      # every sheet of the box shows the same little drawing
+        j = json.loads((ing / "s01.json").read_text())
+        (ing / f"{sid}.json").write_text(json.dumps({**j, "id": sid, "segments_file": f"{sid}.segments.npz"}))
+        (ing / f"{sid}.segments.npz").write_bytes((ing / "s01.segments.npz").read_bytes())
+    b = tf.offset_brief(45)
+    _, mism = facade.apply(b)
+    assert [m["kind"] for m in mism].count("facade_offset") == 1
+    (tmp_path / "check").mkdir()
+    (tmp_path / "check" / "brief.json").write_text(json.dumps(b))
+    (tmp_path / "check" / "mismatches.json").write_text(json.dumps([m for m in mism if m["kind"] == "facade_offset"]))
+    s = second.packets(ing, tmp_path / "check", tmp_path / "pk")
+    assert s["n_packets"] == 1 and s["n_mismatches_sent"] == 1
+    pk = json.loads((tmp_path / "pk" / f"{s['packets']['e0'][0]['id']}.json").read_text())
+    assert pk["type"] == "facade" and pk["storey"] == "ZEMIN" and pk["sheet"] == "e0" and pk["plan_sheet"] == "p1"
+    row = pk["mismatches"][0]
+    assert row["kind"] == "facade_offset" and row["elevation_opening"] == 0 and abs(row["difference"]) == pytest.approx(0.45, abs=0.01)
+    assert [e["index"] for e in pk["item"]["elevation_openings"]] == [0] and [o["id"] for o in pk["item"]["plan_openings"]] == ["g-s1"]
+    assert pk["targets"][0]["plan"]["g-s1"] == {"storey": "ZEMIN", "sheet": "p1"}
+    assert [i["what"] for i in pk["images"]] == ["elevation", "plan"] and all(i["file"] and (tmp_path / "pk" / i["file"]).is_file() for i in pk["images"])
+    # a corrected answer moves the plan opening
+    read = tmp_path / "read"
+    read.mkdir()
+    (read / "plan_p1.json").write_text(json.dumps({"sheet": "p1", "storey": "ZEMIN", "rooms": [], "openings": b["storeys"][0]["openings"]}))
+    new = {**b["storeys"][0]["openings"][0], "at": [[100, 10], [220, 10]]}
+    answer(tmp_path / "pk", pk["id"], "corrected", {"plan_openings": [new]})
+    assert second.apply(read, tmp_path / "pk") == [{"id": pk["id"], "verdict": "corrected", "note": None}]
+    assert json.loads((read / "plan_p1.json").read_text())["openings"][0]["at"] == [[100, 10], [220, 10]]

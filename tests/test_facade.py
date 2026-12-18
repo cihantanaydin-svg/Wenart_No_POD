@@ -327,3 +327,61 @@ def test_a_null_kind_changes_nothing_and_a_side_without_one_passes_to_the_next()
     assert kinds(b) == [[None], ["balusters", "balusters", "glass"]]            # east draws no kind, its short south edge takes the south's
     # the ground terrace stays empty: the build draws no railing
     assert "railing" not in b["storeys"][0]["balconies"][0]
+
+
+def offset_brief(shift_cm):
+    """The box, with the first south elevation opening of the ground storey drawn `shift_cm` cm further along than the plan has it."""
+    b = box()
+    b["facade"]["sides"][0]["openings"][0]["x"] += shift_cm
+    return b
+
+
+def offsets(mism):
+    return [m for m in mism if m["kind"] == "facade_offset"]
+
+
+def test_a_pair_45_cm_apart_stays_matched_and_raises_one_offset_mismatch():
+    rep0, _ = facade.apply(box())
+    b = offset_brief(45)
+    rep, mism = facade.apply(b)
+    assert facade.totals(rep) == facade.totals(rep0)                      # still matched: the counts do not change
+    (m,) = offsets(mism)
+    assert m["storey"] == "ZEMIN" and m["opening"] == "g-s1" and m["sheet"] == "p1" and m["elevation_sheet"] == "e0" and m["elevation_storey"] == "ZEMIN"
+    assert m["path"] == "storeys[0].openings[%d]" % [o["id"] for o in b["storeys"][0]["openings"]].index("g-s1")
+    assert m["elevation_path"] == "facade.sides[0].openings[0]" and m["elevation_opening"] == 0 and len(m["crop"]) == 4
+    assert abs(m["drawn"] - m["measured"]) == pytest.approx(0.45, abs=0.01) and m["difference"] == pytest.approx(m["measured"] - m["drawn"])
+    assert m["drawn"] == pytest.approx(b["facade"]["sides"][0]["openings"][0]["x"] * UNIT) and m["unit"] == "m"
+    assert "facade e0" in ops(b, 0)["g-s1"]["ev"]["text"]                  # the pair was still used
+
+
+def test_a_pair_10_cm_apart_raises_nothing():
+    rep, mism = facade.apply(offset_brief(10))
+    assert offsets(mism) == [] and facade.totals(rep)["facade_matched"] == 10
+
+
+def test_a_like_storey_sharing_the_plan_opening_raises_the_offset_once(monkeypatch):
+    b = box()
+    b["storeys"][1] = storey("1.KAT", 3.0, [], like="ZEMIN")
+    south = b["facade"]["sides"][0]["openings"]
+    south[0]["x"] += 45                                        # ZEMIN
+    south[2]["x"] += 45                                        # 1.KAT, the same plan opening
+    shifted = {south[0]["x"], south[2]["x"]}
+    real_fit = facade.fit
+
+    def fit_without_the_shift(plan_by, elev_by):               # two shifted pairs of four would move the fitted offset; fit as if they were not
+        return real_fit(plan_by, {si: [{**e, "pos": e["pos"] - 0.45 if round(e["pos"] / UNIT) in shifted else e["pos"]} for e in v]
+                                  for si, v in elev_by.items()})
+    monkeypatch.setattr(facade, "fit", fit_without_the_shift)
+    _, mism = facade.apply(b)
+    assert [(m["storey"], m["elevation_storey"]) for m in offsets(mism)] == [("ZEMIN", "ZEMIN")]
+
+
+def test_a_settled_offset_is_not_raised_again(tmp_path):
+    from wenart2.check import compare
+    _, mism = facade.apply(offset_brief(45))
+    key = compare.item_key(offsets(mism)[0])
+    (tmp_path / "second_look.json").write_text(json.dumps([{"id": "pk", "key": key, "verdict": "kept", "reason": "a set-back wall"}]))
+    open_, settled = compare.settle(offsets(mism), tmp_path)
+    assert open_ == [] and settled[0]["verdict"] == "kept"
+    open_, _ = compare.settle(offsets(mism), tmp_path / "nothing")        # no answer yet: still open
+    assert len(open_) == 1

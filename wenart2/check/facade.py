@@ -6,6 +6,7 @@ position along the facade, fit direction and offset of the elevation's x axis on
 width, copy shape, arch rise, height and sill onto the plan openings, and list what is left over on either side.
 Storeys that share a plan opening through `like` fill it once: the first storey's elevation opening wins, and a later one that
 differs (shape, or height or sill by more than SAME_M) overwrites nothing and becomes a facade mismatch naming both storeys.
+A pair whose positions differ by more than OFFSET_M is still matched but raises a `facade_offset` mismatch for the plan opening.
 Geometry and the drawing's own numbers only. `apply(brief)` changes the brief in place and returns (report, mismatches).
 """
 import itertools
@@ -20,6 +21,7 @@ from wenart2.check import merge as mrg
 SAME_M = 0.10         # two elevation openings that share one plan opening agree when height and sill differ by no more than this
 POS_TOL_M = 0.60      # an opening's centre along the facade, plan against elevation
 WIDTH_TOL = 0.25      # their widths, of the larger one
+OFFSET_M = 0.15       # a pair stays matched, but when its two positions differ by more than this (after the fitted direction and offset) it is a `facade_offset` mismatch
 ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
 CROP_M = 1.0
 BETTER_PAIRS, BETTER_RATIO = 2, 1.5   # a different assignment of elevations to walls wins only with this many more pairs AND this times as many (over the ones that move)
@@ -325,7 +327,7 @@ def apply(brief):
             row["unmatched_plan"] = [{"id": p["op"]["id"], "pos_m": round(p["pos"], 2), "width": p["w"]} for i, p in enumerate(ps) if i not in mi]
             row["unmatched_elevation"] = [{"index": e["j"], "kind": e["o"]["kind"], "x": e["o"]["x"], "width": e["w"]} for j, e in enumerate(es_) if j not in mj]
             info["storeys"][st["name"]] = row
-            for i, j, _ in pairs:
+            for i, j, d in pairs:
                 op, ei = ps[i]["op"], es_[j]
                 e = ei["o"]
                 spans = e.get("spans") or 1
@@ -341,6 +343,15 @@ def apply(brief):
                 first = filled.setdefault(id(op), (si, e))
                 if first[0] == si:
                     _fill(op, e, side["sheet"], spans)
+                    if d > OFFSET_M:                  # matched, but the plan builds the opening beside where the elevation draws it
+                        mapped = s * ps[i]["pos"] + c
+                        mism.append({"_op": op, "kind": "facade_offset", "drawn": round(ei["pos"], 3), "measured": round(mapped, 3),
+                                     "difference": round(mapped - ei["pos"], 3), "unit": "m", "side": name, "sheet": storeys[src[si]].get("sheet"),
+                                     "elevation_sheet": side["sheet"], "elevation_opening": ei["j"],
+                                     "elevation_path": f"facade.sides[{sides.index(side)}].openings[{ei['j']}]", "storey": storeys[src[si]]["name"],
+                                     "elevation_storey": st["name"], "opening": op["id"],
+                                     "note": f"the plan puts opening {op['id']!r} {abs(mapped - ei['pos']):.2f} m from where the elevation draws it (positions along the facade)",
+                                     "crop": cmp._crop(op["at"], unit_m)})
                 elif not _same_look(first[1], e):             # a `like` storey sharing this plan opening sees it differently
                     mism.append({"path": f"facade.sides[{sides.index(side)}].openings[{ei['j']}]", "kind": "facade", "where": "elevation", "side": name,
                                  "sheet": side["sheet"], "storey": st["name"], "opening": ei["j"],
