@@ -1,4 +1,4 @@
-"""python -m wenart2.build <brief.json> --out <dir> [--interior <room id | storey name/room id> ...] [--exterior]"""
+"""python -m wenart2.build <brief.json> --out <dir> [--interior <room id | storey name/room id> ...] [--exterior] [--prisms-only]"""
 import argparse
 import json
 from pathlib import Path
@@ -16,9 +16,16 @@ def main(argv=None):
     ap.add_argument("--res", default="auto", help="WxH for every view, or auto: interiors 1536x1024, exteriors landscape 1536x1024, "
                     "square 1280x1280 or portrait 1152x1440 by the building's projected box")
     ap.add_argument("--samples", type=int, default=48)
+    ap.add_argument("--prisms-only", action="store_true", help="write prisms.json and stop before Blender (for the elevation overlays)")
     a = ap.parse_args(argv)
     brief = json.loads(Path(a.brief).read_text())
     model = recipe.build(brief)
+    if a.prisms_only:
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "prisms.json").write_text(json.dumps(recipe.to_json(model.prisms)))
+        print(f"{len(model.prisms)} prisms -> {out / 'prisms.json'}")
+        return
     res = None if a.res == "auto" else tuple(int(v) for v in a.res.split("x"))
     try:
         cams = cameras.plan(model, a.interior, a.exterior, res, (brief.get("site") or {}).get("streets"))
