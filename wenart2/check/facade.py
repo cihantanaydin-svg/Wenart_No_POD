@@ -22,6 +22,8 @@ WIDTH_TOL = 0.25      # their widths, of the larger one
 ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
 CROP_M = 1.0
 BETTER_PAIRS, BETTER_RATIO = 2, 1.5   # a different assignment of elevations to walls wins only with this many more pairs AND this times as many (over the ones that move)
+FREE_WALL_MAX_PLAN = 0                # an elevation may move to a wall no title names only when its named wall has at most this many plan openings
+MAX_SIDES_SEARCHED = 6                # more elevations than this keep their names
 AXES = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
 STREET = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
 
@@ -203,11 +205,13 @@ def _collect(brief, side, n, src, idx):
 
 
 def _choose_walls(brief, sides, src, idx, report):
-    """id(side) -> (outward normal, plan side label, pairs on the named wall). Every elevation is fitted against the four plan directions;
-    then the whole assignment of elevations to walls is chosen at once, one elevation per wall: the one by the names stays unless another
-    assignment beats it clearly on the total of fitted pairs (BETTER_PAIRS, BETTER_RATIO, counted over the elevations that move)."""
+    """id(side) -> (outward normal, plan side label, pairs on the named wall). Every elevation is fitted against the four plan directions.
+    The names are the default (two sheets with one name share their wall). A different assignment replaces it only when the elevations
+    that move gain at least BETTER_PAIRS pairs and BETTER_RATIO times their pairs, and only if each mover ends alone on its wall: the wall
+    of another elevation's title is free only when that elevation moves too (a swap), and a wall no title names is open only when the
+    mover's named wall has no plan opening (FREE_WALL_MAX_PLAN; so none is dropped without a mismatch)."""
     site = brief.get("site") or {}
-    cands, named, order = {}, {}, []     # id(side) -> {label: (normal, pairs)}, id(side) -> named label
+    cands, named, plan_n, order = {}, {}, {}, []     # id(side) -> {label: (normal, pairs)}; its named label; plan openings on the named wall
     for side in sides:
         n, why = side_normal(side["side"], site)
         if why:
@@ -217,23 +221,26 @@ def _choose_walls(brief, sides, src, idx, report):
         nm = min(AXES, key=lambda k: -(AXES[k][0] * n[0] + AXES[k][1] * n[1]))         # the axis nearest to the named normal
         vec = {k: np.array(v) for k, v in AXES.items()}
         vec[nm] = np.array(n)                                                           # the named wall keeps its own turned normal
-        cands[id(side)] = {k: (v, fit(*_collect(brief, side, v, src, idx)[:2])[2]) for k, v in vec.items()}
-        named[id(side)] = nm
+        fits = {k: _collect(brief, side, v, src, idx)[:2] for k, v in vec.items()}
+        cands[id(side)] = {k: (vec[k], fit(*fits[k])[2]) for k in vec}
+        named[id(side)], plan_n[id(side)] = nm, sum(len(v) for v in fits[nm][0].values())
         order.append(side)
     pairs = lambda sd, k: cands[id(sd)][k][1]
-    default, taken = {}, set()           # the names; two elevations with one name: the better fit keeps it, the other takes the best free wall
-    for sd in sorted(order, key=lambda sd: -pairs(sd, named[id(sd)])):
-        k = next((k for k in [named[id(sd)]] + sorted(AXES, key=lambda k: -pairs(sd, k)) if k not in taken), named[id(sd)])
-        default[id(sd)] = k
-        taken.add(k)
-    chosen = dict(default)
-    if len(order) <= len(AXES):
-        base = sum(pairs(sd, default[id(sd)]) for sd in order)
-        best = None                      # (total, -moves, assignment)
-        for walls in itertools.permutations(AXES, len(order)):
-            move = [(sd, k) for sd, k in zip(order, walls) if k != default[id(sd)]]
-            now, was = sum(pairs(sd, k) for sd, k in move), sum(pairs(sd, default[id(sd)]) for sd, _ in move)
-            if move and now >= was + BETTER_PAIRS and now >= BETTER_RATIO * was and (best is None or (now - was, -len(move)) > best[:2]):
+    chosen = dict(named)
+    titled = set(named.values())
+    if len(order) <= MAX_SIDES_SEARCHED:
+        best = None                      # (gain, -moves, assignment)
+        for walls in itertools.product(AXES, repeat=len(order)):
+            move = [(sd, k) for sd, k in zip(order, walls) if k != named[id(sd)]]
+            if not move:
+                continue
+            on = {}
+            for sd, k in zip(order, walls):
+                on.setdefault(k, []).append(sd)
+            if any(len(on[k]) > 1 for sd, k in move) or any(k not in titled and plan_n[id(sd)] > FREE_WALL_MAX_PLAN for sd, k in move):
+                continue
+            now, was = sum(pairs(sd, k) for sd, k in move), sum(pairs(sd, named[id(sd)]) for sd, _ in move)
+            if now >= was + BETTER_PAIRS and now >= BETTER_RATIO * was and (best is None or (now - was, -len(move)) > best[:2]):
                 best = (now - was, -len(move), {id(sd): k for sd, k in zip(order, walls)})
         if best:
             chosen = best[2]
@@ -270,8 +277,8 @@ def apply(brief):
         n, label, named_pairs = chosen[id(side)]
         plan_by, elev_by, unknown = _collect(brief, side, n, src, idx)
         s, c, nfit = fit(plan_by, elev_by)
-        info = {"sheet": side["sheet"], "plan_side": label, "named_side_pairs": named_pairs, "direction": s, "offset_m": round(c, 3), "fit_pairs": nfit, "storeys": {}}
-        report["sides"][name] = info
+        info = {"side": name, "sheet": side["sheet"], "plan_side": label, "named_side_pairs": named_pairs, "direction": s, "offset_m": round(c, 3), "fit_pairs": nfit, "storeys": {}}
+        report["sides"][side["sheet"]] = info          # keyed by sheet: two sheets may carry one title
         gone = {}                       # storey index -> {id(op)} excluded because a taller panel below replaces them
         for si, st in enumerate(storeys):
             if si not in plan_by and si not in elev_by:
