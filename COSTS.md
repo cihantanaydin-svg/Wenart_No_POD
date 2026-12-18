@@ -6,3 +6,4 @@
 | 2026-12-18 | Step 1: first renders (paint path proof, real10 interior, real13 exteriors) | 82fluw9rvlr6is (RTX PRO 4500) | 52 | 0.63 | 0.63 |
 | 2026-12-18 | Change round: new renders (shapes, cameras, prompts, refine) and a Z-Image against FLUX.2 klein bake-off on real10 and real13 | mc25t5s70d7fml (RTX PRO 4500) | 22 | 0.27 | 0.90 |
 | 2026-12-18 | Step 3 bake-off: Z-Image, FLUX.2 klein and Qwen-Image-Edit on the views of five golden projects | 0nedg8yyszf37v (RTX PRO 6000) | 3 | 0.14 | 1.04 |
+| 2026-12-18 | Step 3 bake-off: Z-Image, FLUX.2 klein and Qwen-Image-Edit on the views of five golden projects | pmifxoo6rgksg5 (RTX PRO 6000) | 52 | 2.31 | 3.35 |
