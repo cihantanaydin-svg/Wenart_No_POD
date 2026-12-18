@@ -3,18 +3,18 @@
 Written by `python -m wenart2.scoreboard`. Every number is counted by code from the check's outputs, the drawing's own
 texts and the user's truth files. A blank cell means there is nothing to count yet.
 
-| project | rooms within 5 % of area text: as read | after the snap | storeys with a level mark; count right | facade openings matched | v1 corrections that hold | views accepted by judges | $ | min |
+| project | rooms within 5 % of area text: as read | after the snap | storey levels on a level mark | facade openings matched | v1 corrections that hold | views accepted by judges | $ | min |
 |---|---|---|---|---|---|---|---|---|
-| real13 | 53 of 59 | 51 of 59 | 7 of 8; count right no (8 vs 9) | 74 of 83 | 0 of 0 (4 untestable) | 0 of 2 | 0.90 | 74 |
-| real19 | 59 of 62 | 59 of 62 | 0 of 4; count right | 0 of 0 | 0 of 0 (1 untestable) |  |  |  |
-| real10 | 1 of 1 | 1 of 1 | 10 of 10; count right yes | 112 of 206 | 41 of 73 (57 untestable) | 1 of 1 | 0.90 | 74 |
-| real02 | 22 of 36 | 22 of 36 | 0 of 4; count right | 0 of 0 |  |  |  |  |
-| real04 | 20 of 26 | 20 of 26 | 0 of 3; count right | 0 of 0 | 0 of 0 (2 untestable) |  |  |  |
-| real06 | 12 of 12 | 12 of 12 | 2 of 2; count right no (2 vs 4) | 21 of 21 | 1 of 1 (8 untestable) |  |  |  |
-| real26 | 48 of 51 | 49 of 51 | 4 of 6; count right no (6 vs 4) | 26 of 30 |  |  |  |  |
-| real17 | 55 of 55 | 55 of 55 | 6 of 6; count right no (6 vs 8) | 58 of 59 | 0 of 0 (9 untestable) |  |  |  |
-| real15 | 28 of 30 | 27 of 30 | 2 of 2; count right no (2 vs 4) | 38 of 41 | 2 of 3 (2 untestable) |  |  |  |
-| real07 | 12 of 17 | 13 of 17 | 0 of 2; count right | 14 of 22 | 4 of 6 (12 untestable) |  |  |  |
+| real13 | 53 of 59 | 51 of 59 | 7 of 8 | 74 of 83 | 0 of 0 (4 untestable) | 0 of 2 | 0.90 | 74 |
+| real19 | 59 of 62 | 59 of 62 | no level marks | 0 of 0 | 0 of 0 (1 untestable) |  |  |  |
+| real10 | 1 of 1 | 1 of 1 | 10 of 10 | 112 of 206 | 41 of 73 (57 untestable) | 1 of 1 | 0.90 | 74 |
+| real02 | 22 of 36 | 22 of 36 | no level marks | 0 of 0 |  |  |  |  |
+| real04 | 20 of 26 | 20 of 26 | no level marks | 0 of 0 | 0 of 0 (2 untestable) |  |  |  |
+| real06 | 12 of 12 | 12 of 12 | 2 of 2 | 21 of 21 | 1 of 1 (8 untestable) |  |  |  |
+| real26 | 48 of 51 | 49 of 51 | 4 of 6 | 26 of 30 |  |  |  |  |
+| real17 | 55 of 55 | 55 of 55 | 6 of 6 | 58 of 59 | 0 of 0 (9 untestable) |  |  |  |
+| real15 | 28 of 30 | 27 of 30 | 2 of 2 | 38 of 41 | 2 of 3 (2 untestable) |  |  |  |
+| real07 | 12 of 17 | 13 of 17 | no level marks | 14 of 22 | 4 of 6 (12 untestable) |  |  |  |
 
 real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
 
@@ -35,8 +35,8 @@ real07: v1 corrections failed C0044 room x1, C0047 door x1; untestable C0002, C0
 How the columns are counted:
 
 - Rooms: rooms with an area text whose area is within 5 % of it, as the reader drew them (`area_read`, before the snap) and after the snap.
-- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. Count right: the number of brief storeys
-  equals the number of distinct levels marked in every section sheet between the lowest and highest brief level.
+- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. The storey count is not measured yet:
+  sections also mark sills, ceilings and the ground, so the marks alone do not count floors.
 - Facade: elevation openings matched to a plan opening (`check.json` facade).
 - v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the
   plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within

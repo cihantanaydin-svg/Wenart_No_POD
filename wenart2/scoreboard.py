@@ -217,15 +217,14 @@ def cells(r):
     if not r["read"]:
         return ["not read yet"] + [""] * 7
     rm, st, c = r["rooms"], r["storeys"], r["corrections"]
-    right = "" if st["count_right"] is None else "yes" if st["count_right"] else f"no ({st['storeys']} vs {st['floors_marked']})"
     corr = f"{c['held']} of {c['testable']} ({len(c['untestable'])} untestable)" if c["testable"] or c["untestable"] else ""
     j, k = r["judges"], r["cost"]
-    return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]), f"{_n(st['with_mark'], st['storeys'])}; count right {right}".strip("; "),
+    return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]), _n(st["with_mark"], st["storeys"]) if st["marks_found"] else "no level marks",
             _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, _n(j["accepted"], j["views"]) if j else "",
             f"{k['usd']:.2f}" if k else "", f"{k['minutes']:g}" if k else ""]
 
 
-HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "storeys with a level mark; count right", "facade openings matched",
+HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "storey levels on a level mark", "facade openings matched",
         "v1 corrections that hold", "views accepted by judges", "$", "min"]
 
 
@@ -244,8 +243,8 @@ def markdown(rows):
                   "; untestable " + (", ".join(sorted({u['id'] for u in c['untestable']})) or "none") + "."]
     L += ["", "How the columns are counted:", "",
           "- Rooms: rooms with an area text whose area is within 5 % of it, as the reader drew them (`area_read`, before the snap) and after the snap.",
-          "- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. Count right: the number of brief storeys",
-          "  equals the number of distinct levels marked in every section sheet between the lowest and highest brief level.",
+          "- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. The storey count is not measured yet:",
+          "  sections also mark sills, ceilings and the ground, so the marks alone do not count floors.",
           "- Facade: elevation openings matched to a plan opening (`check.json` facade).",
           "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",

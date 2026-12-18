@@ -202,5 +202,5 @@ def test_main_writes_the_scoreboard(tmp_path):
     assert rows["p1"]["corrections"]["held"] == 1 and rows["p1"]["judges"] == {"accepted": 1, "views": 1}
     assert rows["p1"]["cost"] == {"minutes": 4.0, "usd": 0.25}
     text = md.read_text()
-    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3; count right yes | 7 of 9 | 1 of 1 (0 untestable) | 1 of 1 | 0.25 | 4 |" in text
+    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) | 1 of 1 | 0.25 | 4 |" in text
     assert "| p2 | not read yet |" in text
