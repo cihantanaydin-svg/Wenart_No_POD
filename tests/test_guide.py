@@ -56,7 +56,7 @@ def test_mask_slab_seen_from_below_is_ceiling_indoors():
 def rendered(tmp_path_factory):
     from PIL import Image  # noqa: F401
     model = recipe.build(json.loads((FIX / "house.json").read_text()))
-    cams = cameras.interior_cameras(model, "salon")[:1] + cameras.exterior_cameras(model)[:1]
+    cams = cameras.interior_cameras(model, "salon", (768, 512))[:1] + cameras.exterior_cameras(model, (768, 512))[:1]
     out = tmp_path_factory.mktemp("guide")
     return cams, guide.render(model.prisms, cams, out, res=(768, 512), samples=16), out
 
@@ -69,6 +69,7 @@ def test_render_one_interior_and_one_exterior_view(rendered):
     assert [v["id"] for v in views] == [cams[0]["id"], "ext_street_l"]
     recs = json.loads((out / "cameras.json").read_text())
     assert recs[0]["resolution"] == [768, 512] and recs[1]["shift_y"] == pytest.approx(cams[1]["shift_y"])
+    assert recs[1]["shift_x"] == pytest.approx(cams[1]["shift_x"]) and "total" in recs[0]["score"]  # why the view was chosen
     for v in views:
         folder = Path(v["folder"])
         for name in ("clay", "depth", "normal", "mask", "lines"):
