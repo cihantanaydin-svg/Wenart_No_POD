@@ -183,3 +183,9 @@ def test_client_notes(ingest, read, tmp_path):
         assert t.index(str(jobs.SCHEMA)) < t.index(str(notes.resolve())) < t.index("## Inputs")
     assert main(["jobs", str(ingest), str(read), "--notes", str(notes)]) == 0
     assert " ".join(jobs.NOTES_RULE.split()) in " ".join(jobs.PROMPT["common"].read_text().split())
+
+
+def test_ranges_keep_figures_on_small_sheets():
+    from wenart2.read.jobs import _rng
+    assert _rng([182769.173, 101812.052, 182769.316, 101812.202]) == "x 182769.173 to 182769.316, y 101812.052 to 101812.202"
+    assert _rng([725363.4, 4489925.2, 726880.1, 4491106.9]) == "x 725363 to 726880, y 4489925 to 4491107"

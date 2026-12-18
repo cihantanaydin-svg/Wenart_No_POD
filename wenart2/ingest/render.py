@@ -224,6 +224,11 @@ def _frame(pil: Image.Image, view: View):
     x_l, y_t = view.mx, view.my
     x_r, y_b = w - view.mx, h - view.my
     d.rectangle([x_l, y_t, x_r, y_b], outline=(120, 120, 120))
+    fy = f                                   # a long y label (a paper-scale sheet far from the origin) gets a smaller font, never a cut one
+    for size in (12, 11, 10, 9, 8):
+        fy = font(size)
+        if max((d.textlength(_fmt(yv, step_y), font=fy) for yv in ys), default=0) <= view.mx - 9:
+            break
     for xv in xs:
         u = float(view.to_px(xv, 0)[0])
         d.line([(u, y_t - 5), (u, y_t)], fill=(60, 60, 60))
@@ -236,8 +241,8 @@ def _frame(pil: Image.Image, view: View):
         d.line([(x_l - 5, v), (x_l, v)], fill=(60, 60, 60))
         d.line([(x_r, v), (x_r + 5, v)], fill=(60, 60, 60))
         lab = _fmt(yv, step_y)
-        d.text((x_l - 7, v), lab, font=f, fill=(0, 0, 160), anchor="rm")
-        d.text((x_r + 7, v), lab, font=f, fill=(0, 0, 160), anchor="lm")
+        d.text((x_l - 7, v), lab, font=fy, fill=(0, 0, 160), anchor="rm")
+        d.text((x_r + 7, v), lab, font=fy, fill=(0, 0, 160), anchor="lm")
 
 
 def _grid(img, view: View):

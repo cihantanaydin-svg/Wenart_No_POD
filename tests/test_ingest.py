@@ -148,3 +148,15 @@ def test_sheet_json_survives_split_surrogates():
     from wenart2.ingest.run import _clean
     assert _clean('a\ud83d\ude00b') == 'a\U0001F600b'        # a pair left split is joined
     _clean('x\ud800y').encode("utf-8")                         # a lone one no longer breaks the write
+
+
+def test_long_y_labels_are_not_cut_at_the_picture_edge():
+    import numpy as np
+    from PIL import Image
+    from wenart2.ingest import render as R
+    view = R.View(182769.17, 101811.75, 182769.50, 101812.20, 3000.0)
+    w, h = view.size
+    pil = Image.new("RGB", (w, h), (255, 255, 255))
+    R._frame(pil, view)
+    a = np.asarray(pil)
+    assert (a[:, :2] == 255).all() and (a[:, -2:] == 255).all()      # no label ink in the outermost columns

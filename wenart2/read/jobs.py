@@ -7,6 +7,7 @@ packets.json. jobs/jobs.json lists every job with its output files (status and l
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from wenart2.check.merge import norm
@@ -26,7 +27,9 @@ def _load(path: Path):
 
 
 def _rng(r) -> str:
-    return f"x {r[0]:.0f} to {r[2]:.0f}, y {r[1]:.0f} to {r[3]:.0f}"
+    size = max(r[2] - r[0], r[3] - r[1], 1e-9)
+    d = max(0, 2 - math.floor(math.log10(size)))     # three figures of the region's own size (a 1/50 paper sheet is 0.3 units wide)
+    return f"x {r[0]:.{d}f} to {r[2]:.{d}f}, y {r[1]:.{d}f} to {r[3]:.{d}f}"
 
 
 # ---------------------------------------------------------------- where a reader sheet's files are

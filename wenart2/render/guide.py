@@ -143,7 +143,7 @@ def render(prisms: list[dict], cameras: list[dict], out, res=None, samples=48, s
     script = Path(__file__).with_name("guide_bpy.py")
     cmd = [blender, "-b", "--factory-startup", "--python", str(script), "--", "--prisms", str(out / "prisms.json"),
            "--cameras", str(out / "cameras_in.json"), "--out", str(out), "--samples", str(samples),
-           "--sun", f"{sun_from[0]},{sun_from[1]}"]
+           f"--sun={sun_from[0]},{sun_from[1]}"]      # one word: a value that starts with a minus must not read as a flag
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0 or not (out / "cameras.json").exists():
         raise RuntimeError("Blender failed:\n" + (r.stdout + r.stderr)[-3000:])

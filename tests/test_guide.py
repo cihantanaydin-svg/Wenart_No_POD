@@ -128,3 +128,17 @@ def test_arched_window_shows_its_arch_in_the_street_view(rendered):
     assert pixel(0.0, w["z1"] - 0.2) == MASK_COLOURS["glass"]          # just under the crown
     assert pixel(0.45, w["z1"] - 0.1) == MASK_COLOURS["wall"]          # beside the crown: the spandrel
     assert pixel(0.45, w["z0"] + 0.5) == MASK_COLOURS["glass"]         # lower down the same column is open
+
+
+def test_a_sun_from_the_left_is_passed_as_one_word(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(guide.subprocess, "run", fake_run)
+    monkeypatch.setattr(guide.tools, "blender", lambda: "blender")
+    with pytest.raises(KeyboardInterrupt):
+        guide.render([], [], tmp_path, sun_from=(-1.0, 0.0))
+    assert "--sun=-1.0,0.0" in seen["cmd"] and "--sun" not in seen["cmd"]

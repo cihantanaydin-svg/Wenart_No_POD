@@ -5,9 +5,9 @@ texts and the user's truth files. A blank cell means there is nothing to count y
 
 | project | rooms within 5 % of area text: as read | after the snap | storeys with a level mark; count right | facade openings matched | v1 corrections that hold | views accepted by judges | $ | min |
 |---|---|---|---|---|---|---|---|---|
-| real13 | 53 of 59 | 58 of 59 | 7 of 8; count right no (8 vs 9) | 74 of 83 | 0 of 0 (4 untestable) |  | 0.90 | 74 |
+| real13 | 53 of 59 | 51 of 59 | 7 of 8; count right no (8 vs 9) | 74 of 83 | 0 of 0 (4 untestable) | 0 of 2 | 0.90 | 74 |
 | real19 | not read yet |  |  |  |  |  |  |  |
-| real10 | 1 of 1 | 1 of 1 | 10 of 10; count right yes | 97 of 206 | 41 of 73 (57 untestable) |  | 0.90 | 74 |
+| real10 | 1 of 1 | 1 of 1 | 10 of 10; count right yes | 112 of 206 | 41 of 73 (57 untestable) | 1 of 1 | 0.90 | 74 |
 | real02 | not read yet |  |  |  |  |  |  |  |
 | real04 | not read yet |  |  |  |  |  |  |  |
 | real06 | not read yet |  |  |  |  |  |  |  |
