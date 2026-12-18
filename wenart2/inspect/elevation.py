@@ -34,6 +34,7 @@ JUMP_M = 0.05                 # a depth step this big between neighbouring pixel
 COLOURS = {"wall": (255, 255, 255), "floor": (255, 255, 255), "ceiling": (255, 255, 255), "roof": (240, 150, 150),
            "glass": (150, 200, 245), "frame": (170, 170, 170), "door": (215, 190, 150), "balcony": (235, 235, 235),
            "railing": (150, 150, 150), "stair": (250, 250, 250)}
+FRAME_M, FRAME_TRIES = 1.5, 3    # a sheet border: an outermost long line this far beside or above the model
 BACKGROUND, EARTH, INK = (236, 236, 236), (214, 214, 214), (40, 40, 40)
 ORANGE, BLUE, GREY = (255, 128, 0), (0, 80, 255), (70, 70, 70)
 DIFF_MISSING, DIFF_EXTRA, DIFF_BOTH, DIFF_LINE = (225, 40, 40), (255, 170, 60), (205, 205, 205), (30, 30, 30)
@@ -308,9 +309,34 @@ def opening_offsets(brief, check, prisms, m: SideMap):
             "worst_abs_m": round(float(offs.max()), 3) if len(offs) else None, "openings": rows}
 
 
+def without_frame(segs, m: SideMap, mx0, mx1, mtop):
+    """A sheet's border is no building: a long upright line more than FRAME_M beside the model with nothing of the drawing
+    beyond it, and a long level line that far above the model's top, are left out (each check at most FRAME_TRIES times,
+    for double borders). -> the segments without them."""
+    if not len(segs):
+        return segs
+    keep = np.ones(len(segs), bool)
+    X0, X1 = np.minimum(segs[:, 0], segs[:, 2]), np.maximum(segs[:, 0], segs[:, 2])
+    H0, H1 = np.minimum(segs[:, 1], segs[:, 3]), np.maximum(segs[:, 1], segs[:, 3])
+    tall, wide = (H1 - H0) >= 0.8 * max(mtop - m.ground, 1.0), (X1 - X0) >= 0.8 * max(mx1 - mx0, 1.0)
+    upright, level = (X1 - X0) <= 0.02, (H1 - H0) <= 0.02
+    for _ in range(FRAME_TRIES):
+        k = segs[keep]
+        if not len(k):
+            break
+        left, right, top = k[:, [0, 2]].min(), k[:, [0, 2]].max(), k[:, [1, 3]].max()
+        drop = keep & ((upright & tall & (((X0 <= left + 0.02) & (left < mx0 - FRAME_M)) | ((X1 >= right - 0.02) & (right > mx1 + FRAME_M))))
+                       | (level & wide & (H1 >= top - 0.02) & (top > mtop + FRAME_M)))
+        if not drop.any():
+            break
+        keep &= ~drop
+    return segs[keep]
+
+
 def side_masks(prisms, m: SideMap, segs):
     """The model and the drawing's silhouette on one frame. -> dict(fr, r (render_model), sil, info, info1, mtop, dtop)."""
     mx0, mx1, mtop = model_extent(prisms, m)
+    segs = without_frame(segs, m, mx0, mx1, mtop)
     # stage 1: the drawing's building on the sheet's own region, to find the frame
     if m.region:
         rx0, ry0, rx1, ry1 = m.region

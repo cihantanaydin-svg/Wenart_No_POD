@@ -154,3 +154,16 @@ def test_a_drawing_with_a_hole_in_its_outline_is_flagged(tmp_path, built):
     root = write_project(tmp_path, built, segs[keep])
     res = el.run(root / "build", root / "check", root / "ingest", tmp_path / "out")["sheets"]["e1"]["silhouette"]
     assert not res["measure_usable"] and "not usable" in res["note"]
+
+
+def test_a_sheet_border_is_not_the_buildings_outline():
+    from types import SimpleNamespace
+    from wenart2.inspect import elevation as el
+    m = SimpleNamespace(ground=0.0)
+    house = np.array([[0, 0, 0, 6], [0, 6, 10, 6], [10, 6, 10, 0], [0, 0, 10, 0]], float)             # the drawn building: 10 m wide, 6 m high
+    border = np.array([[-3, -1, -3, 12], [13, -1, 13, 12], [-3, 12, 13, 12],                          # a border 3 m round it ...
+                       [-3.3, -1, -3.3, 12.3], [13.3, -1, 13.3, 12.3], [-3.3, 12.3, 13.3, 12.3]], float)   # ... drawn twice
+    porch = np.array([[-2.5, 0, -2.5, 3], [-2.5, 3, 0, 3.6]], float)                                  # a real porch 2.5 m beside the wall stays
+    got = el.without_frame(np.vstack([house, border, porch]), m, 0.0, 10.0, 6.0)
+    assert len(got) == len(house) + len(porch)
+    assert el.without_frame(np.vstack([house, porch]), m, 0.0, 10.0, 6.0).shape == (6, 4)             # nothing to drop: unchanged
