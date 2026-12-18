@@ -18,7 +18,7 @@ from shapely.geometry import Point
 from wenart2.build.recipe import Model, build
 from wenart2.render.cameras import project
 
-MAX_WORDS = 120
+MAX_WORDS = 175
 
 ROOM = {  # type -> (what the room is, what stands in it)
     "living": ("a living room", "a sofa, armchairs, a low coffee table, a TV unit, a dining table with chairs, a rug and curtains"),
