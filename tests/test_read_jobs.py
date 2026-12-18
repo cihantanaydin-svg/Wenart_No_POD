@@ -81,12 +81,13 @@ def test_plan_and_vertical_jobs_with_a_part_of_a_sheet(ingest, read):
     (read / "plan_s01.json").write_text(json.dumps(plan("s01", "ZEMIN KAT")))
     made = jobs.write_jobs(ingest, read)
     assert [m["job"] for m in made] == ["01_set", "plan_s01", "plan_s02a", "vertical"]
-    # the part s02a gets its own picture and 3 x 3 tiles beside the ingest files
-    assert (ingest / "s02a.png").is_file() and (ingest / "s02b.png").is_file()
-    assert sorted(p.name for p in (ingest / "s02a_tiles").glob("*.png")) == [f"r{r}c{c}.png" for r in range(3) for c in range(3)]
+    # the part s02a is a derived sheet: its own picture, tiles, texts and segments beside the ingest files
+    assert (ingest / "s02a.png").is_file() and (ingest / "s02b.png").is_file() and (ingest / "s02a.segments.npz").is_file()
+    assert list((ingest / "s02a_tiles").glob("r*c*.png"))
     t = (read / "jobs" / "plan_s02a.md").read_text()
-    assert str(ingest / "s02a.png") in t and str(ingest / "s02a_tiles") in t
-    assert str(ingest / "s02.json") in t and "x 400 to 450, y 0 to 100" in t   # the parent's texts, the range
+    assert str(ingest / "s02a.png") in t and str(ingest / "s02a_tiles") in t and str(ingest / "s02a.json") in t
+    assert "use only" not in t and "s02.json" not in t
+    assert [d["id"] for d in json.loads((ingest / "index.json").read_text())["derived"]] == ["s02a", "s02b"]
     assert '"1. KAT"' in t and "storey to write" in t and '"s02a"' in t
     assert '"anchor_axes"' not in t and '"up": "3"' in t and "0.01" in t
     assert "2. KAT" in t                                     # the typical floor that repeats this plan
@@ -147,7 +148,7 @@ def test_second_jobs_and_answers(ingest, read, tmp_path):
     t = (read / "jobs" / "second_s02a.md").read_text()
     for p in plist:
         assert str(pk.resolve() / f"{p['id']}.answer.json") in t and str(pk.resolve() / f"{p['id']}.json") in t
-    assert str(jobs.PROMPT["second"]) in t and str(ingest / "s02.json") in t
+    assert str(jobs.PROMPT["second"]) in t and str(ingest / "s02a.json") in t
     assert check.status(read)[-1].startswith("second_s02a: output missing (0 of 2")
     (pk / f"{plist[0]['id']}.answer.json").write_text(json.dumps({"id": plist[0]["id"], "verdict": "kept", "reason": "tag of one leaf"}))
     (pk / f"{plist[1]['id']}.answer.json").write_text(json.dumps({"id": plist[1]["id"], "verdict": "corrected", "reason": "x"}))

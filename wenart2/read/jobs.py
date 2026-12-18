@@ -1,6 +1,6 @@
 """Job files: one self-contained instruction file per reader run, so a run needs one line: "do the job in <file>".
 
-Written into <read dir>/jobs/ as far as the inputs exist: 01_set.md always; with set.json one plan_<sheet>.md per
+A reader sheet that is no ingest sheet gets its own files first (`wenart2.ingest.resheet`). Written into <read dir>/jobs/ as far as the inputs exist: 01_set.md always; with set.json one plan_<sheet>.md per
 plan sheet that draws a storey and vertical.md; with a packets folder one second_<sheet>.md per sheet of
 packets.json. jobs/jobs.json lists every job with its output files (status and lint read it).
 """
@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from wenart2.check.merge import norm
-from wenart2.ingest import run as ingest_run
+from wenart2.ingest import resheet
 
 HERE = Path(__file__).resolve().parent
 PROMPT = {k: HERE / f"prompt_{n}.md" for k, n in (("common", "common"), ("set", "set"), ("plan", "plan"),
@@ -19,7 +19,6 @@ CONVENTIONS = HERE.parents[1] / "docs" / "drawing_conventions.md"
 SCHEMA = HERE.parent / "brief.schema.json"
 NOTES_RULE = ("The client's notes count as evidence (`by` \"model\", quote the note in `ev.text`); what neither the note nor "
               "the drawing says stays inferred; say in `unread` anything in the drawing that speaks against a note.")
-SAME_REGION = 0.02          # a set region within this share of the ingest sheet's size is the whole ingest sheet
 
 
 def _load(path: Path):
@@ -30,22 +29,18 @@ def _rng(r) -> str:
     return f"x {r[0]:.0f} to {r[2]:.0f}, y {r[1]:.0f} to {r[3]:.0f}"
 
 
-def _overlap(a, b) -> float:
-    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
-    return max(w, 0) * max(h, 0)
-
-
 # ---------------------------------------------------------------- where a reader sheet's files are
 
 class Sheets:
-    """Files of reader sheets. A sheet with its own ingest id uses the ingest files; a sheet that is only part of an
-    ingest sheet (set.json gives it its own id and region) is cut once: <id>.png and <id>_tiles/ beside the ingest
-    files, its texts stay in the parent's json."""
+    """Files of reader sheets. A sheet with an ingest sheet's id and region uses the ingest files; every other sheet of
+    set.json is a derived sheet that `wenart2.ingest.resheet` made from model space (listed in index.json under
+    `derived`), with its own picture, tiles, texts and segments."""
 
     def __init__(self, ingest: Path):
         self.dir = ingest
         self.index = _load(ingest / "index.json")
         self.ids = {s["id"]: s for s in self.index["sheets"]}
+        self.derived = {d["id"]: d for d in self.index.get("derived", [])}
         self.cache: dict = {}
 
     def get(self, sheet: dict) -> dict:
@@ -56,32 +51,18 @@ class Sheets:
 
     def _find(self, sheet: dict) -> dict:
         sid, region = sheet["id"], sheet.get("region")
-        if sid in self.ids:
+        if sid in self.derived:
+            d = self.derived[sid]
+            f = d["files"]
+            return {"id": sid, "png": self.dir / f["png"], "tiles_dir": self.dir / f["tiles"],
+                    "tiles": [(t["name"], t["region"]) for t in d["tiles"]], "json": self.dir / f["json"]}
+        if sid in self.ids and (not region or resheet.same_region(region, self.ids[sid]["region"])):
             s = self.ids[sid]
-            tiles = [(t["name"], t["region"]) for t in s["tiles"]]
-            hint = None
-            if region:
-                r0, size = s["region"], max(s["region"][2] - s["region"][0], s["region"][3] - s["region"][1])
-                if any(abs(a - b) > SAME_REGION * size for a, b in zip(region, r0)):
-                    hint = region
-            return {"id": sid, "png": self.dir / f"{sid}.png", "tiles_dir": self.dir / f"{sid}_tiles", "tiles": tiles,
-                    "json": self.dir / f"{sid}.json", "parent": None, "hint": hint}
+            return {"id": sid, "png": self.dir / f"{sid}.png", "tiles_dir": self.dir / f"{sid}_tiles",
+                    "tiles": [(t["name"], t["region"]) for t in s["tiles"]], "json": self.dir / f"{sid}.json"}
         if not region:
             return {"id": sid, "error": "set.json gives it no region"}
-        ev = sheet.get("ev") or {}
-        parent = ev.get("sheet") if isinstance(ev, dict) else None
-        if parent not in self.ids or not _overlap(self.ids[parent]["region"], region):     # ev.sheet names the parent
-            best = max(self.ids.values(), key=lambda s: _overlap(s["region"], region), default=None)
-            parent = best["id"] if best and _overlap(best["region"], region) > 0 else None
-        if parent is None:
-            return {"id": sid, "error": "no ingest sheet holds its region"}
-        try:
-            tiles = ingest_run.crop_part(self.dir, parent, region, sid)
-        except FileNotFoundError as e:
-            return {"id": sid, "error": f"could not cut it from {parent}: {e}"}
-        return {"id": sid, "png": self.dir / f"{sid}.png", "tiles_dir": self.dir / f"{sid}_tiles",
-                "tiles": [(t["name"], t["region"]) for t in tiles], "json": self.dir / f"{parent}.json",
-                "parent": parent, "hint": region}
+        return {"id": sid, "error": "nothing of model space lies in its region"}
 
 
 def sheet_block(f: dict, sheet: dict | None = None) -> str:
@@ -95,11 +76,6 @@ def sheet_block(f: dict, sheet: dict | None = None) -> str:
     if "error" in f:
         return f"{head}\n- no files: {f['error']}. Say so in `unread`.\n"
     out = [head, f"- picture: {f['png']}", f"- texts, dimensions, inserts: {f['json']}"]
-    if f["parent"]:
-        out[-1] += (f" (this sheet is only a part of ingest sheet {f['parent']}: use only {_rng(f['hint'])}; "
-                    "texts outside that range belong to other sheets)")
-    elif f["hint"]:
-        out[-1] += f" (use only {_rng(f['hint'])}; the rest belongs to other sheets)"
     out.append(f"- zoom tiles in {f['tiles_dir']}/ (overlapping; the ticks on their margins are drawing units):")
     out += [f"  - {n}: {_rng(r)}" for n, r in f["tiles"]]
     return "\n".join(out) + "\n"
@@ -244,6 +220,8 @@ def write_jobs(ingest, read, packets=None, notes=None) -> list[dict]:
     notes = Path(notes).resolve() if notes else None
     jdir = read / "jobs"
     jdir.mkdir(parents=True, exist_ok=True)
+    if (read / "set.json").is_file():                       # the sheets the reader named, made from model space
+        resheet.resheet(ingest, read / "set.json", log=lambda *_: None)
     sh = Sheets(ingest)
     made: list[dict] = []
 

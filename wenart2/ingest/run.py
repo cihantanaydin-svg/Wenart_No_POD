@@ -1,7 +1,9 @@
 """DWG (or DXF) -> sheets: images and indexes for the AI reader and the snapping check (pipeline step 1).
 
 Outputs in the out folder: drawing.dxf, index.json, overview.png, and per sheet ``<id>.png``,
-``<id>_tiles/rNcM.png``, ``<id>.json`` (small, for the reader) and ``<id>.segments.npz`` (for snapping).
+``<id>_tiles/rNcM.png``, ``<id>.json`` (small, for the reader) and ``<id>.segments.npz`` (for snapping); and
+``strays.json`` with ``strays.segments.npz`` for what no sheet holds (a title under a plan). ``wenart2.ingest.resheet``
+puts these together into the sheets the reader names.
 """
 from __future__ import annotations
 
@@ -174,27 +176,79 @@ def crop(out: Path, sheet_id: str, region, dest: Path) -> render.View:
     return view
 
 
-def crop_part(out: Path, parent: str, region, new_id: str, grid: int = 3) -> list:
-    """A part of ingest sheet ``parent`` (one plan of a sheet that holds several) as its own sheet ``new_id``:
-    ``<new_id>.png`` and a grid x grid set of overlapping tiles ``<new_id>_tiles/rNcM.png``, written beside the
-    ingest files (the texts stay in ``<parent>.json``). Returns [{name, region}] of the tiles."""
-    data, _ = load_sheet(out, parent)
-    x0, y0, x1, y1 = (float(v) for v in region)
-    pad = VIEW_PAD * max(x1 - x0, y1 - y0, 1e-12)
-    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-    render.save_png(render.render(data, render.fit_view((x0, y0, x1, y1))), out / f"{new_id}.png")
-    step = 1 - TILE_OVERLAP
-    tw, th = (x1 - x0) / (1 + (grid - 1) * step), (y1 - y0) / (1 + (grid - 1) * step)
-    tdir = out / f"{new_id}_tiles"
-    tdir.mkdir(exist_ok=True)
-    tiles = []
-    for r in range(grid):
-        for c in range(grid):
-            tx0, ty1 = x0 + c * tw * step, y1 - r * th * step
-            reg = (tx0, ty1 - th, tx0 + tw, ty1)
-            render.save_png(render.render(data, render.fit_view(reg)), tdir / f"r{r}c{c}.png")
-            tiles.append({"name": f"r{r}c{c}.png", "region": list(reg)})
-    return tiles
+# ---------------------------------------------------------------- the records of one group of items
+
+def _records(ex: Extraction, real_texts, ti, di, ii, hi, dim_text_by_handle):
+    """(texts, dims, dim_rgb, inserts, hatches) of the items with these indexes, as the reader json and the npz hold them."""
+    texts = sorted((real_texts[i] for i in ti), key=lambda t: (-round(t["y"] / max(t["height"], 1e-9)), t["x"]))
+    dims = [ex.dims[i] for i in di]
+    dim_rgb = []
+    for dm in dims:
+        tr = dim_text_by_handle.get(dm["handle"])
+        if tr is not None:
+            dm["text_at"] = [tr["x"], tr["y"], tr["height"], tr["rotation"], tr.get("align", "bl")]
+        dim_rgb.append(tr["_rgb"] if tr is not None else (0, 0, 0))
+    inserts = [{k2: v for k2, v in ex.inserts[i].items() if not k2.startswith("_")} for i in ii]
+    hatches = [{k2: v for k2, v in ex.hatches[i].items() if not k2.startswith("_")} for i in hi]
+    for h, i in zip(hatches, hi):
+        if ex.hatches[i]["_solid"]:
+            h["solid"] = True
+    return texts, dims, dim_rgb, inserts, hatches
+
+
+def _npz_arrays(ex: Extraction, sidx, uniq, local, texts, dims, dim_rgb, hi) -> dict:
+    """The arrays of ``<id>.segments.npz`` for the segments ``sidx`` (entities ``uniq``, segment -> entity ``local``)."""
+    h_pts, h_off, h_of = [], [0], []
+    for n_, i in enumerate(hi):
+        for p in ex.hatches[i]["_paths"]:
+            h_pts.append(p)
+            h_off.append(h_off[-1] + len(p))
+            h_of.append(n_)
+    return dict(
+        seg=ex.seg[sidx], seg_ent=local.astype(np.int32),
+        ent_handle=np.array([ex.ents[u][0] for u in uniq], dtype=str),
+        ent_layer=np.array([ex.ents[u][1] for u in uniq], dtype=str),
+        ent_rgb=np.array([ex.ents[u][2] for u in uniq], dtype=np.uint8).reshape(-1, 3),
+        text_rgb=np.array([t["_rgb"] for t in texts], dtype=np.uint8).reshape(-1, 3),
+        dimtext_rgb=np.array(dim_rgb, dtype=np.uint8).reshape(-1, 3),
+        dimtext_at=np.array([(d_["text_at"][:4] if d_.get("text_at") else (np.nan,) * 4) for d_ in dims]).reshape(-1, 4),
+        dimtext_align=np.array([(d_["text_at"][4] if d_.get("text_at") else "bl") for d_ in dims], dtype=str),
+        hatch_handle=np.array([ex.hatches[i]["handle"] for i in hi], dtype=str),
+        hatch_layer=np.array([ex.hatches[i]["layer"] for i in hi], dtype=str),
+        hatch_pts=np.vstack(h_pts) if h_pts else np.zeros((0, 2)),
+        hatch_path_off=np.array(h_off, dtype=np.int64), hatch_path_hatch=np.array(h_of, dtype=np.int32),
+        hatch_solid=np.array([ex.hatches[i]["_solid"] for i in hi], dtype=bool),
+        hatch_rgb=np.array([ex.hatches[i]["_rgb"] for i in hi], dtype=np.uint8).reshape(-1, 3))
+
+
+def _write_strays(out: Path, ex: Extraction, real_texts, claimed, owners_, dim_text_by_handle, s_tile: float) -> dict | None:
+    """What no sheet holds (a title under a plan, a note far off) goes to ``strays.json`` and ``strays.segments.npz``,
+    in the format of a sheet, so that ``resheet`` can put it into a reader sheet whose region covers it."""
+    town, down, iown, hown = owners_
+    sidx = np.nonzero(~claimed)[0]
+    ti, di, ii, hi = (list(np.nonzero(o < 0)[0]) for o in (town, down, iown, hown))
+    for name in ("strays.json", "strays.segments.npz"):
+        if (out / name).exists():
+            (out / name).unlink()
+    if not (len(sidx) or ti or di or ii or hi):
+        return None
+    texts, dims, dim_rgb, inserts, hatches = _records(ex, real_texts, ti, di, ii, hi, dim_text_by_handle)
+    uniq, local = np.unique(ex.seg_ent[sidx], return_inverse=True)
+    np.savez_compressed(out / "strays.segments.npz", **_npz_arrays(ex, sidx, uniq, local, texts, dims, dim_rgb, hi))
+    boxes = [t["_box"] for t in texts] + [h["bbox"] for h in hatches] + [i["bbox"] for i in inserts if i.get("bbox")]
+    boxes += [(*d["p1"], *d["p2"]) for d in dims if d.get("p1") and d.get("p2")]
+    if len(sidx):
+        sg = ex.seg[sidx]
+        boxes.append((sg[:, [0, 2]].min(), sg[:, [1, 3]].min(), sg[:, [0, 2]].max(), sg[:, [1, 3]].max()))
+    b = np.array(boxes, float).reshape(-1, 4)
+    region = [float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 2].max()), float(b[:, 3].max())]
+    jtexts = [{k2: v for k2, v in t.items() if not k2.startswith("_")} for t in texts]
+    doc = {"id": "strays", "region": region, "segments_file": "strays.segments.npz", "n_segments": int(len(sidx)),
+           "texts": jtexts, "dimensions": dims, "inserts": inserts, "hatches": hatches}
+    jinfo = _write_sheet_json(out / "strays.json", doc, s_tile)
+    return {"json": "strays.json", "segments": "strays.segments.npz", "region": region, "segments_n": int(len(sidx)),
+            "texts": len(texts), "dimensions": len(dims), "inserts": len(inserts), "hatches": len(hatches),
+            "json_bytes": jinfo["bytes"], "json_decimals": jinfo["decimals"]}
 
 
 # ---------------------------------------------------------------- main
@@ -265,6 +319,7 @@ def ingest(src: str | Path, out: str | Path, log=print) -> dict:
         s["view"] = render.fit_view((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
 
     index_sheets = []
+    claimed = np.zeros(len(ex.seg), bool)          # segments some sheet holds
     for k, s in enumerate(sheets):
         view = s["view"]
         m = seg_mask(k)
@@ -273,46 +328,14 @@ def ingest(src: str | Path, out: str | Path, log=print) -> dict:
         di = list(np.nonzero(down == k)[0])
         ii = list(np.nonzero(iown == k)[0])
         hi = list(np.nonzero(hown == k)[0])
-        texts = sorted((real_texts[i] for i in ti), key=lambda t: (-round(t["y"] / max(t["height"], 1e-9)), t["x"]))
-        dims = [ex.dims[i] for i in di]
-        dim_rgb = []
-        for dm in dims:
-            tr = dim_text_by_handle.get(dm["handle"])
-            if tr is not None:
-                dm["text_at"] = [tr["x"], tr["y"], tr["height"], tr["rotation"], tr.get("align", "bl")]
-            dim_rgb.append(tr["_rgb"] if tr is not None else (0, 0, 0))
-        inserts = [{k2: v for k2, v in ex.inserts[i].items() if not k2.startswith("_")} for i in ii]
-        hatches = [{k2: v for k2, v in ex.hatches[i].items() if not k2.startswith("_")} for i in hi]
-        for h, i in zip(hatches, hi):
-            if ex.hatches[i]["_solid"]:
-                h["solid"] = True
+        texts, dims, dim_rgb, inserts, hatches = _records(ex, real_texts, ti, di, ii, hi, dim_text_by_handle)
 
         # --- npz for snapping
         eids = ex.seg_ent[sidx]
         uniq, local = np.unique(eids, return_inverse=True)
-        h_pts, h_off, h_of = [], [0], []
-        for n_, i in enumerate(hi):
-            for p in ex.hatches[i]["_paths"]:
-                h_pts.append(p)
-                h_off.append(h_off[-1] + len(p))
-                h_of.append(n_)
         seg_file = f"{s['id']}.segments.npz"
-        np.savez_compressed(
-            out / seg_file,
-            seg=ex.seg[sidx], seg_ent=local.astype(np.int32),
-            ent_handle=np.array([ex.ents[u][0] for u in uniq], dtype=str),
-            ent_layer=np.array([ex.ents[u][1] for u in uniq], dtype=str),
-            ent_rgb=np.array([ex.ents[u][2] for u in uniq], dtype=np.uint8).reshape(-1, 3),
-            text_rgb=np.array([t["_rgb"] for t in texts], dtype=np.uint8).reshape(-1, 3),
-            dimtext_rgb=np.array(dim_rgb, dtype=np.uint8).reshape(-1, 3),
-            dimtext_at=np.array([(d_["text_at"][:4] if d_.get("text_at") else (np.nan,) * 4) for d_ in dims]).reshape(-1, 4),
-            dimtext_align=np.array([(d_["text_at"][4] if d_.get("text_at") else "bl") for d_ in dims], dtype=str),
-            hatch_handle=np.array([ex.hatches[i]["handle"] for i in hi], dtype=str),
-            hatch_layer=np.array([ex.hatches[i]["layer"] for i in hi], dtype=str),
-            hatch_pts=np.vstack(h_pts) if h_pts else np.zeros((0, 2)),
-            hatch_path_off=np.array(h_off, dtype=np.int64), hatch_path_hatch=np.array(h_of, dtype=np.int32),
-            hatch_solid=np.array([ex.hatches[i]["_solid"] for i in hi], dtype=bool),
-            hatch_rgb=np.array([ex.hatches[i]["_rgb"] for i in hi], dtype=np.uint8).reshape(-1, 3))
+        np.savez_compressed(out / seg_file, **_npz_arrays(ex, sidx, uniq, local, texts, dims, dim_rgb, hi))
+        claimed[sidx] = True
 
         # --- reader json
         jtexts = [{k2: v for k2, v in t.items() if not k2.startswith("_")} for t in texts]
@@ -353,6 +376,11 @@ def ingest(src: str | Path, out: str | Path, log=print) -> dict:
             "tile_px_per_unit": s_tile, "tiles": tiles})
         log(f"{s['id']} region {[round(v, 3) for v in s['region']]} segs {len(sidx)} texts {len(texts)}")
 
+    # --- what no sheet holds
+    tile_scales = sorted(e["tile_px_per_unit"] for e in index_sheets)
+    stray_items = _write_strays(out, ex, real_texts, claimed, (town, down, iown, hown), dim_text_by_handle,
+                                tile_scales[len(tile_scales) // 2] if tile_scales else 1.0)
+
     # --- overview
     if sheets:
         ux0 = min(r[0] for r in regions)
@@ -379,6 +407,7 @@ def ingest(src: str | Path, out: str | Path, log=print) -> dict:
         "overview": {"png": "overview.png", "view": overview_view},
         "sheets": index_sheets,
         "strays": [{"region": c["region"], "n_items": c["n_items"]} for c in strays],
+        "stray_items": stray_items,         # the entities no sheet holds: strays.json and strays.segments.npz, or None
         "counts": {"entities": len(ex.tops), "by_type": dict(sorted(by_type_all.items())),
                    "by_layer": dict(sorted(by_layer_all.items(), key=lambda kv: -kv[1]))},
         "hidden_layers_skipped": ex.hidden_layers,
