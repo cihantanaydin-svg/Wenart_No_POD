@@ -8,6 +8,7 @@ Storeys that share a plan opening through `like` fill it once: the first storey'
 differs (shape, or height or sill by more than SAME_M) overwrites nothing and becomes a facade mismatch naming both storeys.
 Geometry and the drawing's own numbers only. `apply(brief)` changes the brief in place and returns (report, mismatches).
 """
+import itertools
 import math
 
 import numpy as np
@@ -20,7 +21,7 @@ POS_TOL_M = 0.60      # an opening's centre along the facade, plan against eleva
 WIDTH_TOL = 0.25      # their widths, of the larger one
 ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
 CROP_M = 1.0
-BETTER_PAIRS, BETTER_RATIO = 2, 1.5   # another plan direction beats the named one only with this many more pairs AND this times as many
+BETTER_PAIRS, BETTER_RATIO = 2, 1.5   # a different assignment of elevations to walls wins only with this many more pairs AND this times as many (over the ones that move)
 AXES = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
 STREET = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
 
@@ -202,37 +203,48 @@ def _collect(brief, side, n, src, idx):
 
 
 def _choose_walls(brief, sides, src, idx, report):
-    """id(side) -> (outward normal, plan side label, pairs on the named wall). Each elevation is fitted against the four plan directions; the named
-    one wins unless another fits clearly better; two elevations never take the same direction."""
+    """id(side) -> (outward normal, plan side label, pairs on the named wall). Every elevation is fitted against the four plan directions;
+    then the whole assignment of elevations to walls is chosen at once, one elevation per wall: the one by the names stays unless another
+    assignment beats it clearly on the total of fitted pairs (BETTER_PAIRS, BETTER_RATIO, counted over the elevations that move)."""
     site = brief.get("site") or {}
-    want = {}                            # id(side) -> (preferred label, {label: (normal, pairs)}, named label)
+    cands, named, order = {}, {}, []     # id(side) -> {label: (normal, pairs)}, id(side) -> named label
     for side in sides:
         n, why = side_normal(side["side"], site)
         if why:
             report["notes"].append(f"{side['sheet']}: {why}")
         if n is None:
             continue
-        named = min(AXES, key=lambda k: -(AXES[k][0] * n[0] + AXES[k][1] * n[1]))      # the axis nearest to the named normal
-        cands = {k: (np.array(v), None) for k, v in AXES.items()}
-        cands[named] = (np.array(n), None)                                              # the named wall keeps its own turned normal
-        for k, (v, _) in list(cands.items()):
-            plan_by, elev_by, _u = _collect(brief, side, v, src, idx)
-            cands[k] = (v, fit(plan_by, elev_by)[2])
-        best = max(cands, key=lambda k: (cands[k][1], k == named))
-        pref = best if (best != named and cands[best][1] >= cands[named][1] + BETTER_PAIRS
-                        and cands[best][1] >= BETTER_RATIO * cands[named][1]) else named
-        want[id(side)] = (pref, cands, named)
-    chosen, taken = {}, set()
-    for side in sorted((s_ for s_ in sides if id(s_) in want), key=lambda s_: -want[id(s_)][1][want[id(s_)][0]][1]):
-        pref, cands, named = want[id(side)]
-        order = [pref, named] + sorted(cands, key=lambda k: -cands[k][1])
-        label = next((k for k in order if k not in taken), named)
-        taken.add(label)
-        chosen[id(side)] = (cands[label][0], label, cands[named][1])
-        if label != named:
-            report["notes"].append(f"{side['sheet']} {side['side']!r}: fits the plan's {label} side ({cands[label][1]} pairs) better than the named side "
-                                   f"({cands[named][1]})")
-    return chosen
+        nm = min(AXES, key=lambda k: -(AXES[k][0] * n[0] + AXES[k][1] * n[1]))         # the axis nearest to the named normal
+        vec = {k: np.array(v) for k, v in AXES.items()}
+        vec[nm] = np.array(n)                                                           # the named wall keeps its own turned normal
+        cands[id(side)] = {k: (v, fit(*_collect(brief, side, v, src, idx)[:2])[2]) for k, v in vec.items()}
+        named[id(side)] = nm
+        order.append(side)
+    pairs = lambda sd, k: cands[id(sd)][k][1]
+    default, taken = {}, set()           # the names; two elevations with one name: the better fit keeps it, the other takes the best free wall
+    for sd in sorted(order, key=lambda sd: -pairs(sd, named[id(sd)])):
+        k = next((k for k in [named[id(sd)]] + sorted(AXES, key=lambda k: -pairs(sd, k)) if k not in taken), named[id(sd)])
+        default[id(sd)] = k
+        taken.add(k)
+    chosen = dict(default)
+    if len(order) <= len(AXES):
+        base = sum(pairs(sd, default[id(sd)]) for sd in order)
+        best = None                      # (total, -moves, assignment)
+        for walls in itertools.permutations(AXES, len(order)):
+            move = [(sd, k) for sd, k in zip(order, walls) if k != default[id(sd)]]
+            now, was = sum(pairs(sd, k) for sd, k in move), sum(pairs(sd, default[id(sd)]) for sd, _ in move)
+            if move and now >= was + BETTER_PAIRS and now >= BETTER_RATIO * was and (best is None or (now - was, -len(move)) > best[:2]):
+                best = (now - was, -len(move), {id(sd): k for sd, k in zip(order, walls)})
+        if best:
+            chosen = best[2]
+    out = {}
+    for sd in order:
+        k = chosen[id(sd)]
+        out[id(sd)] = (cands[id(sd)][k][0], k, pairs(sd, named[id(sd)]))
+        if k != named[id(sd)]:
+            report["notes"].append(f"{sd['sheet']} {sd['side']!r}: fits the plan's {k} side ({pairs(sd, k)} pairs) better than the named side "
+                                   f"({pairs(sd, named[id(sd)])})")
+    return out
 
 
 def apply(brief):
