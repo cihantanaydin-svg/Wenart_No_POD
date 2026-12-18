@@ -38,6 +38,7 @@ REFINE_STRENGTH = 0.375
 REFINE_SCALE = 0.8
 REFINE_TOLERANCE = 0.02   # the refined render is kept unless its kept is more than this lower
 MAX_SIDE = 2160
+BLIND_MEAN = 4.0          # a clay picture darker than this on average (0 to 255) shows nothing
 
 
 def paint(client, model: str, control, prompt: str, **kw):
@@ -58,6 +59,12 @@ def upscale_lines(control: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     import cv2
     g = cv2.resize(control, size, interpolation=cv2.INTER_LINEAR)
     return np.where(g > 96, 255, 0).astype(np.uint8)
+
+
+def blind(guide: Path) -> bool:
+    """The guide's clay picture is black all over: the camera stands inside a wall, a stair or the roof."""
+    clay = guide / "clay.png"
+    return clay.is_file() and float(np.asarray(Image.open(clay).convert("L")).mean()) < BLIND_MEAN
 
 
 def lines_picture(guide: Path, name: str = "lines") -> tuple[np.ndarray, str]:
@@ -167,6 +174,9 @@ def main(argv=None) -> int:
         guide = build / "views" / cam["id"]
         if not (guide / "lines.png").is_file():
             print(f"{cam['id']}: no lines.png, skipped")
+            continue
+        if blind(guide):
+            print(f"{cam['id']}: the camera sees nothing (it stands inside a solid), skipped")
             continue
         files = list(refs.get(cam["id"], []))
         if check is not None and cam.get("kind") == "exterior":

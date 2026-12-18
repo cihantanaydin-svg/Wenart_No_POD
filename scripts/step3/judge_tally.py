@@ -3,11 +3,12 @@ import json, glob, sys
 from collections import defaultdict, Counter
 from pathlib import Path
 ROOT = Path("/home/user/Wenart_No_POD/out")
-key = json.loads((ROOT / "judge3_key/key.json").read_text())
+KEY = sys.argv[1] if len(sys.argv) > 1 else "judge3_key"      # the key folder under out/ (judge4_key for the second round)
+key = json.loads((ROOT / KEY / "key.json").read_text())
 votes = defaultdict(list)          # pair id -> [(winner tag or 'tie', {tag: accept})]
 accept = defaultdict(list)         # (project, view, tag) -> [bool]
 n = 0
-for f in sorted(glob.glob(str(ROOT / "judge3_key/votes/*.txt"))):
+for f in sorted(glob.glob(str(ROOT / KEY / "votes/*.txt"))):
     for line in Path(f).read_text().splitlines():
         if not line.strip():
             continue
@@ -41,4 +42,4 @@ for (t, kind), (y, m) in sorted(per.items()):
           " ".join(f"{p}:{y2}/{m2}" for (p, v), (y2, m2) in sorted(views[(t, kind)].items())))
 if "--rows" in sys.argv:
     for r in rows: print(r)
-json.dump({"rows": rows, "accept": {f"{p}|{v}|{t}": xs for (p, v, t), xs in accept.items()}}, open(ROOT / "judge3_key/tally.json", "w"), indent=1)
+json.dump({"rows": rows, "accept": {f"{p}|{v}|{t}": xs for (p, v, t), xs in accept.items()}}, open(ROOT / KEY / "tally.json", "w"), indent=1)

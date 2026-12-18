@@ -339,3 +339,14 @@ def test_without_check_the_prompt_and_refs_are_as_before(tmp_path, capsys):
     assert out == f"ext_a: {view_prompt(brief, cam, 'late sun')}\n\n"
     with pytest.raises(SystemExit):
         views.main(base + ["--check", str(tmp_path / "check")])                      # one of the two is an error
+
+
+def test_a_view_whose_camera_sees_nothing_is_skipped(tmp_path):
+    from PIL import Image
+    from wenart2.paint import views
+    g = tmp_path / "v"; g.mkdir()
+    assert not views.blind(g)                                              # no clay picture: not blind
+    Image.new("RGB", (64, 48), (0, 0, 0)).save(g / "clay.png")
+    assert views.blind(g)
+    Image.new("RGB", (64, 48), (120, 120, 120)).save(g / "clay.png")
+    assert not views.blind(g)
