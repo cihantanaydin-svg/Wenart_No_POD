@@ -160,3 +160,28 @@ def test_like_storey_keeps_a_shared_plan_unless_all_its_storeys_are_covered():
     b, rep = tall(2)                                    # it stops under storey 2, which still shows the opening: it stays
     assert [o["id"] for o in b["storeys"][1]["openings"]] == ["f-e1"] and rep["removed"] == []
     assert rep["sides"]["east"]["storeys"]["2"]["unmatched_plan"][0]["id"] == "f-e1"
+
+
+def shared(east_g, east_1, east_2):
+    """Storeys G, 1 and 2 (2 is `like` 1, so it shares storey 1's plan opening f-e1); each reads its own elevation opening."""
+    g = [plan_opening("g-e1", "east", 4.0, 1.2)]
+    f = [plan_opening("f-e1", "east", 4.0, 1.2)]
+    east = [eop("G", 8500, 1.2, **east_g), eop("1", 8500, 1.2, **east_1), eop("2", 8500, 1.2, **east_2)]
+    b = brief_of([storey("G", 0.0, g), storey("1", 3.0, f), storey("2", 6.0, [], like="1")], [("east", east)])
+    rep, mism = facade.apply(b)
+    return b, rep, mism
+
+
+def test_like_storeys_sharing_a_plan_opening_do_not_overwrite_each_other():
+    same = {"height": 1.5, "sill": 0.9}
+    b, rep, mism = shared(same, same, {"height": 1.5, "sill": 0.95})             # within 0.10 m: the same opening
+    assert mism == [] and (ops(b, 1)["f-e1"]["height"], ops(b, 1)["f-e1"]["sill"]) == (1.5, 0.9)
+    b, rep, mism = shared(same, {"height": 1.5, "sill": 0.9}, {"height": 1.8, "sill": 0.5, "shape": "arch", "arch_rise": 0.4})
+    o = ops(b, 1)["f-e1"]
+    assert (o["height"], o["sill"], "shape" in o) == (1.5, 0.9, False)           # storey 1 filled it first; storey 2's arch changed nothing
+    [m] = mism
+    assert m["kind"] == "facade" and m["where"] == "elevation" and m["storey"] == "2" and m["path"] == "facade.sides[0].openings[2]"
+    assert "'1'" in m["note"] and "'2'" in m["note"] and "f-e1" in m["note"] and len(m["crop"]) == 4
+    b, rep, mism = shared(same, same, {"height": 1.5, "sill": 1.1})              # the sill differs by 0.20 m
+    assert [m["storey"] for m in mism] == ["2"] and ops(b, 1)["f-e1"]["sill"] == 0.9
+    jsonschema.Draft202012Validator(SCHEMA).validate(b)

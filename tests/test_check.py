@@ -258,3 +258,47 @@ def test_a_split_sheet_uses_its_parents_segments(tmp_path):
     write_ingest(tmp_path)
     assert snap._sheet_of(tmp_path, "s01c") is not None and snap._sheet_of(tmp_path, "s01") is not None
     assert snap._sheet_of(tmp_path, "s02c") is None
+
+
+def two_rooms(tmp_path, a, b, area_a=None, area_b=None):
+    write_ingest(tmp_path / "ingest")
+    plan = reader_files(tmp_path / "read")
+    plan["rooms"][0].update(outline=[U(*p) for p in a], area_text=area_a)
+    plan["rooms"][1].update(outline=[U(*p) for p in b], area_text=area_b)
+    (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(plan))
+    totals, errors = check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
+    assert errors == []
+    return totals, json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]["rooms"]
+
+
+def test_the_area_text_does_not_pull_an_edge_through_a_wall(tmp_path):
+    """Room A's area text fits its east edge on room B's side of the partition (x 5.12), where room B's west edge now lies
+    too; A goes back to its nearest line, the partition's near face (4.9)."""
+    a = [(0.2, 0.2), (4.97, 0.2), (4.97, 4.8), (0.2, 4.8)]
+    b = [(5.13, 0.2), (8.8, 0.2), (8.8, 4.8), (5.13, 4.8)]
+    from wenart2.check import snap
+    write_ingest(tmp_path / "i")
+    unguarded, _ = snap.snap_ring(snap.Sheet(tmp_path / "i", "s01"), [U(*p) for p in a], 22.54, UNIT)
+    assert max((p[0] - OX) * UNIT for p in unguarded) == pytest.approx(5.12, abs=1e-6)         # the area text alone would choose it
+    totals, rooms = two_rooms(tmp_path, a, b, area_a=22.54)
+    assert max(metres(rooms[0])[i][0] for i in range(4)) == pytest.approx(4.9, abs=1e-6)
+    assert min(metres(rooms[1])[i][0] for i in range(4)) in (5.1, 5.12)
+    assert totals["room_overlaps"] == 0
+
+
+def test_guard_sends_a_room_whose_overlap_grew_back_to_as_read():
+    from wenart2.check import snap
+    sq = lambda x0, x1: [[x0, 0.0], [x1, 0.0], [x1, 4.0], [x0, 4.0]]   # noqa: E731
+    read = [sq(0, 4), sq(5, 9)]
+    chosen = [sq(0, 6), sq(5, 9)]                                        # A pulled 1 m into B
+    assert snap.guard_rooms(read, chosen, lambda i: chosen[i], 1.0) == [2, 2]
+    assert snap.guard_rooms(read, chosen, lambda i: read[i], 1.0) == [1, 1]            # its nearest-line snap is enough when it does not overlap
+    assert snap.guard_rooms(read, read, lambda i: read[i], 1.0) == [0, 0]
+    assert snap.guard_rooms(read, chosen, lambda i: chosen[i], 1.0, fixed={0, 1}) == [2, 2]
+
+
+def test_room_overlaps_are_counted_in_the_totals(tmp_path):
+    a = [(0.2, 0.2), (5.0, 0.2), (5.0, 4.8), (0.2, 4.8)]
+    b = [(4.0, 0.2), (8.8, 0.2), (8.8, 4.8), (4.0, 4.8)]               # read 1 m into A, nothing to snap onto
+    totals, _ = two_rooms(tmp_path, a, b)
+    assert totals["room_overlaps"] == 1

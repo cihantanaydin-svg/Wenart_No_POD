@@ -90,25 +90,90 @@ def test_reader_sheet_that_is_a_part_of_an_ingest_sheet(tmp_path):
     assert {s["anchor"]["ev"]["sheet"] for s in b["storeys"][:2]} == {"a"}
 
 
+def stairs(x0, y0, x1, y1):
+    return [{"outline": rect(x0, y0, x1, y1), "ev": {"sheet": "p1"}, "conf": 0.9, "by": "model"}]
+
+
 def test_align_falls_back_without_a_common_pair(tmp_path):
     b = two_plan_brief()
-    b["storeys"][1]["stairs"] = [{"outline": rect(DX + 100, 100, DX + 200, 400), "ev": {"sheet": "p2"}, "conf": 0.9, "by": "model"}]
+    b["storeys"][1]["stairs"] = stairs(DX + 100, 100, DX + 200, 400)
     write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], labels(0)), ("b", [DX - 100, -100, DX + 1100, 900], labels(DX, with_c=False))])
     notes = align.align(b, tmp_path)
     a0, a1 = b["storeys"][0]["anchor"], b["storeys"][1]["anchor"]
-    assert a0["at"] == [500, 400] and a0["conf"] == 0.3 and a0["name"] == "outline centre"     # no stairs: the outline's centre
-    assert a1["at"] == [DX + 150, 250] and a1["name"] == "stairs centre"
-    assert len(notes) == 1 and "no up-axis and across-axis" in notes[0]
+    # the ground plan has no stairs: every storey takes the outline's centre, not a stairs centre on one and an outline centre on another
+    assert (a0["at"], a0["name"], a0["conf"]) == ([500, 400], "outline centre", 0.3)
+    assert (a1["at"], a1["name"]) == ([DX + 500, 400], "outline centre")
+    assert "no up-axis and across-axis" in notes[0] and "outline centre" in notes[1] and "ZEMIN" in notes[1] and "1. KAT" in notes[1]
+    b["storeys"][0]["anchor"] = None
+    b["storeys"][0]["stairs"] = stairs(100, 100, 200, 400)
+    b["storeys"][1]["anchor"] = None
+    align.align(b, tmp_path)
+    assert [s["anchor"]["name"] for s in b["storeys"][:2]] == ["stairs centre"] * 2
     jsonschema.Draft202012Validator(SCHEMA).validate(b)
 
 
 def test_existing_anchor_is_kept(tmp_path):
     b = two_plan_brief()
-    mine = {"name": "X/Y", "at": [1, 2], "ev": {}, "conf": 1.0, "by": "model"}
+    mine = {"name": "3/C", "at": [200, 300], "ev": {}, "conf": 1.0, "by": "model"}
     b["storeys"][0]["anchor"] = mine
     write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], labels(0)), ("b", [DX - 100, -100, DX + 1100, 900], labels(DX))])
+    notes = align.align(b, tmp_path)
+    assert b["storeys"][0]["anchor"] == mine and b["storeys"][1]["anchor"]["name"] == "3/C" and b["storeys"][1]["anchor"]["at"] == [200 + DX, 300]
+    assert "ZEMIN" in notes[0] and "1. KAT" in notes[0]            # the line names who was stacked how
+
+
+def test_reader_anchor_is_carried_to_a_sheet_without_it_by_the_offset_to_the_stairs(tmp_path):
+    """The reader's crossing "9/Z" is not drawn on the second plan: its point is carried over from the stairs' centre."""
+    b = two_plan_brief()
+    mine = {"name": "9/Z", "at": [250, 350], "ev": {}, "conf": 1.0, "by": "model"}
+    b["storeys"][0]["anchor"] = mine
+    b["storeys"][0]["stairs"] = stairs(100, 100, 200, 400)               # centre (150, 250): the point is (+100, +100) from it
+    b["storeys"][1]["stairs"] = stairs(DX + 100, 100, DX + 200, 400)
+    write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], labels(0)), ("b", [DX - 100, -100, DX + 1100, 900], labels(DX))])
+    notes = align.align(b, tmp_path)
+    a0, a1 = b["storeys"][0]["anchor"], b["storeys"][1]["anchor"]
+    assert a0 == mine and (a1["name"], a1["at"], a1["by"]) == ("9/Z", [DX + 250, 350], "code")
+    assert "carried" in notes[0] and "1. KAT" in notes[0]
+    m = recipe.build(b)                                                   # the stairs stand on each other: so do the storeys
+    assert storey_bounds(m, "1. KAT") == pytest.approx(storey_bounds(m, "ZEMIN"), abs=1e-6)
+
+
+def test_without_a_storey_that_has_both_every_storey_stacks_on_the_stairs_and_the_readers_anchor_is_overwritten(tmp_path):
+    b = two_plan_brief()
+    b["storeys"][0]["anchor"] = {"name": "9/Z", "at": [250, 350], "ev": {}, "conf": 1.0, "by": "model"}      # no stairs on that storey
+    b["storeys"][1]["stairs"] = stairs(DX + 100, 100, DX + 200, 400)
+    write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], labels(0)), ("b", [DX - 100, -100, DX + 1100, 900], labels(DX))])
+    notes = align.align(b, tmp_path)
+    assert [(s["anchor"]["name"], s["anchor"]["by"]) for s in b["storeys"][:2]] == [("outline centre", "code")] * 2     # one kind for both
+    assert b["storeys"][0]["anchor"]["at"] == [500, 400] and "overwritten" in notes[0]
+    b["storeys"][0]["stairs"] = stairs(100, 100, 200, 400)
+    b["storeys"][0]["anchor"] = {"name": "9/Z", "at": [250, 350], "ev": {}, "conf": 1.0, "by": "model"}
+    b["storeys"][1]["anchor"] = None
+    b["storeys"][1]["stairs"] = []
     align.align(b, tmp_path)
-    assert b["storeys"][0]["anchor"] == mine and b["storeys"][1]["anchor"]["name"] == "3/C"
+    assert [s["anchor"]["name"] for s in b["storeys"][:2]] == ["outline centre"] * 2           # the second has no stairs now
+
+
+def test_a_label_is_any_short_text_on_two_places_of_one_line_whatever_it_says(tmp_path):
+    b = two_plan_brief()
+    def sheet(dx):
+        return labels(dx, up="AB1", across="x") + [txt(f"L{dx}", "LONG", 700 + dx, -50), txt(f"M{dx}", "LONG", 700 + dx, 850)]   # 4 characters: not a label
+    write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], sheet(0)), ("b", [DX - 100, -100, DX + 1100, 900], sheet(DX))])
+    notes = align.align(b, tmp_path)
+    assert b["storeys"][0]["anchor"]["name"] == "AB1/x" and "AB1/x" in notes[0]
+    assert set(align.axes(sheet(0))["up"]) == {"AB1"}
+
+
+def test_the_sets_anchor_axes_win(tmp_path):
+    b = two_plan_brief()
+    both = lambda dx: labels(dx) + [txt(f"P{dx}", "5", 600 + dx, -50), txt(f"Q{dx}", "5", 600 + dx, 850),            # noqa: E731
+                                    txt(f"V{dx}", "D", -50 + dx, 500), txt(f"W{dx}", "D", 1050 + dx, 500)]
+    write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], both(0)), ("b", [DX - 100, -100, DX + 1100, 900], both(DX))])
+    b2 = copy.deepcopy(b)
+    align.align(b2, tmp_path)
+    assert b2["storeys"][0]["anchor"]["name"] == "3/D"                                 # reading order, without a say
+    align.align(b, tmp_path, {"up": "5", "across": "D", "ev": "x"})
+    assert [s["anchor"]["name"] for s in b["storeys"][:2]] == ["5/D", "5/D"] and b["storeys"][1]["anchor"]["at"] == [600 + DX, 500]
 
 
 def test_unknown_plan_keys_go_to_notes_not_to_the_brief(tmp_path):

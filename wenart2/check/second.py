@@ -5,8 +5,8 @@
         `<id>.json` (the item as it stands, its path, storey, sheet, the mismatches with the drawing's text or tag and
         its handle) and `<id>.png` (the sheet around the item, at least 1.5 m on every side, drawn by ingest's `crop`,
         with the item drawn over it in colour). A facade packet also has `<id>_plan.png`. `packets.json` lists them per
-        sheet. A dimension mismatch of a room whose area is within 5 % of its area text is held back: the area
-        already confirms the room.
+        sheet. A dimension mismatch of a room whose area as read (before the snap) is within 5 % of
+        its area text is held back: the area already confirms the room.
     python -m wenart2.check apply <read dir> <answers dir> [--packets <dir>]
         The reader writes `<id>.answer.json` = {"id", "verdict": corrected | kept | drawing_disagrees, "item", "reason"}
         for each packet. `corrected` items go back into the plan_<sheet>.json or vertical.json they came from;
@@ -237,7 +237,8 @@ def packets(ingest_dir, check_dir, out_dir):
     for m in mism:
         if m["kind"] == "dimension":
             rp = re.sub(r"\.outline\[\d+\]$", "", m["path"])
-            if rooms.get(rp, {}).get("ok"):
+            r = rooms.get(rp, {})
+            if r.get("area_read") and r.get("area_text") and abs(r["area_read"] / r["area_text"] - 1) <= cmp.AREA_TOL:   # as read, before the snap
                 held.setdefault(rp, []).append(m)
                 continue
         groups.setdefault(tuple(cmp.item_key(m)), []).append(m)
@@ -355,7 +356,7 @@ def main(argv):
     if a.cmd == "packets":
         s = packets(a.ingest, a.check, a.out)
         print(f"{s['n_packets']} packets for {s['n_mismatches_sent']} mismatches, {s['held_back']} dimension mismatches held back "
-              f"(their room's area is within 5 % of its area text); {', '.join(f'{k}: {len(v)}' for k, v in s['packets'].items())} -> {a.out}")
+              f"(their room's area as read is within 5 % of its area text); {', '.join(f'{k}: {len(v)}' for k, v in s['packets'].items())} -> {a.out}")
         return 0
     res = apply(a.read, a.answers, a.packets)
     for r in res:

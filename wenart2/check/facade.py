@@ -4,6 +4,8 @@ The plans say where an opening is; an elevation says what it looks like (shape, 
 storey. Per elevation side: take the plan openings that stand in the outline's edges facing that side, measure their
 position along the facade, fit direction and offset of the elevation's x axis on all storeys together, pair by position and
 width, copy shape, arch rise, height and sill onto the plan openings, and list what is left over on either side.
+Storeys that share a plan opening through `like` fill it once: the first storey's elevation opening wins, and a later one that
+differs (shape, or height or sill by more than SAME_M) overwrites nothing and becomes a facade mismatch naming both storeys.
 Geometry and the drawing's own numbers only. `apply(brief)` changes the brief in place and returns (report, mismatches).
 """
 import math
@@ -13,6 +15,7 @@ import numpy as np
 from wenart2.check import compare as cmp
 from wenart2.check import merge as mrg
 
+SAME_M = 0.10         # two elevation openings that share one plan opening agree when height and sill differ by no more than this
 POS_TOL_M = 0.60      # an opening's centre along the facade, plan against elevation
 WIDTH_TOL = 0.25      # their widths, of the larger one
 ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
@@ -149,6 +152,13 @@ def _fill(op, e, sheet, spans):
     return changed
 
 
+def _same_look(a, b):
+    """Two elevation openings look alike: the same shape, height and sill within SAME_M (an unwritten height or sill agrees)."""
+    if (a.get("shape") or "rect") != (b.get("shape") or "rect"):
+        return False
+    return all(a.get(k) is None or b.get(k) is None or abs(a[k] - b[k]) <= SAME_M for k in ("height", "sill"))
+
+
 def apply(brief):
     sides = (brief.get("facade") or {}).get("sides") or []
     report = {"sides": {}, "removed": [], "notes": []}
@@ -164,6 +174,7 @@ def apply(brief):
         users.setdefault(j, []).append(i)
     idx = {mrg.norm(s["name"]): i for i, s in enumerate(storeys)}
     to_delete = {}                      # source storey index -> {id(op): op} candidates
+    filled = {}                         # id(plan opening) -> (storey index, elevation opening) that filled it
     for side in sides:
         name = side["side"]
         n, why = side_normal(name, site)
@@ -235,7 +246,15 @@ def apply(brief):
                                 for u in users[src[k]]:
                                     gone.setdefault(u, set()).add(id(q["op"]))
                                 to_delete.setdefault(src[k], {})[id(q["op"])] = (q["op"], storeys[k]["name"], name, e["x"])
-                _fill(op, e, side["sheet"], spans)
+                first = filled.setdefault(id(op), (si, e))
+                if first[0] == si:
+                    _fill(op, e, side["sheet"], spans)
+                elif not _same_look(first[1], e):             # a `like` storey sharing this plan opening sees it differently
+                    mism.append({"path": f"facade.sides[{sides.index(side)}].openings[{ei['j']}]", "kind": "facade", "where": "elevation", "side": name,
+                                 "sheet": side["sheet"], "storey": st["name"], "opening": ei["j"],
+                                 "note": f"elevation opening differs from the one of storey {storeys[first[0]]['name']!r}, which shares plan opening "
+                                         f"{op['id']!r} with storey {st['name']!r}; the first one was kept",
+                                 "crop": _crop_elevation(brief, side["sheet"], st, e)})
             for p in (ps[i] for i in range(len(ps)) if i not in mi):
                 a = p["op"]["at"]
                 mism.append({"_op": p["op"], "kind": "facade", "where": "plan", "side": name, "sheet": storeys[src[si]].get("sheet"),

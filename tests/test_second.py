@@ -79,6 +79,19 @@ def test_dimension_of_a_room_confirmed_by_its_area_is_held_back(tmp_path):
     assert {p["id"] for p in s["packets"]["s01"]} == {"s01_room_ZEMIN-KAT_r2", "s01_opening_ZEMIN-KAT_o1"}
 
 
+def test_dimension_is_held_back_only_when_the_area_as_read_is_within_5_percent(tmp_path):
+    """r1 as read is 21.5 m2: 5.3 % under the area text 22.7, so the snap's 21.62 m2 (4.8 %) must not confirm it."""
+    setup(tmp_path)
+    plan = json.loads((tmp_path / "read" / "plan_s01.json").read_text())
+    plan["rooms"][0]["area_text"] = 22.7
+    (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(plan))
+    _, chk = check(tmp_path)
+    r1 = next(r for r in chk["rooms"] if r["id"] == "r1")
+    assert r1["ok"] is True and r1["area_read"] == pytest.approx(21.505) and abs(r1["area_read"] / 22.7 - 1) > 0.05
+    s = second.packets(tmp_path / "ingest", tmp_path / "check", tmp_path / "pk")
+    assert s["held_back"] == 0 and "s01_room_ZEMIN-KAT_r1" in {p["id"] for p in s["packets"]["s01"]}
+
+
 def test_corrected_changes_the_plan_and_the_next_check_has_one_less(tmp_path):
     setup(tmp_path)
     t0, _ = check(tmp_path)
