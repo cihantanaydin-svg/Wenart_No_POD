@@ -61,11 +61,22 @@
         "height": {"type": "number", "description": "floor to floor in m, from the sections"},
         "sheet": {"type": "string", "description": "the plan sheet that draws this storey"},
         "like": {"type": "string", "description": "typical floors: the name of the storey whose plan this one repeats; then rooms, openings, stairs and balconies are left out here"},
+        "anchor": {"$ref": "#/$defs/anchor"},
         "outline": {"$ref": "#/$defs/ring", "description": "outer face of the outer walls"},
         "rooms": {"type": "array", "items": {"$ref": "#/$defs/room"}},
         "openings": {"type": "array", "items": {"$ref": "#/$defs/opening"}},
         "stairs": {"type": "array", "items": {"$ref": "#/$defs/stair"}},
         "balconies": {"type": "array", "items": {"$ref": "#/$defs/balcony"}}
+      }
+    },
+    "anchor": {
+      "allOf": [{"$ref": "#/$defs/item"}],
+      "required": ["name", "at"],
+      "unevaluatedProperties": false,
+      "description": "a point that is the same point of the building on every plan sheet: an axis crossing named as drawn, in this sheet's drawing units; storeys are stacked on it",
+      "properties": {
+        "name": {"type": "string", "description": "the axis crossing as drawn, e.g. 3/C"},
+        "at": {"$ref": "#/$defs/pt"}
       }
     },
     "room": {

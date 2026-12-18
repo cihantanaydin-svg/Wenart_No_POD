@@ -1,5 +1,5 @@
 """python -m wenart2.check <ingest dir> <read dir> --out <dir>
-Merges the reader's pass files into brief.json, snaps it to the DWG's lines, compares it with the drawing's own
+Merges the reader's pass files into brief.json, anchors every storey, snaps it to the DWG's lines, compares it with the drawing's own
 numbers. Writes brief.json, check.json, mismatches.json and notes.json."""
 import argparse
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 
 import jsonschema
 
+from wenart2.check import align as aln
 from wenart2.check import compare as cmp
 from wenart2.check import merge as mrg
 from wenart2.check import snap as snp
@@ -18,6 +19,7 @@ def run(ingest_dir, read_dir, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     brief, notes = mrg.merge(read_dir)
+    align_notes = aln.align(brief, ingest_dir) if brief else []
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
     snapped = snp.snap(brief, ingest_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
@@ -34,7 +36,7 @@ def run(ingest_dir, read_dir, out_dir):
               "mismatches": dict(Counter(m["kind"] for m in mism)), "valid": not errors}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
     dump("brief.json", brief)
-    dump("check.json", {"valid": not errors, "errors": errors, "totals": totals, "rooms": rooms, "unsnapped": snapped["unsnapped"]})
+    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "totals": totals, "rooms": rooms, "unsnapped": snapped["unsnapped"]})
     dump("mismatches.json", mism)
     dump("notes.json", notes)
     return totals, errors

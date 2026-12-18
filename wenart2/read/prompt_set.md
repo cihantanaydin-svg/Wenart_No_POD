@@ -8,6 +8,7 @@ Write this JSON:
     {"project": "...", "unit_m": 0.01,
      "sheets":  [ {"id", "role", "title", "scale", "region", "side", "zero_y", "ev", "conf", "by"} ],
      "storeys": [ {"name", "level", "height", "sheet", "like", "ev", "conf", "by"} ],
+     "anchor_axes": {"up": "3", "across": "C", "ev": "..."},
      "site":    {"north", "street_side", "ground_level", "ev", "conf", "by"},
      "unread":  [ "..." ]}
 
@@ -23,5 +24,9 @@ Write this JSON:
   to floor (next level minus this level; the top storey's from the section). `sheet` is the plan that draws it.
   When one plan stands for several floors (NORMAL KAT, "1., 2., 3. KAT"), write one storey per real floor: the
   first has the `sheet`, the others have `like` with that storey's name.
+- `anchor_axes`: the plans of a set are drawn side by side, so their storeys only stack when one point of the building
+  is found on every plan. Name one axis that runs up the sheet (a number or letter bubble at both its ends) and one
+  that runs across, both drawn on every plan sheet, as the plans label them ("3" and "C"). Their crossing is the
+  anchor. Write `ev` as the text you looked at. If no pair is on every plan, leave `anchor_axes` out and say so in `unread`.
 - `site`: north arrow, the street side on the plan sheets (up, down, left, right), the ground level at the street.
 - If the set draws more than one building, read the first one and name the others in `unread`.
