@@ -237,3 +237,19 @@ def test_main_passes_lines_option(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(views, "kept", lambda lines, img: 0.5)
     assert views.main([str(build), "--brief", str(tmp_path / "brief.json"), "--style", "s", "--seeds", "1", "--lines", "lines_drawn"]) == 0
     assert json.loads((g / "render.json").read_text())["lines"] == "lines_drawn"
+
+
+def test_an_edit_model_can_work_over_an_earlier_render(guide):
+    class EditClient:
+        def __init__(self):
+            self.controls = []
+
+        def paint(self, control, prompt, *, model="zimage", **kw):
+            self.controls.append(np.asarray(control))
+            return np.full((kw["height"], kw["width"], 3), 90, np.uint8), {}
+
+    Image.fromarray(np.full((736, 960, 3), 150, np.uint8)).save(guide / "render_zimage.png")      # a refined, larger render
+    c = EditClient()
+    r = views.paint_view(c, guide, "p", seeds=1, model="klein", guide_input="render:zimage", tag="zk")
+    assert c.controls[0].shape[:2] == (368, 480) and int(c.controls[0][0, 0, 0]) == 150 and r["guide"] == "render:zimage"
+    assert (guide / "render_zk.png").is_file()

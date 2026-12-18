@@ -82,9 +82,10 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
     lines = guide / "lines.png"
     control, used = lines_picture(guide, lines_name)
     h, w = control.shape[:2]
-    from_clay = guide_input == "clay" and model in EDIT_MODELS
+    from_clay = guide_input != "lines" and model in EDIT_MODELS          # clay, or an earlier render of this view
     if from_clay:
-        control = np.asarray(Image.open(guide / "clay.png").convert("RGB").resize((w, h), Image.LANCZOS))
+        name = "clay.png" if guide_input == "clay" else f"render_{guide_input.split(':', 1)[1]}.png"
+        control = np.asarray(Image.open(guide / name).convert("RGB").resize((w, h), Image.LANCZOS))
     best = None   # (kept, seed, image)
     runs = []
     for seed in range(seeds):
@@ -123,7 +124,8 @@ def main(argv=None) -> int:
                     help="the edit models take the lines image as their guide; --refine paints them again at the larger size")
     ap.add_argument("--ref", action="append", default=[], metavar="VIEW=IMAGE",
                     help="edit models: a reference image for that view only (repeatable)")
-    ap.add_argument("--input", default="lines", choices=("lines", "clay"), help="edit models: the guide image (default lines)")
+    ap.add_argument("--input", default="lines", help="edit models: the guide image: lines (default), clay, or render:<tag> "
+                    "(views/<id>/render_<tag>.png, an earlier render of the same view that the edit model works over)")
     ap.add_argument("--lines", default="lines", metavar="NAME",
                     help="the control picture is views/<id>/NAME.png when it exists (e.g. lines_drawn), else lines.png")
     ap.add_argument("--tag", default="", help="write render_<tag>.png and .json, so several models can paint one build")
@@ -131,6 +133,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the prompts and paint nothing")
     ap.add_argument("--pod", default=None, help="the pod file (default out/pod.json)")
     a = ap.parse_args(argv)
+    if a.input not in ("lines", "clay") and not a.input.startswith("render:"):
+        ap.error("--input is lines, clay or render:<tag>")
 
     build = Path(a.build)
     brief = json.loads(Path(a.brief).read_text(encoding="utf-8"))

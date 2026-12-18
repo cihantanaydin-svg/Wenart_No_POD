@@ -38,7 +38,7 @@ PHOTO_OUT = "architecture photograph, natural colours, sharp focus"
 ONLY_DRAWN = "only the windows, doors and balconies that are drawn; plain walls stay plain"
 ROOFS = {"flat": "a flat roof", "terrace": "a roof terrace with a parapet", "gable": "a gable roof", "hip": "a hip roof",
          "shed": "a single-pitch roof", "mansard": "a mansard roof", "barrel": "a barrel-vaulted roof"}
-RAILINGS = {"solid": "solid parapets", "glass": "glass railings", "bars": "metal bar railings"}
+RAILINGS = {"solid": "solid parapets", "glass": "glass railings", "bars": "metal bar railings", "balusters": "turned-baluster railings"}
 SHAPES = (("arch", "arched windows"), ("round", "small round windows"), ("pointed_arch", "pointed-arch windows"),
           ("tall_pointed_arch", "a tall pointed-arch glass panel"))
 TALL_M = 4.0      # an opening this high (or one that spans storeys) is a tall panel, not a window
