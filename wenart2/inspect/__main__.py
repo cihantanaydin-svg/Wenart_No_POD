@@ -2,7 +2,7 @@
 Per elevation sheet: the sheet's linework, the built model seen from that side, both overlaid, and elevations.json.
 python -m wenart2.inspect drawn <build dir> <check dir> <ingest dir>
 Per exterior view: drawn.png and lines_drawn.png (the elevations' own lines in perspective on the model), and drawn.json.
-python -m wenart2.inspect job <check dir> <ingest dir> <inspect dir> --out <job.md>
+python -m wenart2.inspect job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <extras.json>]
 The inspector's job file (what the elevations show beyond the model; answer: extras.json).
 python -m wenart2.inspect gate <check dir> <ingest dir> <read dir>
 Keep an extra only when the model built with it is closer to the drawing on its sheet; writes extras_gate.json."""
@@ -28,6 +28,7 @@ def main(argv=None):
     for n in ("check_dir", "ingest_dir", "inspect_dir"):
         j.add_argument(n)
     j.add_argument("--out", required=True)
+    j.add_argument("--answer", help="where the answer goes (default: extras.json beside the job file)")
     g = sub.add_parser("gate", help="drop the extras that do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         g.add_argument(n)
@@ -37,7 +38,7 @@ def main(argv=None):
         from wenart2.inspect import extras
         out = Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(extras.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, out.parent / "extras.json"), encoding="utf-8")
+        out.write_text(extras.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent / "extras.json"), encoding="utf-8")
         print(f"wrote {out.resolve()}")
         return 0
     if a.cmd == "gate":

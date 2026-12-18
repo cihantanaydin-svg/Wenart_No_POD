@@ -10,7 +10,7 @@ stage: state (done, waiting, failed), seconds, for paint the pod minutes, and wh
 An AI stage (a reader or the inspector) needs a job file answered. When `run.AI` is a function it is called as AI(job_file, role)
 for each waiting job; when it is None and a Claude API key is set (wenart2/ai.py) the API answers them; otherwise the job files are printed (role, path) and the project stops with "waiting". Run the command
 again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
-Painting uses the pod of out/pod.json when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
+Painting uses the pod of the repository's out/pod.json (where scripts/pod.py keeps it, whatever --root is) when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
 Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, views, room_words, paint, sheets.
 """
@@ -38,6 +38,7 @@ STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look"
           "room_words", "paint", "sheets"]
 EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
 POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
+POD_FILE = lambda: POD_SCRIPT.parents[1] / "out" / "pod.json"      # noqa: E731 scripts/pod.py keeps its pod file here, whatever --root is
 MODULES = {"ingest": "wenart2.ingest.__main__", "read": "wenart2.read.__main__", "check": "wenart2.check.__main__",
            "build": "wenart2.build.__main__", "inspect": "wenart2.inspect.__main__", "paint": "wenart2.paint.views"}
 ROLE = {"set": "reader", "plan": "reader", "vertical": "reader", "second": "reader", "complete": "reader"}
@@ -221,10 +222,10 @@ def s_extras(p: Project) -> None:
     if not p.sides():
         p.rec("extras")["note"] = "no facade sides: nothing to look at"
         return
-    job = p.read / "jobs" / "extras.md"
-    if not job.is_file():
-        ok(call("inspect", ["job", p.check, p.ingest, p.inspect, "--out", job]), "wenart2.inspect job")
-    need([(job, [p.read / "extras.json"], "inspector")])
+    job, answer = p.read / "jobs" / "extras.md", p.read / "extras.json"
+    if not job.is_file() or str(answer.resolve()) not in job.read_text(encoding="utf-8"):       # a job that names another answer file is written again
+        ok(call("inspect", ["job", p.check, p.ingest, p.inspect, "--out", job, "--answer", answer]), "wenart2.inspect job")
+    need([(job, [answer], "inspector")])
     run_check(p)
     build_model(p)
     ok(call("inspect", ["gate", p.check, p.ingest, p.read]), "wenart2.inspect gate")
@@ -240,22 +241,38 @@ def s_views(p: Project) -> None:
         ok(call("inspect", ["drawn", p.build, p.check, p.ingest]), "wenart2.inspect drawn")
 
 
+def words_missing(p: Project) -> list[str]:
+    """The interior views with a clay picture (not black) that have no entry in read/room_words.json["views"]."""
+    from wenart2.paint.views import blind
+    f = p.read / "room_words.json"
+    try:
+        have = json.loads(f.read_text(encoding="utf-8")).get("views") or {} if f.is_file() else {}
+    except ValueError:
+        have = {}
+    return [c["id"] for c in p.cameras() if c["kind"] == "interior" and not blind(p.build / "views" / c["id"]) and c["id"] not in have]
+
+
 def s_room_words(p: Project) -> None:
+    if not words_missing(p):
+        return
+    words = p.read / "room_words.json"
+    if words.is_file():                                          # words that miss a view: the reader writes them all again
+        words.replace(words.with_name("room_words.json.old"))
     job = rooms.write_job(p.brief_file, p.build, p.ingest, p.read, p.dir / "rooms")
     if job is not None:
-        need([(job, [p.read / "room_words.json"], "reader")])
+        need([(job, [words], "reader")])
 
 
 # ---------------------------------------------------------------- stage 12: paint (needs a pod)
 
 def paint_todo(p: Project, force: bool = False) -> tuple[list[str], list[str]]:
-    """The exterior and the interior view ids that have a clay picture (not black) and no render yet."""
+    """The exterior and the interior view ids that have a clay picture (not black) and no render, or one older than the clay picture."""
     from wenart2.paint.views import blind
     ext, inn = [], []
     for c in p.cameras():
         g = p.build / "views" / c["id"]
         exterior = c["kind"] == "exterior"
-        if (g / "clay.png").is_file() and not blind(g) and (force or not (g / f"render_{EXT_TAG if exterior else INT_TAG}.png").is_file()):
+        if (g / "clay.png").is_file() and not blind(g) and (force or not fresh(g / f"render_{EXT_TAG if exterior else INT_TAG}.png", g / "clay.png")):
             (ext if exterior else inn).append(c["id"])
     return ext, inn
 
@@ -353,7 +370,7 @@ PROOF = {
     "check": _checked,
     "model": _modelled,
     "views": _viewed,
-    "room_words": lambda p: bool(p.cameras()) and (not any(c["kind"] == "interior" for c in p.cameras()) or (p.read / "room_words.json").is_file()),
+    "room_words": lambda p: bool(p.cameras()) and not words_missing(p),
     "paint": lambda p: bool(p.cameras()) and not sum(paint_todo(p), []),
     "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
 }                      # a stage without a proof (resheet, second_look, whole_plan, extras) is done when run.json says so
@@ -417,16 +434,16 @@ def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minu
         return code
     ready = [p for p in projects if states[p.name] == "done"]
     todo = [p for p in ready if not is_done(p, "paint")]
-    pod_file, started, t0 = Path(root) / "out" / "pod.json", False, time.time()
+    pod_file, started, down_failed, t0 = POD_FILE(), False, False, time.time()
     if todo and not pod_file.is_file() and not use_pod:
         print(f"needs a pod: {', '.join(p.name for p in todo)} wait at paint; start one (scripts/pod.py up) or add --pod")
         return code or EXIT_POD
     if todo:
         try:
             if not pod_file.is_file():
-                started = True                                  # from here `down` always runs
                 ok(pod(["up", "--purpose", f"paint {' '.join(p.name for p in todo)}", "--max-minutes", max_minutes,
                         "--max-usd", max_usd, "--min-vram", min_vram]), "pod up")
+                started = True                                  # this run's own pod: from here `down` always runs
                 ok(pod(["deploy"]), "pod deploy")
             for p in todo:
                 t1 = time.time()
@@ -434,9 +451,15 @@ def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minu
                     code = EXIT_FAILED
                 p.rec("paint")["pod_minutes"] = round((time.time() - (t0 if started else t1)) / 60, 1)   # a shared pod: minutes since it was started
                 p.save()
+        except RuntimeError as e:                               # pod up or deploy failed
+            print(f"{e}")
+            code = EXIT_FAILED
         finally:
-            if started:
-                pod(["down"])
+            if started and pod(["down"]) != 0:
+                down_failed = True
+                print("the pod is still up: run python3 scripts/pod.py down")
+    if down_failed:
+        code = EXIT_FAILED
     if last == "sheets":
         for p in ready:
             if is_done(p, "paint") and not is_done(p, "sheets") and execute(p, "sheets", s_sheets) == "failed":
