@@ -1,0 +1,59 @@
+"""python -m wenart2.check <ingest dir> <read dir> --out <dir>
+Merges the reader's pass files into brief.json, snaps it to the DWG's lines, compares it with the drawing's own
+numbers. Writes brief.json, check.json, mismatches.json and notes.json."""
+import argparse
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+import jsonschema
+
+from wenart2.check import compare as cmp
+from wenart2.check import merge as mrg
+from wenart2.check import snap as snp
+
+
+def run(ingest_dir, read_dir, out_dir):
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    brief, notes = mrg.merge(read_dir)
+    errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
+              for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
+    snapped = snp.snap(brief, ingest_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
+    rooms, mism = cmp.compare(brief, ingest_dir) if not errors else ([], [])
+    edges = [e for r in snapped["rooms"] for e in r["edges"]]
+    for r, row in zip(snapped["rooms"], rooms):
+        row["edges"], row["edges_snapped"] = len(r["edges"]), sum(e["snapped"] for e in r["edges"])
+    with_text = [r for r in rooms if r["area_text"]]
+    totals = {"storeys": len(brief.get("storeys", [])), "rooms": len(rooms), "rooms_with_area_text": len(with_text),
+              "area_within_5pct": sum(r["ok"] for r in with_text), "area_within_1pct": sum(abs(r["ratio"] - 1) <= 0.01 for r in with_text),
+              "edges": len(edges), "edges_snapped": sum(e["snapped"] for e in edges),
+              "openings": sum(len(s.get("openings", [])) for s in brief.get("storeys", [])),
+              "opening_ends_snapped": sum(sum(o["ends_snapped"]) for o in snapped["openings"]),
+              "mismatches": dict(Counter(m["kind"] for m in mism)), "valid": not errors}
+    dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
+    dump("brief.json", brief)
+    dump("check.json", {"valid": not errors, "errors": errors, "totals": totals, "rooms": rooms, "unsnapped": snapped["unsnapped"]})
+    dump("mismatches.json", mism)
+    dump("notes.json", notes)
+    return totals, errors
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="wenart2.check", description=__doc__.split("\n")[0])
+    ap.add_argument("ingest")
+    ap.add_argument("read")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    t, errors = run(a.ingest, a.read, a.out)
+    print(f"{'valid' if t['valid'] else 'INVALID'} brief, {t['storeys']} storeys, {t['rooms']} rooms, "
+          f"area within 5 % {t['area_within_5pct']}/{t['rooms_with_area_text']}, edges snapped {t['edges_snapped']}/{t['edges']}, "
+          f"opening ends snapped {t['opening_ends_snapped']}/{2 * t['openings']}, mismatches {sum(t['mismatches'].values())} -> {a.out}")
+    for e in errors[:5]:
+        print("  schema:", e, file=sys.stderr)
+    return 0 if t["valid"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

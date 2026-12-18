@@ -1,0 +1,164 @@
+"""Compare the (snapped) brief with the drawing's own numbers. Returns the room rows and the mismatches."""
+import json
+import math
+import re
+from pathlib import Path
+
+import numpy as np
+import shapely
+from shapely.geometry import Polygon
+
+AREA_TOL = 0.05       # room area against its area text
+DIM_TOL = 0.03        # dimension against the edge length
+OPENING_TOL = 0.05    # opening width against its tag
+HEIGHT_TOL_M = 0.05   # storey height against the level difference
+EDGE_END_M = 0.30     # a dimension's points lie this close to the edge's ends
+BESIDE_M = 1.5        # a dimension text lies this close to the edge line
+PARALLEL_DEG = 10.0
+GATE = (0.6, 1.6)     # a number text counts for an edge only when it is of its order of size
+CROP_M = 1.0
+
+NUM = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*$")
+TAG = re.compile(r"(\d+(?:[.,]\d+)?)\s*[/xX\u00d7]\s*\d")
+
+
+def number(text):
+    m = NUM.match(text or "")
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+def tag_width_m(tag):
+    m = TAG.search(tag or "")
+    return float(m.group(1).replace(",", ".")) / 100 if m else None
+
+
+def _crop(pts, unit_m):
+    p = np.asarray(pts, float)
+    g = CROP_M / unit_m
+    return [float(p[:, 0].min() - g), float(p[:, 1].min() - g), float(p[:, 0].max() + g), float(p[:, 1].max() + g)]
+
+
+def _parallel(d1, d2):
+    c = abs(d1[0] * d2[1] - d1[1] * d2[0]) / (math.hypot(*d1) * math.hypot(*d2))
+    return c <= math.sin(math.radians(PARALLEL_DEG))
+
+
+def _sheet_json(ingest_dir, sid, cache):
+    if sid not in cache:
+        f = Path(ingest_dir) / f"{sid}.json"
+        cache[sid] = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"texts": [], "dimensions": []}
+    return cache[sid]
+
+
+def _storey_dims(brief, si, st, ingest_dir, cache, out):
+    """Dimensions and number texts against the edges of this storey's rooms."""
+    unit_m = brief["unit_m"]
+    sid = st.get("sheet")
+    data = _sheet_json(ingest_dir, sid, cache)
+    edges = []        # (room index, edge index, a, b)
+    polys = []
+    for ri, room in enumerate(st.get("rooms", [])):
+        pts = np.asarray(room["outline"], float)
+        polys.append(Polygon(pts))
+        for i in range(len(pts)):
+            a, b = pts[i], pts[(i + 1) % len(pts)]
+            if np.hypot(*(b - a)) > 0:
+                edges.append((ri, i, a, b))
+    if not edges:
+        return
+    A = np.array([e[2] for e in edges])
+    B = np.array([e[3] for e in edges])
+    L = np.hypot(*(B - A).T)
+    D = (B - A) / L[:, None]
+    N = np.stack([-D[:, 1], D[:, 0]], 1)
+    tol = EDGE_END_M / unit_m
+    seen = set()
+
+    def report(k, drawn_m, handle, extra_pts, what):
+        measured = float(L[k] * unit_m)
+        key = (k, round(drawn_m, 4), what)
+        if key in seen:
+            return
+        seen.add(key)
+        if abs(measured / drawn_m - 1) > DIM_TOL:
+            ri, i = edges[k][0], edges[k][1]
+            out.append({"path": f"storeys[{si}].rooms[{ri}].outline[{i}]", "kind": "dimension", "what": what,
+                        "drawn": round(drawn_m, 4), "measured": round(measured, 4), "ratio": round(measured / drawn_m, 4),
+                        "unit": "m", "sheet": sid, "handle": handle, "storey": st["name"], "room": st["rooms"][ri]["id"],
+                        "crop": _crop([A[k], B[k], *extra_pts], unit_m)})
+
+    for dm in data.get("dimensions", []):
+        if not dm.get("p1") or not dm.get("p2"):
+            continue
+        p1, p2 = np.array(dm["p1"], float), np.array(dm["p2"], float)
+        v = p2 - p1
+        if np.hypot(*v) == 0:
+            continue
+        cm = number(dm.get("text"))
+        drawn = cm / 100 if cm else (dm.get("measured") or 0) * unit_m
+        if drawn <= 0:
+            continue
+        for k in range(len(edges)):
+            if not _parallel(v, D[k]):
+                continue
+            t = np.array([(p1 - A[k]) @ D[k], (p2 - A[k]) @ D[k]])
+            lat = np.array([(p1 - A[k]) @ N[k], (p2 - A[k]) @ N[k]])
+            if abs(t.min()) <= tol and abs(t.max() - L[k]) <= tol and np.abs(lat).max() <= 2 * tol:
+                report(k, drawn, dm["handle"], [p1, p2], "DIMENSION")
+
+    for tx in data.get("texts", []):
+        cm = number(tx["text"])
+        if cm is None or cm <= 0:
+            continue
+        drawn = cm / 100
+        pt = np.array([tx["x"], tx["y"]], float)
+        if any(shapely.contains_xy(p, pt[0], pt[1]) for p in polys):
+            continue                                    # inside a room: an area or a label
+        rot = math.radians(tx.get("rotation", 0.0))
+        td = np.array([math.cos(rot), math.sin(rot)])
+        t = np.einsum("ij,ij->i", pt - A, D)
+        lat = np.abs(np.einsum("ij,ij->i", pt - A, N))
+        par = np.abs(td[0] * D[:, 1] - td[1] * D[:, 0]) <= math.sin(math.radians(PARALLEL_DEG))
+        size = L * unit_m / drawn
+        ok = par & (t >= 0) & (t <= L) & (lat * unit_m <= BESIDE_M) & (size >= GATE[0]) & (size <= GATE[1])
+        if ok.any():
+            k = int(np.argmin(np.where(ok, lat, np.inf)))
+            report(k, drawn, tx["handle"], [pt], "text")
+
+
+def compare(brief, ingest_dir):
+    unit_m = brief["unit_m"]
+    rooms, mism, cache = [], [], {}
+    storeys = brief.get("storeys", [])
+    for si, st in enumerate(storeys):
+        sid = st.get("sheet")
+        for ri, room in enumerate(st.get("rooms", [])):
+            area = abs(Polygon(room["outline"]).area) * unit_m ** 2
+            at = room.get("area_text")
+            row = {"path": f"storeys[{si}].rooms[{ri}]", "storey": st["name"], "id": room["id"], "name": room["name"],
+                   "area": round(area, 3), "area_text": at, "ratio": round(area / at, 4) if at else None}
+            row["ok"] = None if not at else abs(area / at - 1) <= AREA_TOL
+            rooms.append(row)
+            if row["ok"] is False:
+                mism.append({"path": row["path"], "kind": "area", "drawn": at, "measured": row["area"], "ratio": row["ratio"],
+                             "unit": "m2", "sheet": sid, "storey": st["name"], "room": room["id"],
+                             "crop": _crop(room["outline"], unit_m)})
+        if sid and st.get("rooms"):
+            _storey_dims(brief, si, st, ingest_dir, cache, mism)
+        for oi, op in enumerate(st.get("openings", [])):
+            w = tag_width_m(op.get("tag"))
+            a, b = np.asarray(op["at"], float)
+            measured = float(np.hypot(*(b - a)) * unit_m)
+            if w and abs(measured / w - 1) > OPENING_TOL:
+                mism.append({"path": f"storeys[{si}].openings[{oi}]", "kind": "opening_width", "drawn": round(w, 4),
+                             "measured": round(measured, 4), "ratio": round(measured / w, 4), "unit": "m", "sheet": sid,
+                             "storey": st["name"], "opening": op["id"], "tag": op["tag"], "crop": _crop([a, b], unit_m)})
+        if si + 1 < len(storeys):
+            diff = storeys[si + 1]["level"] - st["level"]
+            if abs(st["height"] - diff) > HEIGHT_TOL_M:
+                sheet_id = (st.get("ev") or {}).get("sheet") or sid
+                reg = next((s["region"] for s in brief.get("sheets", []) if s["id"] == sheet_id), None)
+                mism.append({"path": f"storeys[{si}].height", "kind": "storey_height", "drawn": round(diff, 3),
+                             "measured": st["height"], "ratio": round(st["height"] / diff, 4) if diff else None, "unit": "m",
+                             "sheet": sheet_id, "storey": st["name"], "crop": reg})
+    return rooms, mism
