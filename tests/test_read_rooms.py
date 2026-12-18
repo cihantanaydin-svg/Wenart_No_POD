@@ -88,3 +88,13 @@ def test_write_job_is_none_without_an_interior_camera(tmp_path):
     (tmp_path / "build" / "cameras.json").write_text(json.dumps([{"id": "ext_front", "kind": "exterior"}]))
     (tmp_path / "brief.json").write_text((FIX / "house.json").read_text())
     assert rooms.write_job(tmp_path / "brief.json", tmp_path / "build", tmp_path / "ingest", tmp_path / "read", tmp_path / "rooms") is None
+
+
+def test_the_same_flat_on_two_storeys_and_its_mirror_twin_are_one_type():
+    def room(i, w, flat):
+        return {"id": i, "type": "living", "flat": flat, "outline": [[0, 0], [w, 0], [w, 400], [0, 400]]}
+    brief = {"unit_m": 0.01, "storeys": [
+        {"name": "1", "rooms": [room("a", 600, "A1"), room("b", 600, "B1"), room("c", 450, "C1")]},      # a and b: mirror twins
+        {"name": "2", "rooms": [room("a2", 601, "A2"), room("c2", 450, "C2")]}]}                          # the same flats one storey up
+    brief["storeys"][0]["level"], brief["storeys"][1]["level"] = 0.0, 3.0
+    assert rooms.choose_rooms(brief) == ["1/a", "1/c"]                                                  # the lowest storey's, the first id

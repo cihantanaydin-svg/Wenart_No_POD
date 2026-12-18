@@ -30,17 +30,25 @@ def _area(room: dict, unit_m: float) -> float:
     return abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))) / 2 * unit_m ** 2
 
 
+SAME_AREA = 0.02      # two living rooms whose areas differ by less than this share are one flat type
+
+
 def choose_rooms(brief: dict) -> list[str]:
-    """The living rooms of the storeys that are no copy (`like`), the largest of each flat, the largest first, at most 4.
-    A brief without a living room gives its largest room."""
+    """The living rooms of the storeys that are no copy (`like`), the largest of each flat, one per flat type (equal areas
+    are one type), the largest first, at most 4. A brief without a living room gives its largest room."""
     u = brief.get("unit_m") or 1.0
     rooms = [(_area(r, u), s["name"], r) for s in brief.get("storeys", []) if not s.get("like") for r in s.get("rooms", [])]
     pool = [x for x in rooms if x[2].get("type") == "living"] or sorted(rooms, key=lambda x: -x[0])[:1]
     best: dict = {}
     for a, storey, r in sorted(pool, key=lambda x: -x[0]):
         best.setdefault(r.get("flat") or (storey, r["id"]), (a, storey, r))
-    top = sorted(best.values(), key=lambda x: -x[0])[:MAX_ROOMS]
-    return [f"{storey}/{r['id']}" for _, storey, r in top]
+    level = {st["name"]: st.get("level", 0.0) for st in brief.get("storeys", [])}
+    top = []                                   # one room per flat type: the same flat on another storey, or its mirror twin,
+    for a, storey, r in sorted(best.values(), key=lambda x: (level.get(x[1], 0.0), str(x[2]["id"]))):   # has the same area:
+        if not any(abs(a - b) <= SAME_AREA * b for b, _, _ in top):                                    # the lowest storey's, then the first id, stays
+            top.append((a, storey, r))
+    top.sort(key=lambda x: -x[0])
+    return [f"{storey}/{r['id']}" for _, storey, r in top[:MAX_ROOMS]]
 
 
 class Frame:
