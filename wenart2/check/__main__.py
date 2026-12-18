@@ -26,8 +26,9 @@ def run(ingest_dir, read_dir, out_dir):
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
     fac_report, fac_mism = fac.apply(brief) if not errors else ({"sides": {}, "removed": [], "notes": []}, [])
+    as_read = cmp.areas_as_read(brief) if not errors else {}     # before the snap moves the corners
     snapped = snp.snap(brief, ingest_dir, read_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
-    rooms, mism = cmp.compare(brief, ingest_dir) if not errors else ([], [])
+    rooms, mism = cmp.compare(brief, ingest_dir, as_read) if not errors else ([], [])
     mism += fac_mism
     mism, settled = cmp.settle(mism, read_dir)
     edges = [e for r in snapped["rooms"] for e in r["edges"]]
@@ -35,7 +36,8 @@ def run(ingest_dir, read_dir, out_dir):
         row["edges"], row["edges_snapped"] = len(r["edges"]), sum(e["snapped"] for e in r["edges"])
     with_text = [r for r in rooms if r["area_text"]]
     totals = {"storeys": len(brief.get("storeys", [])), "rooms": len(rooms), "rooms_with_area_text": len(with_text),
-              "area_within_5pct": sum(r["ok"] for r in with_text), "area_within_1pct": sum(abs(r["ratio"] - 1) <= 0.01 for r in with_text),
+              "area_within_5pct": sum(r["ok"] for r in with_text), "area_read_within_5pct": sum(abs(r["area_read"] / r["area_text"] - 1) <= cmp.AREA_TOL for r in with_text if r.get("area_read")),
+              "area_within_1pct": sum(abs(r["ratio"] - 1) <= 0.01 for r in with_text),
               "edges": len(edges), "edges_snapped": sum(e["snapped"] for e in edges),
               "openings": sum(len(s.get("openings", [])) for s in brief.get("storeys", [])),
               "opening_ends_snapped": sum(sum(o["ends_snapped"]) for o in snapped["openings"]),

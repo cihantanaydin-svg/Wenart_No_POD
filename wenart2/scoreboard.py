@@ -1,0 +1,277 @@
+"""python -m wenart2.scoreboard [--out-root out] [--golden golden]
+Writes SCOREBOARD.md and results/scoreboard.json: one row per project in <golden>/GOLDEN.txt. Everything is counted by code
+from the check's outputs (<out-root>/<p>/check/brief.json, check.json), the drawing's own texts (<out-root>/<p>/ingest) and
+the user's truth (<golden>/truth). No thresholds of its own beyond the ones named here."""
+import argparse
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+from shapely.geometry import Point, Polygon
+
+AREA_TOL = 0.05        # a room's area against its area text
+LEVEL_TOL_M = 0.10     # a storey level against a level mark
+NEAR_OPENING_M = 0.6   # a door, window or opening against the truth's frame centre
+NEAR_STAIR_M = 1.0
+ROOM_TYPE = {"stair": "stair_hall"}            # the truth's name for a room type, where the brief's differs
+KINDS = {"door": ("door", "glazed_door"), "window": ("window", "glazed_door"), "opening": ("door", "window", "glazed_door")}
+MARK = re.compile(r"^\s*[(\[]?\s*([+\-\u2212\u2013\u00b1])?\s*(\d{1,3})[.,](\d{1,3})\s*(?:m|M)?\s*[)\]]?\s*$")
+TRUTH_KINDS = {"rooms": "room", "doors": "door", "windows": "window", "openings": "opening", "stairs": "stair", "walls": "wall"}
+
+
+# ---- level marks: storeys read, count right ----------------------------------------------------------------------------
+
+def level_marks(ingest, brief):
+    """{sheet id: sorted level values (m)} of the signed decimals (or plain 0.00) inside each section and elevation sheet's region."""
+    regs = [(s["id"], s["role"], s["region"]) for s in brief.get("sheets", []) if s["role"] in ("section", "elevation")]
+    out, seen = {sid: {} for sid, _, _ in regs}, set()
+    for f in sorted(Path(ingest).glob("s*.json")):
+        for t in json.loads(f.read_text(encoding="utf-8")).get("texts", []):
+            m = MARK.match(t.get("text") or "")
+            if not m:
+                continue
+            v = float(f"{m.group(2)}.{m.group(3)}")
+            if not m.group(1) and v != 0:
+                continue                                   # an unsigned number is a dimension, only 0.00 is a mark
+            v = -v if m.group(1) in ("-", "\u2212", "\u2013") else v
+            for sid, _, r in regs:
+                if r[0] <= t["x"] <= r[2] and r[1] <= t["y"] <= r[3]:
+                    out[sid][(t.get("handle"), round(t["x"], 3), round(t["y"], 3))] = v
+    return {sid: sorted(d.values()) for sid, d in out.items()}, {sid: role for sid, role, _ in regs}
+
+
+def _distinct(values, tol=LEVEL_TOL_M):
+    out = []
+    for v in sorted(values):
+        if not out or v - out[-1] > tol:
+            out.append(v)
+    return out
+
+
+def storeys_column(brief, ingest):
+    marks, roles = level_marks(ingest, brief)
+    levels = [s["level"] for s in brief.get("storeys", [])]
+    every = [v for vs in marks.values() for v in vs]
+    got = sum(any(abs(v - lv) <= LEVEL_TOL_M for v in every) for lv in levels)
+    sections = [vs for sid, vs in marks.items() if roles[sid] == "section" and vs]
+    floors = None
+    if sections and levels:                                # a floor is marked in every section
+        lo, hi = min(levels) - LEVEL_TOL_M, max(levels) + LEVEL_TOL_M
+        common = [v for v in sections[0] if lo <= v <= hi and all(any(abs(v - w) <= LEVEL_TOL_M for w in o) for o in sections[1:])]
+        floors = _distinct(common)
+    return {"with_mark": got, "storeys": len(levels), "floors_marked": None if floors is None else len(floors),
+            "count_right": None if floors is None else len(floors) == len(levels), "floors": floors, "marks_found": len(every)}
+
+
+# ---- v1 corrections that hold --------------------------------------------------------------------------------------------
+
+def _elements(project, golden):
+    """(asserted elements, untestable [{id, kind, why}]) for one project: truth file first, else the corrections."""
+    g = Path(golden) / "truth"
+    corr = [json.loads(line) for line in (g / "reading_corrections.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()] \
+        if (g / "reading_corrections.jsonl").exists() else []
+    corr = [c for c in corr if c["project"] == project]
+    els, bad, seen = [], [], set()
+    tf = g / "reading_truth" / f"{project}.json"
+    if tf.exists():
+        for lv, d in json.loads(tf.read_text(encoding="utf-8"))["per_level"].items():
+            for key, kind in TRUTH_KINDS.items():
+                for it in d.get(key, []):
+                    cid = it.get("correction") or it.get("id")
+                    seen.add(cid)
+                    els.append({"id": cid, "kind": kind, "level": lv, "present": not it.get("absent"), "frame": it.get("frame"),
+                                "room_type": it.get("room_type")})
+            for key in d:
+                if key not in TRUTH_KINDS:
+                    bad += [{"id": it.get("correction") or it.get("id"), "kind": key, "why": "not an element the brief has"} for it in d[key]]
+        why_missing = "no element in the truth file"
+    else:
+        for c in corr:
+            if c["status"] != "accepted":
+                bad.append({"id": c["id"], "kind": c["element_kind"], "why": f"status {c['status']}, not accepted"})
+                seen.add(c["id"])
+                continue
+            ta = c.get("truth_action") or {}
+            for e in ta.get("elements") or ([ta] if ta.get("frame") else []):
+                seen.add(c["id"])
+                els.append({"id": c["id"], "kind": e["kind"], "level": e.get("level"), "present": e.get("op") != "remove",
+                            "frame": e.get("frame"), "room_type": e.get("room_type")})
+        why_missing = "no element with a place"
+    bad += [{"id": c["id"], "kind": c["element_kind"], "why": why_missing} for c in corr if c["id"] not in seen]
+    return els, bad
+
+
+def _point(frame):
+    if frame.get("center"):
+        return Point(frame["center"])
+    if frame.get("polygon"):
+        poly = Polygon(frame["polygon"])
+        c = poly.centroid
+        return c if poly.contains(c) else poly.representative_point()
+    return None
+
+
+def _test(e, brief, plan):
+    """True / False (held, with what the brief has there) or None (cannot be tested, with why)."""
+    frame, kind, unit = e["frame"], e["kind"], brief["unit_m"]
+    if not frame:
+        return None, "no frame"
+    if kind not in KINDS and kind not in ("room", "stair"):
+        return None, f"{kind}: the brief has none"
+    if kind == "opening" and not e["present"]:
+        return None, "absent opening: the brief has no doorless opening"
+    pt = _point(frame)
+    if pt is None:
+        return None, "frame has no centre or polygon"
+    sheets = {s["id"] for s in plan if s["region"][0] <= pt.x <= s["region"][2] and s["region"][1] <= pt.y <= s["region"][3]}
+    stor = [s for s in brief["storeys"] if s.get("sheet") in sheets]
+    if not stor:
+        return False, "no plan sheet holds the frame"
+    if kind == "room":
+        hit = [r for s in stor for r in s.get("rooms", []) if Polygon(r["outline"]).contains(pt)]
+        have = f"room {hit[0]['id']} '{hit[0]['name']}' type {hit[0]['type']}" if hit else "no room there"
+        if not e["present"]:
+            return not hit, have
+        want = ROOM_TYPE.get(e["room_type"], e["room_type"])
+        return bool(hit) and (not want or any(r["type"] == want for r in hit)), have
+    if kind == "stair":
+        d = [(Polygon(st["outline"]).distance(pt) * unit, i) for s in stor for i, st in enumerate(s.get("stairs", []))]
+        near = min(d)[0] if d else None
+        have = f"nearest stair {near:.1f} m away" if d else "no stair on the sheet"
+        return (near is not None and near <= NEAR_STAIR_M) == e["present"], have
+    ops = [(float(np.hypot(*(np.mean(o["at"], 0) - [pt.x, pt.y]))) * unit, o) for s in stor for o in s.get("openings", [])]
+    ok = [(d, o) for d, o in ops if o["kind"] in KINDS[kind] and d <= NEAR_OPENING_M]
+    near = min(ops, key=lambda x: x[0]) if ops else None
+    have = f"{near[1]['kind']} {near[1]['id']} {near[0]:.1f} m away" if near else "no opening on the sheet"
+    return bool(ok) == e["present"], (f"{ok[0][1]['kind']} {ok[0][1]['id']}" if ok else have)
+
+
+def corrections_column(project, brief, golden):
+    els, untestable = _elements(project, golden)
+    plan = [s for s in brief.get("sheets", []) if s["role"] == "plan"]
+    held, failed = 0, []
+    for e in els:
+        r, have = _test(e, brief, plan)
+        if r is None:
+            untestable.append({"id": e["id"], "kind": e["kind"], "why": have})
+        elif r:
+            held += 1
+        else:
+            failed.append({"id": e["id"], "kind": e["kind"], "level": e["level"], "asserted": "present" if e["present"] else "absent", "brief_has": have})
+    return {"held": held, "testable": held + len(failed), "failed": failed, "untestable": untestable}
+
+
+# ---- judges, costs -------------------------------------------------------------------------------------------------------
+
+def judges_column(project, path):
+    f = Path(path)
+    if not f.exists():
+        return None
+    rows = [r for r in json.loads(f.read_text(encoding="utf-8")) if r["project"] == project]
+    return {"accepted": sum(bool(r["accepted"]) for r in rows), "views": len(rows)} if rows else None
+
+
+def costs_column(project, path):
+    f = Path(path)
+    if not f.exists():
+        return None
+    minutes = usd = 0.0
+    hit = False
+    for line in f.read_text(encoding="utf-8").splitlines():
+        c = [x.strip() for x in line.strip().strip("|").split("|")]
+        if len(c) >= 6 and re.search(rf"\b{re.escape(project)}\b", c[1]):
+            try:
+                minutes, usd, hit = minutes + float(c[3]), usd + float(c[4]), True
+            except ValueError:
+                pass
+    return {"minutes": minutes, "usd": round(usd, 2)} if hit else None
+
+
+# ---- the rows ------------------------------------------------------------------------------------------------------------
+
+def project_row(p, out_root, golden, judges, costs):
+    d = Path(out_root) / p
+    row = {"project": p, "read": (d / "check" / "check.json").exists() and (d / "check" / "brief.json").exists()}
+    row["judges"], row["cost"] = judges_column(p, judges), costs_column(p, costs)
+    if not row["read"]:
+        return row
+    brief = json.loads((d / "check" / "brief.json").read_text(encoding="utf-8"))
+    chk = json.loads((d / "check" / "check.json").read_text(encoding="utf-8"))
+    rooms = [r for r in chk["rooms"] if r.get("area_text")]
+    row["rooms"] = {"with_text": len(rooms), "after_snap": sum(bool(r["ok"]) for r in rooms),
+                    "as_read": sum(abs(r["area_read"] / r["area_text"] - 1) <= AREA_TOL for r in rooms if r.get("area_read"))
+                    if rooms and all(r.get("area_read") for r in rooms) else None}
+    row["storeys"] = storeys_column(brief, d / "ingest")
+    t = chk["totals"]
+    row["facade"] = {"matched": t["facade_matched"], "elevation": t["facade_elevation"]}
+    row["corrections"] = corrections_column(p, brief, golden)
+    return row
+
+
+def _n(a, b):
+    return "" if a is None else f"{a} of {b}"
+
+
+def cells(r):
+    if not r["read"]:
+        return ["not read yet"] + [""] * 7
+    rm, st, c = r["rooms"], r["storeys"], r["corrections"]
+    right = "" if st["count_right"] is None else "yes" if st["count_right"] else f"no ({st['storeys']} vs {st['floors_marked']})"
+    corr = f"{c['held']} of {c['testable']} ({len(c['untestable'])} untestable)" if c["testable"] or c["untestable"] else ""
+    j, k = r["judges"], r["cost"]
+    return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]), f"{_n(st['with_mark'], st['storeys'])}; count right {right}".strip("; "),
+            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, _n(j["accepted"], j["views"]) if j else "",
+            f"{k['usd']:.2f}" if k else "", f"{k['minutes']:g}" if k else ""]
+
+
+HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "storeys with a level mark; count right", "facade openings matched",
+        "v1 corrections that hold", "views accepted by judges", "$", "min"]
+
+
+def markdown(rows):
+    L = ["# Scoreboard", "", "Written by `python -m wenart2.scoreboard`. Every number is counted by code from the check's outputs, the drawing's own",
+         "texts and the user's truth files. A blank cell means there is nothing to count yet.", "",
+         "| " + " | ".join(HEAD) + " |", "|" + "---|" * len(HEAD)]
+    L += ["| " + " | ".join([r["project"]] + cells(r)) + " |" for r in rows]
+    for r in rows:
+        c = r.get("corrections")
+        if c and (c["failed"] or c["untestable"]):
+            n = {}
+            for f in c["failed"]:
+                n[(f["id"], f["kind"])] = n.get((f["id"], f["kind"]), 0) + 1
+            L += ["", f"{r['project']}: v1 corrections failed " + (", ".join(f"{i} {k} x{m}" for (i, k), m in sorted(n.items())) or "none") +
+                  "; untestable " + (", ".join(sorted({u['id'] for u in c['untestable']})) or "none") + "."]
+    L += ["", "How the columns are counted:", "",
+          "- Rooms: rooms with an area text whose area is within 5 % of it, as the reader drew them (`area_read`, before the snap) and after the snap.",
+          "- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. Count right: the number of brief storeys",
+          "  equals the number of distinct levels marked in every section sheet between the lowest and highest brief level.",
+          "- Facade: elevation openings matched to a plan opening (`check.json` facade).",
+          "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
+          "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
+          "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",
+          "- Views: from `results/judges.json`. $ and min: the `COSTS.md` rows that name the project (a shared row counts for each project it names).", ""]
+    return "\n".join(L)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="wenart2.scoreboard", description=__doc__.split("\n")[0])
+    ap.add_argument("--out-root", default="out")
+    ap.add_argument("--golden", default="golden")
+    ap.add_argument("--judges", default="results/judges.json")
+    ap.add_argument("--costs", default="COSTS.md")
+    ap.add_argument("--md", default="SCOREBOARD.md")
+    ap.add_argument("--json", default="results/scoreboard.json")
+    a = ap.parse_args(argv)
+    names = [x.strip() for x in (Path(a.golden) / "GOLDEN.txt").read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
+    rows = [project_row(p, a.out_root, a.golden, a.judges, a.costs) for p in names]
+    Path(a.md).write_text(markdown(rows), encoding="utf-8")
+    Path(a.json).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.json).write_text(json.dumps({"rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+    for r in rows:
+        print(" | ".join([r["project"]] + cells(r)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

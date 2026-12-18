@@ -1,24 +1,32 @@
 # Scoreboard
 
-No scored run yet: the scoreboard code comes in Step 2. Numbers from the check on the two Step 1 projects
-(2026-12-18, after the change round). They are the check's own totals, not the scoreboard.
+Written by `python -m wenart2.scoreboard`. Every number is counted by code from the check's outputs, the drawing's own
+texts and the user's truth files. A blank cell means there is nothing to count yet.
 
-| project | storeys read | rooms | rooms with an area text | within 5 % | within 1 % | room edges on DWG lines | facade openings: elevation / plan / matched | mismatches open / settled by second look |
+| project | rooms within 5 % of area text: as read | after the snap | storeys with a level mark; count right | facade openings matched | v1 corrections that hold | views accepted by judges | $ | min |
 |---|---|---|---|---|---|---|---|---|
-| real13 | 8 of 8 plans | 90 | 59 | 58 | 48 | 342 of 428 | 83 / 89 / 74 | 56 / 27 (15 kept, 12 drawing disagrees) |
-| real10 | 4 plans, 6 storeys like the normal floor | 56 | 1 | 1 | 1 | 313 of 313 | 206 / 132 / 97 | 181 / 0 (144 are facade: storeys taken "like" have no openings of their own to match) |
+| real13 | 53 of 59 | 58 of 59 | 7 of 8; count right no (8 vs 9) | 74 of 83 | 0 of 0 (4 untestable) |  | 0.90 | 74 |
+| real19 | not read yet |  |  |  |  |  |  |  |
+| real10 | 1 of 1 | 1 of 1 | 10 of 10; count right yes | 97 of 206 | 41 of 73 (57 untestable) |  | 0.90 | 74 |
+| real02 | not read yet |  |  |  |  |  |  |  |
+| real04 | not read yet |  |  |  |  |  |  |  |
+| real06 | not read yet |  |  |  |  |  |  |  |
+| real26 | not read yet |  |  |  |  |  |  |  |
+| real17 | not read yet |  |  |  |  |  |  |  |
+| real15 | not read yet |  |  |  |  |  |  |  |
+| real07 | not read yet |  |  |  |  |  |  |  |
 
-Read with care: the snap uses the area text to choose between wall lines within 15 cm, so "within 5 %" after the
-snap is not independent of the area text. The readers' own corners, before any snap, were within 5 % for about 10
-of 12 rooms a floor on real13. Step 2 reports both.
+real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
 
-Blind judges (2 judges, both orders, 4 votes a pair; Z-Image-Turbo + ControlNet against FLUX.2 klein 4B, same guides):
+real10: v1 corrections failed C0017 room x1, C0020 room x2, C0028 room x1, C0032 window x6, C0034 door x7, C0040 door x7, C0043 door x7, C0086 window x1; untestable C0018, C0019, C0021, C0023, C0024, C0031, C0033, C0034, C0035, C0036, C0037, C0041, C0042, C0055, C0066, C0067, C0068, C0069, C0070, C0085, C0087, C0089, C0091, C0093, C0094.
 
-| view | votes Z-Image / klein | accepted for a client: Z-Image / klein | geometry kept: Z-Image / klein |
-|---|---|---|---|
-| real10 salon | 4 / 0 | 4 of 4 / 0 of 4 | 0.84 / 0.51 |
-| real13 street view, north-east | 1 / 3 | 0 of 4 / 0 of 4 | 0.92 / 0.53 |
-| real13 street view, south-east | 0 / 4 | 0 of 4 / 0 of 4 | 0.87 / 0.75 |
+How the columns are counted:
 
-| project | rooms within 5 % of area text | storeys count | heights within 10 cm | facade openings vs elevations | v1 corrections that hold | views accepted | $ | min |
-|---|---|---|---|---|---|---|---|---|
+- Rooms: rooms with an area text whose area is within 5 % of it, as the reader drew them (`area_read`, before the snap) and after the snap.
+- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. Count right: the number of brief storeys
+  equals the number of distinct levels marked in every section sheet between the lowest and highest brief level.
+- Facade: elevation openings matched to a plan opening (`check.json` facade).
+- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the
+  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within
+  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.
+- Views: from `results/judges.json`. $ and min: the `COSTS.md` rows that name the project (a shared row counts for each project it names).
