@@ -164,3 +164,21 @@ def test_command_line(ingest, read, capsys):
     (read / "set.json").write_text(json.dumps({"project": "t", "unit_m": 0.01, "sheets": [], "storeys": [], "zzz": 1}))
     assert main(["lint", str(read)]) == 1
     assert "set.json: key `zzz` is not allowed" in capsys.readouterr().out
+
+
+def test_client_notes(ingest, read, tmp_path):
+    read.mkdir()
+    (read / "set.json").write_text(json.dumps(SET))
+    notes = tmp_path / "notes.md"
+    notes.write_text("The plan without a title is the 2nd floor.\n")
+    jobs.write_jobs(ingest, read)
+    for f in (read / "jobs").glob("*.md"):
+        assert str(notes) not in f.read_text() and "client's notes count" not in f.read_text()
+    made = jobs.write_jobs(ingest, read, notes=notes)
+    assert len(made) == 4
+    for f in (read / "jobs").glob("*.md"):
+        t = f.read_text()
+        assert str(notes.resolve()) in t and jobs.NOTES_RULE in t
+        assert t.index(str(jobs.SCHEMA)) < t.index(str(notes.resolve())) < t.index("## Inputs")
+    assert main(["jobs", str(ingest), str(read), "--notes", str(notes)]) == 0
+    assert " ".join(jobs.NOTES_RULE.split()) in " ".join(jobs.PROMPT["common"].read_text().split())

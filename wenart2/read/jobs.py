@@ -17,6 +17,8 @@ PROMPT = {k: HERE / f"prompt_{n}.md" for k, n in (("common", "common"), ("set", 
                                                   ("vertical", "vertical"), ("second", "second_look"))}
 CONVENTIONS = HERE.parents[1] / "docs" / "drawing_conventions.md"
 SCHEMA = HERE.parent / "brief.schema.json"
+NOTES_RULE = ("The client's notes count as evidence (`by` \"model\", quote the note in `ev.text`); what neither the note nor "
+              "the drawing says stays inferred; say in `unread` anything in the drawing that speaks against a note.")
 SAME_REGION = 0.02          # a set region within this share of the ingest sheet's size is the whole ingest sheet
 
 
@@ -113,6 +115,12 @@ def _job(name: str, kind: str, intro: str, body: str, output_lines: str, done: l
             f"\n(this job is the pass in file 2)\n\n{body}\n## Output\n{output_lines}\n\n"
             "## Done test (check it yourself before you answer)\n" + "\n".join(f"- {d}" for d in done) +
             f"\n\n## Answer\n{answer} Answer in at most 3 lines: the path, the item counts, what you could not read.\n")
+
+
+def with_notes(text: str, notes: Path) -> str:
+    """The client's notes file listed last under what to read first, with the rule for it."""
+    return text.replace("\n(this job is the pass in file 2)\n",
+                        f"\n5. {notes}  (the client's own notes)\n(this job is the pass in file 2)\n\n{NOTES_RULE}\n", 1)
 
 
 def _notes(s: dict) -> str:
@@ -231,8 +239,9 @@ def second_job(sid: str, plist: list, packets: Path, setj: dict | None, sh: Shee
 
 # ---------------------------------------------------------------- the command
 
-def write_jobs(ingest, read, packets=None) -> list[dict]:
+def write_jobs(ingest, read, packets=None, notes=None) -> list[dict]:
     ingest, read = Path(ingest).resolve(), Path(read).resolve()
+    notes = Path(notes).resolve() if notes else None
     jdir = read / "jobs"
     jdir.mkdir(parents=True, exist_ok=True)
     sh = Sheets(ingest)
@@ -242,6 +251,8 @@ def write_jobs(ingest, read, packets=None) -> list[dict]:
         if res is None:
             return
         text, outs = res
+        if notes:
+            text = with_notes(text, notes)
         (jdir / f"{name}.md").write_text(text, encoding="utf-8")
         made.append({"job": name, "pass": kind, "file": str(jdir / f"{name}.md"), "outputs": [str(o) for o in outs]})
 

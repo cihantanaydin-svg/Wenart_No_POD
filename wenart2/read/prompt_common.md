@@ -25,3 +25,6 @@ it against the drawing's own numbers, so be honest and close; never invent.
   and why. A short honest brief beats a complete invented one.
 - When you get a mismatch back (an item, what code measured, the drawn number), look again at that item only and
   answer with the corrected item, or with `"kept"` and the reason.
+- A job file lists the client's notes when there are any. The client's notes count as evidence (`by` "model", quote
+  the note in `ev.text`); what neither the note nor the drawing says stays inferred; say in `unread` anything in the
+  drawing that speaks against a note.
