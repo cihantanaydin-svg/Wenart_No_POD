@@ -131,7 +131,8 @@ def build(brief: dict) -> Model:
         slab = fp  # floor slab, with a hole where the storey below has its stairs, inside the walls only
         if i > 0:
             enclosed = fp.intersection(room_union.buffer(SHELL, join_style=2)) if room_union is not None else fp
-            holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []]
+            holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []
+                     if not _partial(st)]   # steps that climb from base to top (outside) leave the slab whole
             if holes:
                 slab = fp.difference(unary_union(holes).intersection(enclosed))
         _slab(out, "floor", slab, fp, level - SLAB, level, name, carry_rects)
@@ -145,10 +146,17 @@ def build(brief: dict) -> Model:
         _walls(out, walls, cuts + carry, level, zt, name)
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
-            rise = (nxt - level) if nxt is not None else s["height"]
-            _stair(out, ring(st["outline"], s), st.get("up"), level, rise, name, k)
+            if _partial(st):
+                _stair(out, ring(st["outline"], s), st.get("up"), st["base"], st["top"] - st["base"], name, k, closed=True)
+            else:
+                _stair(out, ring(st["outline"], s), st.get("up"), level, (nxt - level) if nxt is not None else s["height"], name, k)
+        balconies = [ring(b["outline"], s) for b in p.get("balconies") or []]
         for k, b in enumerate(p.get("balconies") or []):
-            _balcony(out, ring(b["outline"], s), fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None)
+            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None)
+        if i == 0 and level > gl + 0.05:   # the lowest floor is above the ground: carry it down on a solid base
+            _add(out, "wall", fp, gl, level - SLAB, name, f"{name}:plinth", True)
+            _add(out, "wall", unary_union(balconies).difference(fp) if balconies else None, gl, level - 0.15, name,
+                 f"{name}:plinth_balcony", True)
 
     top = m.storeys[-1]
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
@@ -395,7 +403,14 @@ def _walls(out, walls, cuts, level, zt, storey):
                 _add_sloped(out, "wall", walls.intersection(strip), zb, zu, storey, f"{storey}:walls")
 
 
-def _stair(out, poly, up, level, rise_total, storey, k):
+def _partial(st):
+    """A stair that climbs from `base` to `top` and not one whole storey (outside steps)."""
+    return st.get("base") is not None and st.get("top") is not None and st["top"] > st["base"]
+
+
+def _stair(out, poly, up, level, rise_total, storey, k, closed=False):
+    """Solid steps from `level` up by `rise_total`. A whole-storey stair stops one step short (the floor above is its
+    last step); with `closed` the last step reaches `level + rise_total`."""
     if poly.is_empty:
         return
     mrr = poly.minimum_rotated_rectangle
@@ -408,8 +423,9 @@ def _stair(out, poly, up, level, rise_total, storey, k):
     r = affinity.rotate(poly, -ang, origin=c)
     x0, y0, x1, y1 = r.bounds
     n = max(3, int(round(rise_total / STEP_RISE)))
-    for i in range(n - 1):
-        piece = r.intersection(box(x0 + (x1 - x0) * i / (n - 1), y0 - 1, x1, y1 + 1))
+    m = n if closed else n - 1
+    for i in range(m):
+        piece = r.intersection(box(x0 + (x1 - x0) * i / m, y0 - 1, x0 + (x1 - x0) * (i + 1) / m, y1 + 1))
         _add(out, "stair", affinity.rotate(piece, ang, origin=c), level, level + (i + 1) * rise_total / n,
              storey, f"{storey}:stair{k}")
 

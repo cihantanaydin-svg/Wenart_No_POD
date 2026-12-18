@@ -10,7 +10,7 @@ Write this JSON:
      "outline":   [[x, y], ...],
      "rooms":     [ {"id", "name", "type", "flat", "area_text", "outline", "ev", "conf", "by"} ],
      "openings":  [ {"id", "kind", "at", "rooms", "width", "height", "sill", "tag", "ev", "conf", "by"} ],
-     "stairs":    [ {"outline", "form", "up", "ev", "conf", "by"} ],
+     "stairs":    [ {"outline", "form", "up", "base", "top", "ev", "conf", "by"} ],
      "balconies": [ {"kind", "outline", "flat", "railing", "area_text", "ev", "conf", "by"} ],
      "unread":    [ "..." ]}
 
