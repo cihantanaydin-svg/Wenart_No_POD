@@ -202,6 +202,8 @@ def project_row(p, out_root, golden, judges, costs):
     row["rooms"] = {"with_text": len(rooms), "after_snap": sum(bool(r["ok"]) for r in rooms),
                     "as_read": sum(abs(r["area_read"] / r["area_text"] - 1) <= AREA_TOL for r in rooms if r.get("area_read"))
                     if rooms and all(r.get("area_read") for r in rooms) else None}
+    said = {x["path"] for x in chk.get("settled", []) if x.get("kind") == "area" and x.get("verdict") == "drawing_disagrees"}
+    row["rooms"]["drawing_disagrees"] = sum(1 for r in rooms if not r["ok"] and r.get("path") in said)   # the reader looked again: the text is wrong
     row["storeys"] = storeys_column(brief, d / "ingest")
     t = chk["totals"]
     row["facade"] = {"matched": t["facade_matched"], "elevation": t["facade_elevation"]}
@@ -219,7 +221,8 @@ def cells(r):
     rm, st, c = r["rooms"], r["storeys"], r["corrections"]
     corr = f"{c['held']} of {c['testable']} ({len(c['untestable'])} untestable)" if c["testable"] or c["untestable"] else ""
     j, k = r["judges"], r["cost"]
-    return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]), _n(st["with_mark"], st["storeys"]) if st["marks_found"] else "no level marks",
+    dd = f" (+{rm['drawing_disagrees']} where the text disagrees with the drawing's dimensions)" if rm.get("drawing_disagrees") else ""
+    return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]) + dd, _n(st["with_mark"], st["storeys"]) if st["marks_found"] else "no level marks",
             _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, _n(j["accepted"], j["views"]) if j else "",
             f"{k['usd']:.2f}" if k else "", f"{k['minutes']:g}" if k else ""]
 
@@ -243,6 +246,7 @@ def markdown(rows):
                   "; untestable " + (", ".join(sorted({u['id'] for u in c['untestable']})) or "none") + "."]
     L += ["", "How the columns are counted:", "",
           "- Rooms: rooms with an area text whose area is within 5 % of it, as the reader drew them (`area_read`, before the snap) and after the snap.",
+          "  (+n): rooms outside 5 % where the reader looked again and showed that the area text disagrees with the drawing's own dimensions.",
           "- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. The storey count is not measured yet:",
           "  sections also mark sills, ceilings and the ground, so the marks alone do not count floors.",
           "- Facade: elevation openings matched to a plan opening (`check.json` facade).",
