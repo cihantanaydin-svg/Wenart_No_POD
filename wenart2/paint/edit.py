@@ -64,21 +64,33 @@ class EditBackend:
     def pipe_kwargs(self, steps: int, guidance: float) -> dict:
         raise NotImplementedError
 
+    why = ""            # what the last look at the cache found missing (shown in GET /ready)
+
     def not_downloaded_reason(self) -> str:
-        return "not available: not downloaded yet (the pod fetches it in the background)"
+        return "not available: not downloaded yet (the pod fetches it in the background)" + (f" [{self.why}]" if self.why else "")
 
     # -- availability
     def _snapshot_dir(self) -> Path | None:
         from huggingface_hub import snapshot_download
         try:
-            return Path(snapshot_download(self.spec["repo"], revision=self.spec["revision"], local_files_only=True))
-        except Exception:  # noqa: BLE001 - not cached
+            # with the allow patterns: without them the hub calls a snapshot that holds only our files incomplete
+            return Path(snapshot_download(self.spec["repo"], revision=self.spec["revision"],
+                                          allow_patterns=self.spec["allow_patterns"], local_files_only=True))
+        except Exception as exc:  # noqa: BLE001 - not cached
+            self.why = f"{type(exc).__name__}: {str(exc)[:160]}"
             return None
 
     def downloaded(self) -> bool:
         """The pinned snapshot is in the HF cache and complete (no network)."""
         path = self._snapshot_dir()
-        return path is not None and snapshot_complete(path)
+        if path is None:
+            return False
+        if snapshot_complete(path):
+            self.why = ""
+            return True
+        have = sorted(str(f.relative_to(path)) for f in path.rglob("*") if f.is_file() or f.is_symlink())
+        self.why = f"incomplete snapshot {path.name[:8]}: {len(have)} files: " + ", ".join(have)[:700]
+        return False
 
     def _gpu_gib(self) -> float | None:
         try:

@@ -372,7 +372,9 @@ def test_views_takes_the_new_models(pod, tmp_path):
 def test_pod_start_script_downloads_and_writes_only_where_it_should():
     text = (Path(__file__).parents[1] / "scripts" / "pod_start.sh").read_text()
     assert 'spec.get("gated") and not os.environ.get("HF_TOKEN")' in text        # FLUX.2 dev only with a token
-    assert "HF_HOME=/workspace/v2/hf" in text and "/workspace/v1" not in text
+    assert "export HF_HOME=$ROOT/hf" in text and "/workspace/v1" not in text      # the models on the pod's own disk
+    assert [l for l in text.splitlines() if "rm -rf" in l and "/workspace" in l] == [
+        'if [ -d /workspace/v2/hf ]; then rm -rf /workspace/v2/hf && echo "[pod_start] removed the unused /workspace/v2/hf"; fi']
     for line in text.splitlines():                                                # the token is never printed
         shown = line.replace('-z "${HF_TOKEN:-}"', "").replace('case "${HF_TOKEN:-}"', "")
         assert not (("echo" in shown or "print" in shown) and ("$HF_TOKEN" in shown or "${HF_TOKEN" in shown)), line
