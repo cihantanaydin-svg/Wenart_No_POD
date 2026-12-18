@@ -285,3 +285,14 @@ def test_no_interior_camera_stands_on_a_stair(model):
     above = copy.copy(model)                                   # a stair of another storey does not matter
     above.prisms = list(model.prisms) + [{**m.prisms[-1], "z0": r["z"] + r["height"] + 0.5, "z1": r["z"] + r["height"] + 1.5}]
     assert cameras.interior_cameras(above, "salon")[0]["position"] == first["position"]
+
+
+def test_buried_storeys_do_not_widen_the_exterior_frame(model):
+    import copy
+    deep = copy.copy(model)
+    fp = model.footprint
+    deep.prisms = list(model.prisms) + [{"cls": "wall", "polygon": fp, "z0": model.ground_z - 6.0, "z1": model.ground_z - 3.0},   # all below ground
+                                        {"cls": "wall", "polygon": fp, "z0": model.ground_z - 3.0, "z1": model.ground_z + 0.5}]  # half buried
+    a, b = cameras._building_points(model), cameras._building_points(deep)
+    assert b[:, 2].min() == pytest.approx(model.ground_z - 3.0)          # the half-buried storey counts, the buried one does not
+    assert b[:, 2].max() == a[:, 2].max()

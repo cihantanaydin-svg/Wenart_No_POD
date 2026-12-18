@@ -256,17 +256,21 @@ def _yaw(cam):
 
 # ------------------------------------------------------------------ exterior
 
+BURIED_M = 0.5        # a part whose top is this far under the ground is buried
+
+
 def _building_points(model: Model) -> np.ndarray:
     """(n, 3) points of everything above the ground: every prism's outline at its bottom and top, every mesh vertex
     (roofs, balconies and overhangs count), rounded to 5 cm and de-duplicated."""
     pts = []
+    g = model.ground_z
     for p in model.prisms:
-        if p["cls"] == "ground":
+        if p["cls"] == "ground" or p.get("z1", g) <= g - BURIED_M:   # a buried storey is not in any picture: it must not widen the frame
             continue
         if p.get("mesh"):
             pts += [tuple(q) for q in p["mesh"]["verts"]]
         else:
-            pts += [(x, y, z) for x, y in p["polygon"].exterior.coords for z in (p.get("z0", model.ground_z), p["z1"])]
+            pts += [(x, y, z) for x, y in p["polygon"].exterior.coords for z in (p.get("z0", g), p["z1"])]
     return np.unique(np.round(np.array(pts, float), 2), axis=0)
 
 
