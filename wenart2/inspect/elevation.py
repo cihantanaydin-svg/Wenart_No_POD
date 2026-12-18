@@ -1,9 +1,10 @@
 """The model seen square-on from the side of each elevation sheet, laid over that sheet's own drawing.
 
-Per elevation sheet three pictures at one scale and one frame (PPM pixels per metre; frame = the drawing's building plus PAD_M):
+Per elevation sheet four pictures at one scale and one frame (PPM pixels per metre; frame = the drawing's building plus PAD_M):
   <sheet>_drawing.png  the sheet's linework, dark grey
   <sheet>_model.png    the built model, hidden surfaces removed (z-buffer), flat class colours, dark outlines
   <sheet>_overlay.png  the model faded, its outlines orange, the drawing's linework blue on top
+  <sheet>_diff.png     red: drawn, not in the model; orange: in the model, not drawn; grey: both; the drawing's lines dark on top
 and one elevations.json: the mapping numbers, how far the model's openings sit from the elevation's, and two silhouette shares.
 Pixel (u, v): u = (X - X0) * PPM with X the elevation's x in metres (sheet x * unit_m), v = (H1 - height) * PPM.
 """
@@ -35,6 +36,7 @@ COLOURS = {"wall": (255, 255, 255), "floor": (255, 255, 255), "ceiling": (255, 2
            "railing": (150, 150, 150), "stair": (250, 250, 250)}
 BACKGROUND, EARTH, INK = (236, 236, 236), (214, 214, 214), (40, 40, 40)
 ORANGE, BLUE, GREY = (255, 128, 0), (0, 80, 255), (70, 70, 70)
+DIFF_MISSING, DIFF_EXTRA, DIFF_BOTH, DIFF_LINE = (225, 40, 40), (255, 170, 60), (205, 205, 205), (30, 30, 30)
 
 
 class Frame:
@@ -306,11 +308,8 @@ def opening_offsets(brief, check, prisms, m: SideMap):
             "worst_abs_m": round(float(offs.max()), 3) if len(offs) else None, "openings": rows}
 
 
-# ---------------------------------------------------------------- one sheet
-
-def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None):
-    m = SideMap(brief, check, sheet, origin)
-    segs = sheet_segments(ingest_dir, brief, m)
+def side_masks(prisms, m: SideMap, segs):
+    """The model and the drawing's silhouette on one frame. -> dict(fr, r (render_model), sil, info, info1, mtop, dtop)."""
     mx0, mx1, mtop = model_extent(prisms, m)
     # stage 1: the drawing's building on the sheet's own region, to find the frame
     if m.region:
@@ -328,13 +327,45 @@ def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None)
     fr = Frame(min(dX0, mx0) - PAD_M, max(dX1, mx1) + PAD_M, m.ground - BELOW_M, max(dtop, mtop) + PAD_M)
     r = render_model(prisms, m, fr)
     sil, info = drawing_silhouette(segs, fr, r["row_ground"])
+    return {"fr": fr, "r": r, "sil": sil, "info": info, "info1": info1, "mtop": mtop, "dtop": dtop if info1["usable"] else None}
+
+
+def score(prisms, m: SideMap, segs):
+    """One number for how well the model's silhouette is the drawing's on this side: intersection over union of the two
+    (the rasters of the covers / outside numbers). -> {"iou": float, "usable": bool}."""
+    s = side_masks(prisms, m, segs)
+    sil, mod = s["sil"], s["r"]["mask"]
+    union = int((sil | mod).sum())
+    usable = bool(s["info"]["usable"] and s["info1"]["usable"] and sil.any() and mod.any())
+    return {"iou": round(float((sil & mod).sum()) / union, 4) if union else 0.0, "usable": usable}
+
+
+def diff_picture(sil, mod, segs, fr: Frame):
+    """Red: the drawing's building the model does not cover. Orange: the model stands, the drawing has nothing.
+    Light grey: both. White: neither. The drawing's lines thin and dark on top."""
+    img = np.full((fr.h, fr.w, 3), 255, np.uint8)
+    img[sil & mod] = DIFF_BOTH
+    img[sil & ~mod] = DIFF_MISSING
+    img[mod & ~sil] = DIFF_EXTRA
+    draw_lines(img, segs, fr, DIFF_LINE)
+    return img
+
+
+# ---------------------------------------------------------------- one sheet
+
+def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None):
+    m = SideMap(brief, check, sheet, origin)
+    segs = sheet_segments(ingest_dir, brief, m)
+    s = side_masks(prisms, m, segs)
+    fr, r, sil, info, info1, mtop, dtop = (s[k] for k in ("fr", "r", "sil", "info", "info1", "mtop", "dtop"))
     mod = r["mask"]
     d_area, m_area = int(sil.sum()), int(mod.sum())
     inter = int((sil & mod).sum())
     sil_json = {"drawing_silhouette": info, "drawing_area_m2": round(d_area / fr.ppm ** 2, 1), "model_area_m2": round(m_area / fr.ppm ** 2, 1),
-                "model_top_m": round(float(mtop), 2), "drawing_top_m": round(float(dtop), 2) if info1["usable"] else None,
+                "model_top_m": round(float(mtop), 2), "drawing_top_m": round(float(dtop), 2) if dtop is not None else None,
                 "model_covers_drawing": round(inter / d_area, 3) if d_area else None,
                 "model_outside_drawing": round((m_area - inter) / m_area, 3) if m_area else None,
+                "model_iou": round(inter / (d_area + m_area - inter), 4) if d_area + m_area - inter else None,
                 "measure_usable": bool(info["usable"] and info1["usable"] and d_area and m_area)}
     if not sil_json["measure_usable"]:
         sil_json["note"] = "the silhouette measure is not usable: " + (info["note"] or info1["note"] or "an empty silhouette")
@@ -349,11 +380,13 @@ def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None)
     if 0 <= r["row_ground"] < fr.h:
         overlay[r["row_ground"]] = ORANGE
     draw_lines(overlay, segs, fr, BLUE)
-    for name, img in (("drawing", drawing), ("model", model), ("overlay", overlay)):
+    diff = diff_picture(sil, mod, segs, fr)
+    for name, img in (("drawing", drawing), ("model", model), ("overlay", overlay), ("diff", diff)):
         Image.fromarray(img).save(out / f"{sheet}_{name}.png")
     return {**m.as_json(), "frame": {"x0_m": round(fr.x0, 2), "x1_m": round(fr.x1, 2), "h0_m": round(fr.h0, 2), "h1_m": round(fr.h1, 2),
                                       "px_per_m": round(fr.ppm, 2), "size_px": [fr.w, fr.h]},
-            "segments": int(len(segs)), "openings": opening_offsets(brief, check, prisms, m), "silhouette": sil_json}
+            "segments": int(len(segs)), "openings": opening_offsets(brief, check, prisms, m), "silhouette": sil_json,
+            "diff": f"{sheet}_diff.png" if sil_json["measure_usable"] else "not usable: " + sil_json["note"].split(": ", 1)[-1]}
 
 
 def run(build_dir, check_dir, ingest_dir, out_dir):
