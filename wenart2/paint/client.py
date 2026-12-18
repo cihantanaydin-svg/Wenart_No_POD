@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from wenart2.paint.models import EDIT_MODELS
+
 POD_JSON = Path("out") / "pod.json"
 STARTING = (502, 503)   # what the RunPod proxy and pod_recv answer while the pod is still starting
 
@@ -94,9 +96,10 @@ class PaintClient:
     def paint(self, control, prompt: str, *, model: str = "zimage", init=None, strength: float = 1.0,
               control_scale: float = 0.9, refs=None, guidance: float | None = None, steps: int | None = None,
               seed: int = 0, width: int | None = None, height: int | None = None):
-        """``(uint8 H x W x 3, meta)``. ``control`` (for klein: the guide image), ``init`` and ``refs`` (klein's style
-        photos, a list) are uint8 arrays; the size defaults to the control's. ``steps`` None = the model's default
-        (zimage 8, klein 4); ``guidance`` is klein's."""
+        """``(uint8 H x W x 3, meta)``. ``control`` (for the edit models klein, qwen, flux2dev: the guide image), ``init``
+        and ``refs`` (the edit models' style photos, a list) are uint8 arrays; the size defaults to the control's.
+        ``steps`` and ``guidance`` None = the server's default for the model (zimage 8; klein 4 / 1.0, qwen 40 / 4.0,
+        flux2dev 28 / 4.0); ``guidance`` is the edit models' (qwen: true_cfg_scale)."""
         height = height or control.shape[0]
         width = width or control.shape[1]
         b64 = lambda a: None if a is None else base64.b64encode(png_bytes(a)).decode()  # noqa: E731
@@ -104,8 +107,10 @@ class PaintClient:
                "height": height}
         if steps is not None:
             req["steps"] = steps
-        if model == "klein":
-            req.update(ref_pngs=[b64(r) for r in refs or []], guidance=1.0 if guidance is None else guidance)
+        if model in EDIT_MODELS:
+            req["ref_pngs"] = [b64(r) for r in refs or []]
+            if guidance is not None:
+                req["guidance"] = guidance
         else:
             req.update(init_png=b64(init), strength=strength, control_scale=control_scale)
         data, headers = self._request("/paint", json.dumps(req).encode())

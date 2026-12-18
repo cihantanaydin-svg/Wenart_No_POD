@@ -1,12 +1,13 @@
-"""python -m wenart2.paint.views <build dir> --brief brief.json --style TEXT [--seeds 3] [--refine] [--model zimage]
-[--only ID ...] [--dry-run] [--pod out/pod.json]
+"""python -m wenart2.paint.views <build dir> --brief brief.json --style TEXT [--seeds 3] [--refine] [--model zimage|klein|qwen|flux2dev]
+[--ref VIEW=IMAGE ...] [--only ID ...] [--dry-run] [--pod out/pod.json]
 
 Paints every view of a build folder (cameras.json and views/<id>/lines.png): the prompt is made from the brief and the
 camera (prompts.py), ``--seeds`` seeds are painted with the lines control (scale 1.0) and the one with the highest
 geometry kept (kept.py) wins. With ``--refine`` the winner is upscaled 1.4 (sizes multiples of 16, long side at most
 2160) and painted again from that image (strength 0.375, same lines control scaled up, control scale 0.8); the refined
 render replaces the winner unless its kept is more than 0.02 lower. Writes views/<id>/render.png and render.json
-(prompt, model, each seed's kept, the chosen seed, refined or not, seconds). ``--dry-run`` only prints the prompts.
+(prompt, model, each seed's kept, the chosen seed, refined or not, seconds). ``--ref VIEW=IMAGE`` (repeatable; the edit models only) gives that view one reference image after the guide, for
+example the architect's elevation; a view without a ``--ref`` gets none. ``--dry-run`` only prints the prompts.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from PIL import Image
 
 from wenart2.paint.controls import make_control
 from wenart2.paint.kept import kept
+from wenart2.paint.models import EDIT_MODELS
 from wenart2.paint.prompts import make_model, view_prompt
 
 SEED_SCALE = 1.0
@@ -51,8 +53,14 @@ def upscale_lines(control: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     return np.where(g > 96, 255, 0).astype(np.uint8)
 
 
-def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool = False, model: str = "zimage") -> dict:
-    """Paint one view folder; writes render.png and render.json there and returns the json."""
+def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool = False, model: str = "zimage",
+               refs=None) -> dict:
+    """Paint one view folder; writes render.png and render.json there and returns the json. ``refs``: uint8 images
+    after the guide (edit models; the client sends none for Z-Image)."""
+    if refs:
+        refs = {"refs": list(refs)}
+    else:
+        refs = {}
     t0 = time.time()
     lines = guide / "lines.png"
     control = make_control(guide, "lines")
@@ -60,7 +68,7 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
     best = None   # (kept, seed, image)
     runs = []
     for seed in range(seeds):
-        img, _ = paint(client, model, control, prompt, control_scale=SEED_SCALE, seed=seed, width=w, height=h)
+        img, _ = paint(client, model, control, prompt, control_scale=SEED_SCALE, seed=seed, width=w, height=h, **refs)
         k = kept(lines, img)
         runs.append({"seed": seed, "kept": round(k, 4)})
         if best is None or k > best[0]:
@@ -72,7 +80,7 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
         rw, rh = refine_size(w, h)
         init = np.asarray(Image.fromarray(img).resize((rw, rh), Image.LANCZOS))
         big, _ = paint(client, model, upscale_lines(control, (rw, rh)), prompt, init=init, strength=REFINE_STRENGTH,
-                       control_scale=REFINE_SCALE, seed=seed, width=rw, height=rh)
+                       control_scale=REFINE_SCALE, seed=seed, width=rw, height=rh, **refs)
         kr = kept(lines, big)
         out["refine"] = {"size": [rw, rh], "kept": round(kr, 4)}
         if kr >= k - REFINE_TOLERANCE:
@@ -90,7 +98,10 @@ def main(argv=None) -> int:
     ap.add_argument("--style", required=True, help="the style line that goes into every prompt")
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--refine", action="store_true")
-    ap.add_argument("--model", default="zimage")
+    ap.add_argument("--model", default="zimage", choices=("zimage", *EDIT_MODELS),
+                    help="the edit models take the lines image as their guide; --refine paints them again at the larger size")
+    ap.add_argument("--ref", action="append", default=[], metavar="VIEW=IMAGE",
+                    help="edit models: a reference image for that view only (repeatable)")
     ap.add_argument("--only", nargs="*", help="view ids; default every view")
     ap.add_argument("--dry-run", action="store_true", help="print the prompts and paint nothing")
     ap.add_argument("--pod", default=None, help="the pod file (default out/pod.json)")
@@ -99,6 +110,15 @@ def main(argv=None) -> int:
     build = Path(a.build)
     brief = json.loads(Path(a.brief).read_text(encoding="utf-8"))
     cams = [c for c in json.loads((build / "cameras.json").read_text(encoding="utf-8")) if not a.only or c["id"] in a.only]
+    refs = {}                                     # view id -> the images of its --ref
+    for item in a.ref:
+        vid, sep, name = item.partition("=")
+        if not sep or vid not in {c["id"] for c in cams} or not Path(name).is_file():
+            raise SystemExit(f"--ref {item}: needs VIEW=IMAGE with a view of this build and an existing image")
+        refs.setdefault(vid, []).append(np.asarray(Image.open(name).convert("RGB")))
+    if refs and a.model not in EDIT_MODELS:
+        print(f"--ref ignored: model {a.model} takes no image reference")
+        refs = {}
     model = make_model(brief)
     todo = []
     for cam in cams:
@@ -115,7 +135,7 @@ def main(argv=None) -> int:
     client = PaintClient.from_pod_json(a.pod or POD_JSON)
     client.wait_ready()
     for guide, prompt in todo:
-        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model)
+        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=refs.get(guide.name))
         print(f"{guide.name}: kept {r['kept']:.3f} seed {r['chosen_seed']} refined {r['refined']} {r['seconds']} s")
     return 0
 

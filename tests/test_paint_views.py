@@ -136,3 +136,45 @@ def test_main_paints_with_the_pod_client(tmp_path, monkeypatch, capsys):
     assert views.main([str(build), "--brief", str(tmp_path / "brief.json"), "--style", "s", "--seeds", "2"]) == 0
     assert "seed 1" in capsys.readouterr().out
     assert (build / "views" / cams[0]["id"] / "render.json").is_file()
+
+
+def _two_views(tmp_path):
+    brief = json.loads((FIX / "house.json").read_text())
+    cams = cameras.interior_cameras(recipe.build(brief), "salon")[:2]
+    assert len(cams) == 2
+    build = tmp_path / "build"
+    for c in cams:
+        (build / "views" / c["id"]).mkdir(parents=True)
+        lines_png(build / "views" / c["id"] / "lines.png")
+    (build / "cameras.json").write_text(json.dumps(cams))
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    Image.fromarray(np.full((50, 70, 3), 90, np.uint8)).save(tmp_path / "elevation.png")
+    return build, cams
+
+
+class RefClient(FakeClient):
+    def paint(self, control, prompt, *, model="zimage", refs=None, **kw):
+        out = FakeClient.paint(self, control, prompt, **kw)
+        self.calls[-1].update(model=model, refs=refs)
+        return out
+
+
+def test_ref_goes_to_that_view_only(tmp_path, monkeypatch, capsys):
+    from wenart2.paint import client as client_mod
+    build, cams = _two_views(tmp_path)
+    fake = RefClient([100])
+    fake.wait_ready = lambda: {}
+    monkeypatch.setattr(client_mod.PaintClient, "from_pod_json", classmethod(lambda cls, path=None, **kw: fake))
+    monkeypatch.setattr(views, "kept", lambda lines, img: 0.5)
+    args = [str(build), "--brief", str(tmp_path / "brief.json"), "--style", "s", "--seeds", "1", "--model", "qwen"]
+    assert views.main(args + ["--ref", f"{cams[0]['id']}={tmp_path / 'elevation.png'}"]) == 0
+    first, second = fake.calls
+    assert first["model"] == "qwen" and len(first["refs"]) == 1 and first["refs"][0].shape == (50, 70, 3)
+    assert second["refs"] is None                                  # the other view gets none
+    fake.calls.clear()
+    assert views.main(args + ["--model", "zimage", "--ref", f"{cams[0]['id']}={tmp_path / 'elevation.png'}"]) == 0
+    assert "--ref ignored: model zimage takes no image reference" in capsys.readouterr().out
+    assert all(c["refs"] is None for c in fake.calls)              # Z-Image gets none
+    for bad in ("nope=" + str(tmp_path / "elevation.png"), f"{cams[0]['id']}={tmp_path / 'missing.png'}", "x"):
+        with pytest.raises(SystemExit):
+            views.main(args + ["--ref", bad])
