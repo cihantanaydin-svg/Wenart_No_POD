@@ -10,7 +10,7 @@ Write this JSON:
      "outline":   [[x, y], ...],
      "rooms":     [ {"id", "name", "type", "flat", "area_text", "outline", "ev", "conf", "by"} ],
      "openings":  [ {"id", "kind", "at", "rooms", "width", "height", "sill", "tag", "ev", "conf", "by"} ],
-     "stairs":    [ {"outline", "form", "up", "ev", "conf", "by"} ],
+     "stairs":    [ {"outline", "form", "up", "base", "top", "ev", "conf", "by"} ],
      "balconies": [ {"kind", "outline", "flat", "railing", "area_text", "ev", "conf", "by"} ],
      "unread":    [ "..." ]}
 
@@ -24,6 +24,8 @@ Write this JSON:
   outside. `width` from the tag or the dimension, else measured. `height` and `sill` from the tag or a note (a tag
   like 120/140 is width/height in cm), else null: do not guess them. `tag` as drawn.
 - `stairs`: the outline of the flights and landings; `up` is the direction of the first flight going up.
+  When a stair does not climb one whole storey from this floor (outside steps from the ground up to this floor), also
+  write `base` and `top`, levels in metres: `base` the ground level drawn there, `top` the level of this floor.
 - `balconies`: balconies and terraces with their outlines; `railing` when the drawing shows which kind.
 - `anchor`: the crossing of the two `anchor_axes` on this sheet, named as drawn ("3/C"), `at` in this sheet's
   drawing units: the x of the up axis and the y of the across axis (from the axis bubbles' texts in `<id>.json`).

@@ -413,6 +413,14 @@
         "up": {
           "$ref": "#/$defs/pt",
           "description": "direction of the first flight going up, as [dx, dy]"
+        },
+        "base": {
+          "type": "number",
+          "description": "level in m where the flight starts; only when it does not climb one whole storey from this floor (outside steps: the ground level drawn)"
+        },
+        "top": {
+          "type": "number",
+          "description": "level in m where the flight ends (outside steps: the level of this floor); with base the flight is built from base to top and cuts nothing"
         }
       }
     },

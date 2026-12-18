@@ -393,3 +393,88 @@ def test_an_opening_where_two_rooms_touch_has_no_glass_or_frame_and_a_note(brief
     assert any("opening without a wall" in n and "D1" in n for n in m.notes)
     assert not any("W1" in n for n in m.notes)                                      # a window in a real wall is built
     assert [p for p in m.prisms if str(p["id"]).endswith(":W1")]
+
+
+# ---------------------------------------------------------------- plinth and outside steps
+
+def plinths(m):
+    return [p for p in m.prisms if p["id"].endswith(("plinth", "plinth_balcony"))]
+
+
+def test_plinth_only_when_the_lowest_floor_is_above_the_ground(brief):
+    assert not plinths(recipe.build(brief))                       # floor 0.00 on ground 0.00
+    b = copy.deepcopy(brief)
+    b["site"]["ground_level"] = 1.0                               # a basement: the floor is below the ground
+    assert not plinths(recipe.build(b))
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["level"], b["storeys"][1]["level"] = 0.5, 3.5   # ground floor at +0.50, ground at 0.00
+    m = recipe.build(b)
+    (p,) = plinths(m)
+    assert (p["z0"], p["z1"]) == (0.0, 0.5 - recipe.SLAB) and p["cls"] == "wall"
+    assert p["polygon"].equals(m.storeys[0]["footprint"])        # the footprint, nothing wider
+    assert p["z1"] == next(q for q in m.prisms if q["id"] == "ZEMİN KAT:floor_edge")["z0"]   # the slab sits on it
+    b["site"]["ground_level"] = -0.4
+    assert plinths(recipe.build(b))[0]["z0"] == -0.4
+
+
+def test_plinth_carries_the_lowest_storeys_balconies_down_too(brief):
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["level"], b["storeys"][1]["level"] = 0.5, 3.5
+    ver = {"kind": "balcony", "outline": rect(1000, 100, 1300, 500), "railing": "bars",
+           "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}
+    b["storeys"][0]["balconies"] = [ver]
+    validate(b)
+    m = recipe.build(b)
+    pl = {p["id"]: p for p in plinths(m)}
+    v = pl["ZEMİN KAT:plinth_balcony"]
+    assert (v["z0"], v["z1"]) == (0.0, 0.5 - 0.15)               # up to the underside of the veranda floor
+    assert v["polygon"].area == pytest.approx(3.0 * 4.0)
+    assert not v["polygon"].intersects(pl["ZEMİN KAT:plinth"]["polygon"].buffer(-1e-6))
+
+
+def steps_brief(brief, **kw):
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["level"], b["storeys"][1]["level"] = 0.5, 3.5
+    b["storeys"][0]["stairs"] = [{"outline": rect(1000, 200, 1150, 600), "form": "straight", "up": [-1, 0],
+                                  "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model", **kw}]
+    validate(b)
+    return recipe.build(b)
+
+
+def stair_pieces(m):
+    return [p for p in m.prisms if p["cls"] == "stair"]
+
+
+def test_outside_steps_span_base_to_top_and_cut_no_slab(brief):
+    m = steps_brief(brief, base=0.0, top=0.5)
+    s = stair_pieces(m)
+    assert min(p["z0"] for p in s) == 0.0 and max(p["z1"] for p in s) == 0.5
+    assert all(p["z0"] == 0.0 for p in s)
+    floor = next(p for p in m.prisms if p["id"] == "1. KAT:floor")
+    assert not floor["polygon"].interiors and floor["polygon"].area > 70   # the slab above is whole
+    bare = copy.deepcopy(brief)
+    bare["storeys"][0]["level"], bare["storeys"][1]["level"] = 0.5, 3.5
+    walls = lambda mm: sum(p["polygon"].area for p in mm.prisms if p["cls"] == "wall" and p["id"].endswith(":walls"))
+    assert walls(m) == pytest.approx(walls(recipe.build(bare)))   # and no wall is cut either
+
+
+def test_stair_without_base_and_top_still_climbs_the_whole_storey(brief):
+    s = stair_pieces(steps_brief(brief))
+    assert min(p["z0"] for p in s) == 0.5 and 3.0 < max(p["z1"] for p in s) < 3.5     # level 0.5 up to just below 3.5
+    b = copy.deepcopy(brief)                                      # and still opens the slab above
+    b["storeys"][0]["stairs"] = [{"outline": rect(100, 100, 300, 500), "up": [0, 1], "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}]
+    floor = next(p for p in recipe.build(b).prisms if p["id"] == "1. KAT:floor")
+    assert len(floor["polygon"].interiors) == 1
+
+
+def test_stair_with_only_one_of_base_and_top_is_a_whole_storey_stair(brief):
+    s = stair_pieces(steps_brief(brief, base=0.0))
+    assert max(p["z1"] for p in s) > 3.0
+
+
+def test_steps_do_not_overlap_each_other(brief):
+    """Stacked, overlapping step prisms share coplanar side faces; the renderer paints those black."""
+    for kw in ({}, {"base": 0.0, "top": 0.5}):
+        s = stair_pieces(steps_brief(brief, **kw))
+        assert sum(p["polygon"].area for p in s) == pytest.approx(unary_union([p["polygon"] for p in s]).area)
+        assert len(s) >= 3 and sum(p["polygon"].area for p in s) == pytest.approx(1.5 * 4.0)
