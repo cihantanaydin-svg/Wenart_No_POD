@@ -201,3 +201,122 @@ def test_an_interior_camera_is_left_alone(tmp_path, built):
     cams[0]["kind"] = "interior"
     (root / "build" / "cameras.json").write_text(json.dumps(cams))
     assert run(root)["views"] == {} and not (folder / "drawn.png").exists()
+
+
+# ---------------------------------------------------------------- roof hatching, dense fill, doubles
+
+X = lambda m: (C + m) / U                                   # noqa: E731
+Y = lambda h: ZERO_Y + h / U                                # noqa: E731
+
+
+def hatch(x0, x1, h0, h1, step):
+    """Horizontal hatch lines of a tiled roof, 0.1 m apart."""
+    return np.array([(X(x0), Y(h), X(x1), Y(h)) for h in np.arange(h0, h1, step)])
+
+
+def tiled_roof(prisms):
+    """A roof block over the box: 3.5 .. 4.5 m high, over the whole footprint."""
+    box = box_of(prisms)
+    roof = {"cls": "roof", "z0": 3.5, "z1": 4.5, "storey": "K", "id": "roof:test", "inferred": False, "holes": [],
+            "ext": [[box[0], box[1]], [box[3], box[1]], [box[3], box[4]], [box[0], box[4]]]}
+    return prisms + [roof]
+
+
+def test_a_hatched_roof_adds_nothing(tmp_path, built):
+    cam = camera(SOUTH_EAST)
+    prisms = tiled_roof(built[2])
+    built2 = (built[0], built[1], prisms)
+    boxes = [box_of(built[2])[:5] + (4.5,)]
+    root, folder = setup(tmp_path, built2, cam, boxes=boxes)
+    base = run(root)["views"]["ext_a"]
+    roof_segs = np.vstack([drawn_segments(), hatch(0.5, 9.5, 3.6, 4.45, 0.1),            # tiles on the roof face
+                           hatch(0.5, 9.5, 4.6, 4.9, 0.1)])                              # and above the eaves line, beside the roof
+    root2, folder2 = setup(tmp_path / "b", built2, cam, roof_segs, boxes=boxes)
+    got = run(root2)["views"]["ext_a"]
+    assert got["sheets"]["e1"]["dropped"]["roof"] > base["sheets"]["e1"]["dropped"]["roof"] + 50
+    assert got["drawn"] == base["drawn"]
+    assert np.array_equal(np.asarray(Image.open(folder / "drawn.png")), np.asarray(Image.open(folder2 / "drawn.png")))
+    # the same hatch on the wall below the roof is kept
+    wall_hatch = np.vstack([drawn_segments(), hatch(4.0, 9.0, 0.3, 0.8, 0.1)])
+    root3, _ = setup(tmp_path / "c", built2, cam, wall_hatch, boxes=boxes)
+    assert run(root3)["views"]["ext_a"]["drawn"] > base["drawn"] + 20
+
+
+def test_a_cell_full_of_hatch_ends_under_the_ink_share():
+    size = (320, 320)
+    # 60 vertical lines 2 px apart in the cell 64..96 (100 % ink), one lonely line in the cell 160..192
+    dense = [[(65 + 0.5 * i, 66), (65 + 0.5 * i, 94)] for i in range(60)]
+    lone = [[(170, 162), (170, 190)]]
+    pts = np.array(dense + lone, float)
+    seg = np.arange(len(pts))
+    keep, n = dr.thin(pts, seg, size)
+    ink = dr.draw_pieces(pts[keep], size) < 128
+    cells = ink.reshape(10, 32, 10, 32).mean((1, 3))
+    assert cells.max() <= dr.INK_MAX and n > 30 and keep[-1] and keep.sum() >= 3
+    # a layer that is already thin is left alone, and thinning is stable
+    keep2, n2 = dr.thin(pts[-1:], seg[-1:], size)
+    assert keep2.all() and n2 == 0
+    assert np.array_equal(keep, dr.thin(pts, seg, size)[0])
+
+
+def test_thinning_keeps_whole_segments():
+    size = (320, 320)
+    # 40 horizontal segments of 8 pieces (4 px each) in one cell: a segment is kept whole or dropped whole
+    pts = np.array([[(66 + 4 * j, 66 + 0.7 * i), (70 + 4 * j, 66 + 0.7 * i)] for i in range(40) for j in range(7)], float)
+    seg = np.repeat(np.arange(40), 7)
+    keep, n = dr.thin(pts, seg, size)
+    per = keep.reshape(40, 7)
+    assert n > 0 and (per.all(1) | ~per.any(1)).all()
+
+
+def with_lines(root, folder, lines):
+    Image.fromarray(lines).save(folder / "lines.png")
+
+
+def test_a_drawn_line_on_a_model_line_is_not_doubled(tmp_path, built):
+    cam = camera(SOUTH_EAST)
+    root, folder = setup(tmp_path, built, cam)
+    base = run(root)["views"]["ext_a"]
+    first = np.asarray(Image.open(folder / "drawn.png")).copy()
+    # the model's lines picture holds exactly these lines: nothing is drawn again
+    with_lines(root, folder, first)
+    got = run(root)["views"]["ext_a"]
+    assert got["drawn"] == 0 and got["sheets"]["e1"]["dropped"]["double"] >= base["drawn"]
+    assert (np.asarray(Image.open(folder / "drawn.png")) == 255).all()
+    # the lines picture in the other polarity (white lines on black) counts as well
+    with_lines(root, folder, 255 - first)
+    assert run(root)["views"]["ext_a"]["drawn"] == 0
+    # model lines 12 px off are not the same lines: everything stays
+    shifted = np.roll(first, (12, 12), axis=(0, 1))
+    with_lines(root, folder, shifted)
+    assert run(root)["views"]["ext_a"]["drawn"] > 0.9 * base["drawn"]
+
+
+def test_a_window_surround_beside_the_model_window_stays(tmp_path, built):
+    cam = camera(SOUTH_EAST)
+    surround = np.array([(X(x0), Y(h0), X(x1), Y(h0)) for x0, x1, h0 in ((1.85, 3.35, 0.75), (1.85, 3.35, 2.45))]
+                        + [(X(x), Y(0.75), X(x), Y(2.45)) for x in (1.85, 3.35)])        # 0.15 m outside the window of the wall
+    root, folder = setup(tmp_path, built, cam, np.vstack([drawn_segments(), surround]))
+    # the model's lines: the window's four edges, as the camera sees them
+    c = [cameras.project(cam, (x, -3.0, z)) for x, z in ((-3.0, 0.9), (-1.8, 0.9), (-1.8, 2.3), (-3.0, 2.3))]
+    px = np.array([[(x + 1) / 2 * W, (1 - y) / 2 * H] for x, y, _ in c])
+    lines = dr.draw_pieces(np.stack([px, np.roll(px, -1, axis=0)], axis=1), (W, H))
+    with_lines(root, folder, lines)
+    run(root)
+    img = Image.open(folder / "drawn.png")
+    # the surround's left edge (world x -3.15) is drawn, the window's own left edge (world x -3.0) is the model's line alone
+    sx, sy, _ = cameras.project(cam, (-3.15, -3.0, 1.6))
+    wx, wy, _ = cameras.project(cam, (-3.0, -3.0, 1.6))
+    assert dark(img, (sx + 1) / 2 * W, (1 - sy) / 2 * H, 1)
+    assert not dark(img, (wx + 1) / 2 * W, (1 - wy) / 2 * H, 1)
+
+
+def test_drawn_on_clay_is_written_with_the_layer_in_red(tmp_path, built):
+    cam = camera(SOUTH_EAST)
+    root, folder = setup(tmp_path, built, cam)
+    clay = np.full((H, W, 3), 200, np.uint8)
+    Image.fromarray(clay).save(folder / "clay.png")
+    run(root)
+    out = np.asarray(Image.open(folder / "drawn_on_clay.png"))
+    layer = np.asarray(Image.open(folder / "drawn.png")) < 128
+    assert layer.any() and (out[layer] == (255, 0, 0)).all() and (out[~layer] == 200).all()
