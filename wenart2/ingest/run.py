@@ -130,13 +130,18 @@ def _sheet_json(sheet: dict, d: int | None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _clean(txt: str) -> str:
+    """Join surrogate pairs a DXF text left split and replace lone ones, so the file is valid UTF-8 (real26)."""
+    return txt.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _write_sheet_json(path: Path, sheet: dict, s_tile: float) -> dict:
     """Full precision first; if over the limit, round to a quarter pixel of the tile pictures; report."""
-    txt = _sheet_json(sheet, None)
+    txt = _clean(_sheet_json(sheet, None))
     d = None
     if len(txt.encode()) > JSON_LIMIT:
         d = max(0, math.ceil(-math.log10(0.25 / s_tile)))
-        txt = _sheet_json(sheet, d)
+        txt = _clean(_sheet_json(sheet, d))
     path.write_text(txt, encoding="utf-8")
     return {"bytes": len(txt.encode()), "decimals": d}
 

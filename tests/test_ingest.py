@@ -142,3 +142,9 @@ def test_golden_sheets(tmp_path, name, min_sheets):
         found = [s["id"] for s in idx["sheets"]
                  if any(t["text"] == want for t in json.loads((tmp_path / name / s["files"]["json"]).read_text(encoding="utf-8"))["texts"])]
         assert found
+
+
+def test_sheet_json_survives_split_surrogates():
+    from wenart2.ingest.run import _clean
+    assert _clean('a\ud83d\ude00b') == 'a\U0001F600b'        # a pair left split is joined
+    _clean('x\ud800y').encode("utf-8")                         # a lone one no longer breaks the write
