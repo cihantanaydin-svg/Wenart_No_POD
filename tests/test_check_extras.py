@@ -127,6 +127,25 @@ def test_depth_lean_to_keeps_the_axis_and_posts_at_the_outer_face(tmp_path):
     assert [round(p[1]) for p in e["posts"]] == [OY - 190, OY - 190]
 
 
+def test_a_normal_that_leans_with_the_north_arrow_still_gives_a_square_part(tmp_path, monkeypatch):
+    """SideMap.n may follow the north arrow (30 degrees off the wall on real13): the part stays a rectangle on the walls."""
+    import numpy as np
+    from wenart2.inspect import mapping
+    straight = [deep(tmp_path, depth={"sheet": "e2", "x": ex2(-2.0, 1.0)})[0][0], deep(tmp_path, kind="gable", out=1.5, back=1.0)[0][0]]
+    real = mapping.wall_directions
+
+    def leaning(brief, sheet_side, plan_side):
+        n, t = real(brief, sheet_side, plan_side)
+        c, s_ = np.cos(np.radians(30)), np.sin(np.radians(30))
+        return np.array([c * n[0] - s_ * n[1], s_ * n[0] + c * n[1]]), t
+
+    monkeypatch.setattr(mapping, "wall_directions", leaning)
+    lean = [deep(tmp_path, depth={"sheet": "e2", "x": ex2(-2.0, 1.0)})[0][0], deep(tmp_path, kind="gable", out=1.5, back=1.0)[0][0]]
+    for a, b in zip(straight, lean):
+        assert np.allclose(a["outline"], b["outline"], atol=0.01)
+    assert lean[1]["axis"] == straight[1]["axis"]
+
+
 def test_unusable_depth_falls_back_to_out_and_back_with_a_note(tmp_path):
     plain, _ = one(tmp_path, kind="lean_to", out=2.0)
     for b, e2, sheet in ((brief2(), E2, "nope"), (brief2("north"), {"plan_side": "up", "direction": 1, "offset_m": 3.0}, "e2")):

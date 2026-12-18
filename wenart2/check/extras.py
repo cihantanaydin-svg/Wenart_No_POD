@@ -20,8 +20,18 @@ def _footprint(model, z0):
     return next((s["footprint"] for s in reversed(fps) if s["level"] <= z0 + 1e-6), fps[0]["footprint"]) if fps else None
 
 
+def _square(m):
+    """(t, n) of the side as the elevation draws it: t along the wall as the check fitted it, n square to t and outward.
+    SideMap.n can follow the north arrow and lean away from the wall (30 degrees on real13): a rectangle laid out with
+    it is a parallelogram in the plan."""
+    t = np.asarray(m.t, float) / float(np.hypot(*m.t))
+    n = np.array([t[1], -t[0]])
+    return t, (n if float(n @ m.n) >= 0 else -n)
+
+
 def _depth_range(brief, report, it, m, model):
-    """(near, far, None) the world depths, along m.n, of the item's `depth` x range on a neighbouring elevation, or (None, None, why)."""
+    """(near, far, None) the world depths, square to the item's wall, of the item's `depth` x range on a neighbouring
+    elevation, or (None, None, why)."""
     d = it.get("depth")
     if not d:
         return None, None, None
@@ -32,11 +42,11 @@ def _depth_range(brief, report, it, m, model):
     if ds not in (report.get("sides") or {}) or sh is None or sh.get("zero_y") is None or not listed or len(d.get("x") or []) != 2:
         return None, None, why
     md = SideMap(brief, {"facade": report}, ds, model.origin)
-    if abs(float(md.t @ m.n)) < 0.7:
+    td, n = _square(md)[0], _square(m)[1]
+    if abs(float(td @ n)) < 0.7:
         return None, None, f"{it.get('id')}: depth sheet {ds} is not a neighbouring side of {it.get('sheet')}"
     al = md.sheet_to_side(np.array([float(x) for x in d["x"]]), md.zero_y)[0]
-    wx, wy = md.side_to_world_xy(al, np.zeros_like(al))
-    d0, d1 = sorted(float(v) for v in m.depth(wx, wy))
+    d0, d1 = sorted(float(v) for v in (al + float(md.anchor @ td)) * float(td @ n))   # the neighbour's along axis is this wall's depth axis
     if d1 - d0 < 0.05:
         return None, None, f"{it.get('id')}: depth range on {ds} is empty"
     return d0, d1, None
@@ -56,11 +66,12 @@ def _one(brief, report, it, model):
     pts = np.array(fp.exterior.coords)[:-1]
     along = np.array([float(m.world_to_side(x, y, 0)[0]) for x, y in pts])
     kind = it["kind"]
+    t, n = _square(m)
     d0, d1, note = _depth_range(brief, report, it, m, model)
     if d0 is not None:
         df, back = d1, d1 - d0
     else:
-        dep = m.depth(pts[:, 0], pts[:, 1])
+        dep = pts @ n
         inside = (along >= a0) & (along <= a1)
         dw = float((dep[inside] if inside.any() else dep).max())
         out = float(it.get("out") or 0.0)
@@ -69,15 +80,15 @@ def _one(brief, report, it, model):
         if back is None:
             c = fp.centroid
             back = {"box": out if out > 0 else BOX_BACK, "lean_to": out if out > 0 else LEAN_BACK,
-                    "gable": max(GABLE_MIN, df - float(m.depth(c.x, c.y)))}[kind]
-    corner = lambda al, d: np.array([float(v) for v in m.side_to_world_xy(al, d)])  # noqa: E731
+                    "gable": max(GABLE_MIN, df - float(np.array([c.x, c.y]) @ n))}[kind]
+    corner = lambda al, d: (al + float(m.anchor @ t)) * t + d * n  # noqa: E731
     to_plan = lambda p: [round(float(v), 3) for v in (p + np.array(model.origin)) / m.unit_m]  # noqa: E731
     ring = [corner(a0, df), corner(a1, df), corner(a1, df - back), corner(a0, df - back)]
     z0, z1 = sorted(float(z) for z in it["levels"])
     r = {"id": it["id"], "kind": kind, "outline": [to_plan(p) for p in ring], "z0": z0, "z1": z1,
          "cls": it.get("cls") or ("wall" if kind == "box" else "roof")}
     if kind != "box":
-        r["axis"] = [round(float(v), 4) for v in m.n]
+        r["axis"] = [round(float(v), 4) for v in n]
     posts = int(it.get("posts") or 0)
     if posts:
         ina = min(POST_IN, (a1 - a0) / 2)
