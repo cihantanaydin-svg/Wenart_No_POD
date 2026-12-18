@@ -151,6 +151,9 @@ def test_recv_refuses_paths_outside(tmp_path):
 # ----------------------------------------------------------------- pod.py
 class FakeApi:
     def __init__(self, price=0.5):
+        self.create_cost = None      # costPerHr in the answer of the create call (None: not given)
+        self.create_error = None     # raise this after creating the pod (a timeout that still made the pod)
+        self.extra_gpus = []
         self.pods: dict[str, dict] = {
             "foreign1": {"id": "foreign1", "name": "wenart-v1-job", "status": "RUNNING"},
             "foreign2": {"id": "foreign2", "name": "someone-else", "status": "RUNNING"},
@@ -174,13 +177,17 @@ class FakeApi:
                 {"id": "NVIDIA RTX 4090", "name": "RTX 4090", "manufacturer": "NVIDIA", "memory": 24,
                  "price": {"secure": self.price}},
                 {"id": "NVIDIA H100", "name": "H100 SXM", "manufacturer": "NVIDIA", "memory": 80,
-                 "price": {"secure": 2.69}}]}
+                 "price": {"secure": 2.69}}, *self.extra_gpus]}
         if path.startswith("/v2/catalog/datacenters/EU-RO-1"):
             return {"gpuAvailability": [{"name": n, "availability": "HIGH"} for n in
-                                        ("MI300X", "L4", "RTX 4000", "RTX 4090", "H100 SXM")]}
+                                        ("MI300X", "L4", "RTX 4000", "RTX 4090", "H100 SXM", "A100 SXM 40GB")]}
         if method == "POST" and path == "/v2/pods":
             self.pods["newpod"] = {"id": "newpod", "name": body["name"], "status": "RUNNING"}
-            return {"id": "newpod", "status": "RUNNING"}
+            if self.create_cost is not None:
+                self.pods["newpod"]["costPerHr"] = str(self.create_cost)
+            if self.create_error:
+                raise self.create_error
+            return dict(self.pods["newpod"])
         if method == "GET" and path == "/v2/pods":
             return {"pods": list(self.pods.values())}
         if path.startswith("/v2/pods/"):
@@ -211,6 +218,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(pod, "ROOT", tmp_path)
     monkeypatch.setattr(pod, "api", fake)
     monkeypatch.setattr(pod, "wait_health", lambda info, *a, **k: True)
+    monkeypatch.setattr(pod, "ORPHAN_SEARCH_S", 0)
     return fake, tmp_path
 
 
@@ -238,6 +246,7 @@ def test_up_creates_the_pod(world):
     info = json.loads(pj.read_text())
     assert info["url"] == "https://newpod-8000.proxy.runpod.net" and info["token"] == env["W2_TOKEN"]
     assert info["price_per_h"] == 0.5 and info["gpu"] == "RTX 4090" and info["purpose"] == "test run"
+    assert info["max_minutes"] == 90
     assert up() == 1  # a second pod from the same place is refused
 
 
@@ -326,3 +335,104 @@ def test_costs_row_total(tmp_path):
 
 def test_boot_script_syntax():
     subprocess.run(["bash", "-n", str(SCRIPTS / "pod_boot.sh")], check=True)
+
+
+# ---------------------------------------------------------- review fixes
+ZERO_GPU = {"id": "NVIDIA A100 SXM 40GB", "name": "A100 SXM 40GB", "manufacturer": "NVIDIA", "memory": 40,
+            "price": {"secure": 0}}
+
+
+def test_a_zero_price_gpu_is_never_picked_or_listed(world, capsys):
+    fake, root = world
+    fake.extra_gpus = [ZERO_GPU]
+    cat = fake("GET", "/v2/catalog/gpus?x")["gpus"]
+    avail = {g["name"]: "HIGH" for g in cat}
+    avail["RTX 3090"] = "NONE"
+    assert pod.pick_gpu(cat, avail)["name"] == "RTX 4090"
+    with pytest.raises(RuntimeError):
+        pod.pick_gpu(cat, avail, "A100 SXM 40GB")
+    assert pod.main(["gpus"]) == 0
+    assert "A100 SXM 40GB" not in capsys.readouterr().out
+    assert up("--gpu", "A100 SXM 40GB") == 1 and not any(c[0] == "POST" for c in fake.calls)
+
+
+def test_a_pod_whose_real_price_breaks_the_budget_is_terminated(world, capsys):
+    fake, root = world
+    fake.create_cost = 6.0                       # the catalogue said 0.50; the pod's own price is 6.00
+    assert up() == 1
+    assert fake.deleted() == ["/v2/pods/newpod"] and "newpod" not in fake.pods
+    assert not (root / "out" / "pod.json").exists()
+    assert "terminating newpod" in capsys.readouterr().out
+
+
+def test_a_pod_at_its_catalogue_price_is_kept(world):
+    fake, root = world
+    fake.create_cost = 0.5
+    assert up() == 0 and fake.deleted() == []
+    assert json.loads((root / "out" / "pod.json").read_text())["price_per_h"] == 0.5
+
+
+def test_max_minutes_below_one_is_refused(world):
+    fake, root = world
+    assert up("--max-minutes", "0") == 1 and up("--max-minutes", "-5") == 1
+    assert not any(c[0] == "POST" for c in fake.calls)
+
+
+def test_the_worst_case_counts_15_extra_minutes():
+    assert pod.check_budget(6.0, 30, 5.0) == pytest.approx(4.5)       # 6 x 45 min
+    with pytest.raises(RuntimeError, match="over --max-usd"):
+        pod.check_budget(6.0, 40, 5.0)                                 # 6 x 40 min = 4.0, but 6 x 55 = 5.5
+
+
+def test_the_60_dollar_job_total_is_refused(world):
+    fake, root = world
+    text = (root / "COSTS.md").read_text().replace("| 0.00 | 1.50 |", "| 0.00 | 59.50 |")
+    (root / "COSTS.md").write_text(text)
+    assert up("--max-minutes", "60") == 1                              # 59.50 + 0.5 x 75 min = 60.125
+    assert not any(c[0] == "POST" for c in fake.calls)
+    assert up("--max-minutes", "30") == 0                              # 59.50 + 0.375 = 59.875
+
+
+def test_a_create_that_times_out_but_made_the_pod_ends_with_pod_json(world, capsys):
+    fake, root = world
+    fake.create_error = pod.ApiError("POST /v2/pods -> network error: timed out")
+    assert up() == 1
+    out = capsys.readouterr().out
+    assert "wenart2-" in out and "was created anyway" in out
+    info = json.loads((root / "out" / "pod.json").read_text())
+    assert info["id"] == "newpod" and info["name"] == fake.pods["newpod"]["name"] and info["token"]
+    assert pod.main(["down"]) == 0                                     # and `down` can end it
+    assert fake.deleted() == ["/v2/pods/newpod"]
+
+
+def test_a_create_that_failed_and_made_no_pod_leaves_no_pod_json(world, capsys, monkeypatch):
+    fake, root = world
+
+    def failing(method, path, body=None, timeout=60, retries=3):
+        if method == "POST":
+            raise pod.ApiError("POST /v2/pods -> HTTP 400")
+        return fake(method, path, body, timeout, retries)
+    monkeypatch.setattr(pod, "api", failing)
+    assert up() == 1
+    assert not (root / "out" / "pod.json").exists() and "wenart2-" in capsys.readouterr().out
+
+
+def test_the_create_call_has_a_180_s_timeout_and_no_retry(world, monkeypatch):
+    fake, _ = world
+    seen = {}
+
+    def spy(method, path, body=None, timeout=60, retries=3):
+        if method == "POST":
+            seen.update(timeout=timeout, retries=retries)
+        return fake(method, path, body, timeout, retries)
+    monkeypatch.setattr(pod, "api", spy)
+    assert up() == 0 and seen == {"timeout": 180, "retries": 1}
+
+
+@pytest.mark.parametrize("status", ["EXITED", "RUNNING"])
+def test_down_terminates_a_stopped_pod_too(world, status):
+    fake, root = world
+    assert up() == 0
+    fake.pods["newpod"]["status"] = status
+    assert pod.main(["down"]) == 0
+    assert fake.deleted() == ["/v2/pods/newpod"] and "newpod" not in fake.pods
