@@ -11,6 +11,7 @@ id with another region gets ``<id>_r`` as file name, so the ingest files stay. i
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -19,6 +20,8 @@ import numpy as np
 from wenart2.ingest import render
 from wenart2.ingest import run as ingest_run
 
+RESERVED = {"strays", "index", "overview", "drawing"}     # ingest's own file names: no derived sheet takes them
+SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 SAME_REGION = 0.01      # a row region within this share of the ingest sheet's size is that ingest sheet
 EDGE = 0.001            # share of the region's long side that an item may lie outside it and still count as inside
 
@@ -47,6 +50,36 @@ def _remove_dir(d: Path):
         d.unlink()
     elif d.exists():
         shutil.rmtree(d)
+
+
+def _file_base(sid: str, taken: set) -> str:
+    """The file name stem of reader sheet `sid`: the id itself when it is a plain name nobody else has (ingest's ids and
+    files, the names already given); else a safe name with ``_r``. `taken` holds the lower-case names that are not free."""
+    if SAFE_ID.fullmatch(sid) and sid.lower() not in taken:
+        return sid
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", sid).strip("_") or "sheet"
+    base, n = f"{stem}_r", 1
+    while base.lower() in taken:
+        n += 1
+        base = f"{stem}_r{n}"
+    return base
+
+
+def _delete_derived(out: Path, files: dict, protected: set):
+    """Removes the files of one derived sheet, only when they are plain names of a derived stem inside `out`."""
+    try:
+        names = [files[k] for k in ("png", "json", "segments", "tiles")]
+    except (KeyError, TypeError):
+        return
+    if not all(isinstance(n, str) and n and Path(n).name == n for n in names):
+        return
+    stem = Path(files["json"]).stem
+    if (not SAFE_ID.fullmatch(stem) or stem.lower() in protected
+            or names != [f"{stem}.png", f"{stem}.json", f"{stem}.segments.npz", f"{stem}_tiles"]):
+        return
+    for n in names[:3]:
+        (out / n).unlink(missing_ok=True)
+    _remove_dir(out / names[3])
 
 
 # ---------------------------------------------------------------- reading a written sheet
@@ -217,18 +250,21 @@ def resheet(ingest: str | Path, set_json: str | Path, force: bool = False, log=p
     ingest_sheets = {s["id"]: s for s in index["sheets"]}
     have = {d["id"]: d for d in index.get("derived", [])}
     strays = (out / "strays.json").is_file() and (out / "strays.segments.npz").is_file()
+    protected = {n.lower() for n in RESERVED} | {i.lower() for i in ingest_sheets}     # names of ingest files: never touched
+    taken = set(protected)
     derived, wanted = [], set()
     for row in rows:
         sid, region = row.get("id"), row.get("region")
-        if not sid or not region or len(region) != 4 or sid in wanted:
+        if not isinstance(sid, str) or not sid or not isinstance(region, list) or len(region) != 4 or sid in wanted:
             continue
         if sid in ingest_sheets and same_region(region, ingest_sheets[sid]["region"]):
             continue
         wanted.add(sid)
-        base = f"{sid}_r" if sid in ingest_sheets else sid
+        base = _file_base(sid, taken)
+        taken.add(base.lower())
         parts = [s for s in index["sheets"] if _overlap(s["region"], region) > 0]
         old = have.get(sid)
-        if (old and not force and old["region"] == [float(v) for v in region] and (out / old["files"]["png"]).is_file()
+        if (old and not force and old["files"].get("json") == f"{base}.json" and old["region"] == [float(v) for v in region] and (out / old["files"]["png"]).is_file()
                 and old.get("strays_present") == strays and (out / old["files"]["segments"]).is_file() and (out / old["files"]["json"]).is_file()):
             derived.append(old)
             continue
@@ -238,11 +274,10 @@ def resheet(ingest: str | Path, set_json: str | Path, force: bool = False, log=p
         entry = make_sheet(out, sid, region, base, sources, log)
         if entry:
             derived.append(entry)
-    for d in index.get("derived", []):                       # files of a derived sheet that is no longer asked for
-        if d["id"] not in wanted:
-            for k in ("png", "json", "segments"):
-                (out / d["files"][k]).unlink(missing_ok=True)
-            _remove_dir(out / d["files"]["tiles"])
+    kept = {e["files"]["json"] for e in derived}
+    for d in index.get("derived", []):                       # files of a derived sheet that is not in the new list (not asked
+        if d.get("files", {}).get("json") not in kept:        # for, or its region holds nothing now): derived files only
+            _delete_derived(out, d.get("files"), protected)
     index["derived"] = derived
     index_path.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
     return derived

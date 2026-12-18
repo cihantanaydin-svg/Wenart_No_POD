@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from wenart2.check.sheetfiles import derived_files, sheet_files
+
 SAME_M = 0.015      # metres: texts this close in x (or y) stand on one axis
 APART_M = 0.05      # metres: two places of a label on one line are at least this far apart
 MARGIN = 0.03       # of the region's width: a sheet cut out of a wider one keeps the axis labels just outside its edge
@@ -32,8 +34,12 @@ def _overlap(a, b):
 
 
 def _ingest_sheets(ingest_dir):
+    """The ingest sheets' jsons: not the strays (their region covers all of model space), not the derived sheets."""
     out = []
+    skip = derived_files(ingest_dir) | {"strays.json", "index.json"}
     for f in sorted(Path(ingest_dir).glob("*.json")):
+        if f.name in skip:
+            continue
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
         except ValueError:
@@ -43,9 +49,25 @@ def _ingest_sheets(ingest_dir):
     return out
 
 
-def _texts_in(sheets, region):
-    """The texts inside `region`, taken from the ingest sheet that overlaps it most."""
-    best = max(sheets, key=lambda d: _overlap(d["region"], region), default=None)
+def _own_sheet(ingest_dir, sid, region):
+    """The json of sheet `sid` as sheetfiles names it (a derived sheet first), with the id of the sheet it belongs to."""
+    f = sheet_files(ingest_dir, sid, region) if region else None
+    if f is None or not f.json.is_file():
+        return None
+    try:
+        d = f.data()
+    except ValueError:
+        return None
+    return {**d, "id": f.id} if isinstance(d, dict) and "texts" in d else None
+
+
+def _texts_in(sheets, region, own=None):
+    """The texts inside `region`: from `own`, the sheet the reader read (its files by id), when it overlaps the region, else
+    from the ingest sheet that overlaps it most."""
+    if own is not None and "region" in own and _overlap(own["region"], region) > 0:
+        best = own
+    else:
+        best = max(sheets, key=lambda d: _overlap(d["region"], region), default=None)
     if best is None or _overlap(best["region"], region) <= 0:
         return None, []
     m = MARGIN * (region[2] - region[0])
@@ -153,7 +175,8 @@ def align(brief, ingest_dir, anchor_axes=None):
     ing = _ingest_sheets(ingest_dir)
     found, ok = [], True
     for s in storeys:
-        sid, texts = _texts_in(ing, regions[s["sheet"]]) if s.get("sheet") in regions else (None, [])
+        own = _own_sheet(ingest_dir, s["sheet"], regions.get(s["sheet"]))
+        sid, texts = _texts_in(ing, regions[s["sheet"]], own) if s.get("sheet") in regions else (None, [])
         if sid is None:
             notes.append(f"anchor: storey {s['name']!r} has no sheet region that overlaps an ingest sheet")
             ok = False

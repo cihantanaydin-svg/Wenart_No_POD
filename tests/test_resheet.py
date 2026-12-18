@@ -123,3 +123,77 @@ def test_snap_finds_a_derived_sheet_by_its_id(ingest, tmp_path):
     assert len(snap._sheet_of(out, "s02").seg) < 44 and len(snap._sheet_of(out, "s02").seg) != 22   # the derived one, not the ingest sheet
     assert len(snap._sheet_of(_copy(ingest, tmp_path / "x"), "s01").seg) == 22      # an old folder: the ingest file
     assert snap._sheet_of(out, "zzz") is None
+
+
+def _snapshot(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_a_row_id_never_takes_an_ingest_file_name_or_leaves_the_folder(ingest, tmp_path):
+    out = _copy(ingest, tmp_path / "w")
+    (tmp_path / "w" / "x").mkdir()
+    (tmp_path / "w" / "x" / "plan.png").write_bytes(b"outside")
+    before_ingest = {k: v for k, v in _snapshot(out).items() if k != "index.json"}
+    outside = _snapshot(tmp_path / "w" / "x")
+    ids = ["strays", "index", "overview", "drawing", "../x/plan", "s01_tiles/../s01", "a b", "ö", "s02", "Strays", "s01/../../x"]
+    rows = [(i, [0, -130, 500, 100]) for i in ids]
+    d = resheet(out, _set(tmp_path, rows), log=lambda *_: None)
+    assert [e["id"] for e in d] == ids
+    after = _snapshot(out)
+    for k, v in before_ingest.items():
+        assert after[k] == v, k                                                 # no ingest file changed or lost
+    assert _snapshot(tmp_path / "w" / "x") == outside                           # nothing written outside the ingest folder
+    assert sorted(p.name for p in (tmp_path / "w").iterdir()) == ["ingest", "x"]  # nothing beside the ingest folder
+    bases = [e["files"]["json"] for e in d]
+    assert len(set(b.lower() for b in bases)) == len(bases)                     # every sheet its own files
+    for e in d:
+        assert all("/" not in v and ".." not in v for v in e["files"].values())
+    by_id = {e["id"]: e["files"]["json"] for e in d}
+    assert by_id["strays"] == "strays_r.json" and by_id["../x/plan"] == "x_plan_r.json" and by_id["a b"] == "a_b_r.json"
+
+
+def test_an_old_derived_set_goes_when_its_region_holds_nothing_now(ingest, tmp_path):
+    out = _copy(ingest, tmp_path)
+    resheet(out, _set(tmp_path, [("p1", [0, -130, 500, 100])]), log=lambda *_: None)
+    assert (out / "p1.json").is_file()
+    d = resheet(out, _set(tmp_path, [("p1", [5000, 5000, 5100, 5100])]), log=lambda *_: None)     # asked for, but empty
+    assert d == [] and json.loads((out / "index.json").read_text())["derived"] == []
+    assert not (out / "p1.json").exists() and not (out / "p1.png").exists() and not (out / "p1_tiles").exists()
+    assert not (out / "p1.segments.npz").exists()
+    assert (out / "s01.json").is_file() and (out / "strays.json").is_file()
+
+
+def test_deleting_derived_files_never_reaches_ingest_files_or_outside(ingest, tmp_path):
+    out = _copy(ingest, tmp_path / "w")
+    (tmp_path / "w" / "keep.txt").write_text("outside")
+    idx = json.loads((out / "index.json").read_text())
+    idx["derived"] = [{"id": "s01", "region": [0, 0, 1, 1], "files": {"png": "s01.png", "json": "s01.json", "segments": "s01.segments.npz", "tiles": "s01_tiles"}},
+                      {"id": "bad", "region": [0, 0, 1, 1], "files": {"png": "../keep.txt", "json": "../keep.json", "segments": "../keep.txt", "tiles": "../x"}}]
+    (out / "index.json").write_text(json.dumps(idx))
+    before = {k: v for k, v in _snapshot(out).items() if k != "index.json"}
+    resheet(out, _set(tmp_path, []), log=lambda *_: None)
+    assert {k: v for k, v in _snapshot(out).items() if k != "index.json"} == before and (tmp_path / "w" / "keep.txt").is_file()
+
+
+def test_every_check_reads_the_sheet_the_reader_read(ingest, tmp_path):
+    """A derived sheet with an ingest id (s02, a smaller region) is stored as s02_r.*: align, compare, second and snap all
+    take that one, through the same helper."""
+    from wenart2.check import compare, second
+    from wenart2.check.sheetfiles import sheet_files
+    out = _copy(ingest, tmp_path)
+    resheet(out, _set(tmp_path, [("s02", [400, 0, 500, 40]), ("p1", [0, -130, 500, 100])]), log=lambda *_: None)
+    f = sheet_files(out, "s02")
+    assert f.base == "s02_r" and f.derived and f.json.name == "s02_r.json" and f.segments.name == "s02_r.segments.npz"
+    assert sheet_files(out, "p1").base == "p1" and sheet_files(out, "s01").base == "s01" and not sheet_files(out, "s01").derived
+    assert sheet_files(out, "zzz") is None and sheet_files(out, "../s01") is None
+    derived_texts = json.loads((out / "s02_r.json").read_text(encoding="utf-8"))["texts"]
+    ingest_texts = json.loads((out / "s02.json").read_text(encoding="utf-8"))["texts"]
+    assert derived_texts == [] and len(ingest_texts) == 1                       # the two sheets differ in what they hold
+    assert compare._sheet_json(out, "s02", {})["texts"] == derived_texts
+    assert second._sheet_data(out, "s02", {})["texts"] == derived_texts
+    assert second._data_sheet(out, "s02", [400, 0, 500, 40]) == "s02_r"
+    assert len(snap._sheet_of(out, "s02").seg) == len(np.load(out / "s02_r.segments.npz")["seg"])
+    old = _copy(ingest, tmp_path / "old")                                       # an old folder: the ingest sheet, or its parent
+    (old / "index.json").write_text(json.dumps({"sheets": json.loads((old / "index.json").read_text())["sheets"]}))
+    assert sheet_files(old, "s02").base == "s02" and sheet_files(old, "s02c").base == "s02"
+    assert sheet_files(old, "q", [410, 10, 420, 20]).id == "s02"
