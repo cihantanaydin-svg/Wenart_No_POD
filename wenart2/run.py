@@ -1,0 +1,483 @@
+"""The runner: `python -m wenart2 run <project> ...` takes a project from its DWG to its sheets, stage by stage.
+
+    python -m wenart2 run real06 real10 [--root .] [--until STAGE] [--redo STAGE] [--pod [--max-minutes 120] [--max-usd 5] [--min-vram 44]]
+    python -m wenart2 status real06 [--root .]
+
+Folders under --root: golden/<p>/ (the one *.dwg, optional client_notes.md), out/<p>/{ingest,read,check,second,overlay,inspect,build,rooms},
+results/run/<p>/. A stage whose outputs are there is skipped, so the command can be run again at any time. out/<p>/run.json keeps per
+stage: state (done, waiting, failed), seconds, for paint the pod minutes, and what a waiting stage waits for.
+
+An AI stage (a reader or the inspector) needs a job file answered. When `run.AI` is a function it is called as AI(job_file, role)
+for each waiting job; otherwise the job files are printed (role, path) and the project stops with "waiting". Run the command
+again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
+Painting uses the pod of out/pod.json when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
+down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, views, room_words, paint, sheets.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from wenart2.read import rooms
+
+AI = None                     # a function (job_file: Path, role: str), or None: print the waiting jobs and stop
+
+EXT_STYLE = "light render and warm stone, clear glass, late afternoon sun, a quiet street, photographed with a full-frame camera"
+INT_STYLE = "oak floor, white walls, soft daylight from the windows, photographed with a full-frame camera"
+EXT_TAG, INT_TAG = "zdrawn", "qwords"
+
+STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "extras", "views",
+          "room_words", "paint", "sheets"]
+EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
+POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
+MODULES = {"ingest": "wenart2.ingest.__main__", "read": "wenart2.read.__main__", "check": "wenart2.check.__main__",
+           "build": "wenart2.build.__main__", "inspect": "wenart2.inspect.__main__", "paint": "wenart2.paint.views"}
+ROLE = {"set": "reader", "plan": "reader", "vertical": "reader", "second": "reader", "complete": "reader"}
+
+
+class Waiting(Exception):
+    """An AI stage whose job outputs are missing: jobs = [(job file, role, missing outputs)]."""
+
+    def __init__(self, jobs):
+        super().__init__("waiting")
+        self.jobs = jobs
+
+
+# ---------------------------------------------------------------- calls out (the tests replace these two)
+
+def call(module: str, argv) -> int:
+    """Run `python -m wenart2.<module> <argv>` in this process through its main(argv); returns its exit code."""
+    try:
+        rc = importlib.import_module(MODULES[module]).main([str(a) for a in argv])
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
+    return rc or 0
+
+
+def pod(argv) -> int:
+    """scripts/pod.py <argv> as a subprocess."""
+    return subprocess.run([sys.executable, str(POD_SCRIPT), *map(str, argv)]).returncode
+
+
+def ok(rc: int, what: str) -> None:
+    if rc != 0:
+        raise RuntimeError(f"{what} ended with exit code {rc}")
+
+
+# ---------------------------------------------------------------- one project
+
+class Project:
+    def __init__(self, root, name: str):
+        self.root, self.name = Path(root), name
+        self.golden = self.root / "golden" / name
+        self.dir = self.root / "out" / name
+        self.ingest, self.read, self.check = (self.dir / n for n in ("ingest", "read", "check"))
+        self.second, self.overlay, self.inspect, self.build = (self.dir / n for n in ("second", "overlay", "inspect", "build"))
+        self.results = self.root / "results" / "run" / name
+        f = self.dir / "run.json"
+        self.stages: dict = json.loads(f.read_text(encoding="utf-8")).get("stages", {}) if f.is_file() else {}
+
+    def rec(self, stage: str) -> dict:
+        return self.stages.setdefault(stage, {})
+
+    def save(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "run.json").write_text(json.dumps({"project": self.name, "stages": self.stages}, indent=1, ensure_ascii=False), encoding="utf-8")
+
+    @property
+    def brief_file(self) -> Path:
+        return self.check / "brief.json"
+
+    def brief(self) -> dict:
+        return json.loads(self.brief_file.read_text(encoding="utf-8"))
+
+    def sides(self) -> bool:
+        return bool(((self.brief().get("facade") or {}).get("sides")))
+
+    def cameras(self) -> list[dict]:
+        f = self.build / "cameras.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else []
+
+    def forget(self, stage: str) -> None:
+        for s in STAGES[STAGES.index(stage):]:
+            self.stages[s] = {"state": "redo"}
+        self.save()
+
+
+def fresh(path: Path, ref: Path) -> bool:
+    return path.is_file() and ref.is_file() and path.stat().st_mtime >= ref.stat().st_mtime
+
+
+# ---------------------------------------------------------------- jobs
+
+def write_jobs(p: Project, *extra) -> None:
+    argv = ["jobs", p.ingest, p.read, *extra]
+    if (p.golden / "client_notes.md").is_file():
+        argv += ["--notes", p.golden / "client_notes.md"]
+    ok(call("read", argv), "wenart2.read jobs")
+
+
+def jobs_of(p: Project, *kinds: str) -> list[tuple]:
+    """[(job file, outputs, role)] of the jobs of these passes in read/jobs/jobs.json."""
+    f = p.read / "jobs" / "jobs.json"
+    rows = json.loads(f.read_text(encoding="utf-8"))["jobs"] if f.is_file() else []
+    return [(Path(j["file"]), [Path(o) for o in j["outputs"]], ROLE.get(j["pass"], "reader")) for j in rows if j["pass"] in kinds]
+
+
+def need(jobs: list[tuple]) -> None:
+    """Return when every job's outputs are there. Missing ones go to AI when it is set, else raise Waiting."""
+    def missing():
+        return [(f, role, [o for o in outs if not o.is_file()]) for f, outs, role in jobs if not all(o.is_file() for o in outs)]
+    todo = missing()
+    if todo and AI is not None:
+        for f, role, _ in todo:
+            AI(Path(f), role)
+        todo = missing()
+    if todo:
+        raise Waiting(todo)
+
+
+# ---------------------------------------------------------------- stages 1 to 11
+
+def run_check(p: Project) -> None:
+    ok(call("check", [p.ingest, p.read, "--out", p.check]), "wenart2.check (see check/check.json)")
+
+
+def build_model(p: Project) -> None:
+    ok(call("build", [p.brief_file, "--out", p.build, "--prisms-only", "--exterior"]), "wenart2.build --prisms-only")
+    if p.sides():
+        ok(call("inspect", ["elevations", p.build, p.check, p.ingest, "--out", p.inspect]), "wenart2.inspect elevations")
+
+
+def s_ingest(p: Project) -> None:
+    dwgs = sorted(f for f in p.golden.glob("*") if f.suffix.lower() == ".dwg")
+    if len(dwgs) != 1:
+        raise RuntimeError(f"{p.golden} must hold exactly one .dwg, found {len(dwgs)}")
+    ok(call("ingest", [dwgs[0], "--out", p.ingest]), "wenart2.ingest")
+
+
+def s_read_set(p: Project) -> None:
+    write_jobs(p)
+    need(jobs_of(p, "set"))
+
+
+def s_resheet(p: Project) -> None:
+    ok(call("ingest", ["resheet", p.ingest, p.read / "set.json"]), "wenart2.ingest resheet")
+    write_jobs(p)
+
+
+def s_read_sheets(p: Project) -> None:
+    need(jobs_of(p, "plan", "vertical"))
+
+
+def s_check(p: Project) -> None:
+    run_check(p)
+
+
+def s_second_look(p: Project) -> None:
+    applied = p.rec("second_look").setdefault("applied", [])
+    for k in (1, 2):
+        d = p.second / f"r{k}"
+        if k in applied:
+            continue
+        if not (d / "packets.json").is_file():
+            ok(call("check", ["packets", p.ingest, p.check, "--out", d]), "wenart2.check packets")
+        if not json.loads((d / "packets.json").read_text(encoding="utf-8")).get("n_packets"):
+            return
+        write_jobs(p, "--packets", d)
+        need(jobs_of(p, "second"))
+        if call("check", ["apply", p.read, d]) not in (0, 1):      # 1: an answer ended with a note, it is printed
+            raise RuntimeError("wenart2.check apply failed")
+        run_check(p)
+        applied.append(k)
+        p.save()
+
+
+def s_whole_plan(p: Project) -> None:
+    if not (p.overlay / "overlays.json").is_file():
+        ok(call("check", ["overlay", p.ingest, p.check, "--out", p.overlay]), "wenart2.check overlay")
+    write_jobs(p, "--overlays", p.overlay)
+    jobs = jobs_of(p, "complete")
+    if not jobs:
+        return
+    need(jobs)
+    ok(call("check", ["apply-complete", p.read]), "wenart2.check apply-complete")
+    run_check(p)
+
+
+def s_model(p: Project) -> None:
+    build_model(p)
+
+
+def s_extras(p: Project) -> None:
+    if not p.sides():
+        p.rec("extras")["note"] = "no facade sides: nothing to look at"
+        return
+    job = p.read / "jobs" / "extras.md"
+    if not job.is_file():
+        ok(call("inspect", ["job", p.check, p.ingest, p.inspect, "--out", job]), "wenart2.inspect job")
+    need([(job, [p.read / "extras.json"], "inspector")])
+    run_check(p)
+    build_model(p)
+    ok(call("inspect", ["gate", p.check, p.ingest, p.read]), "wenart2.inspect gate")
+    run_check(p)
+    build_model(p)
+
+
+def s_views(p: Project) -> None:
+    chosen = rooms.choose_rooms(p.brief())
+    argv = [p.brief_file, "--out", p.build, "--exterior"] + (["--interior", *chosen] if chosen else [])
+    ok(call("build", argv), "wenart2.build")
+    if p.sides():
+        ok(call("inspect", ["drawn", p.build, p.check, p.ingest]), "wenart2.inspect drawn")
+
+
+def s_room_words(p: Project) -> None:
+    job = rooms.write_job(p.brief_file, p.build, p.ingest, p.read, p.dir / "rooms")
+    if job is not None:
+        need([(job, [p.read / "room_words.json"], "reader")])
+
+
+# ---------------------------------------------------------------- stage 12: paint (needs a pod)
+
+def paint_todo(p: Project, force: bool = False) -> tuple[list[str], list[str]]:
+    """The exterior and the interior view ids that have a clay picture (not black) and no render yet."""
+    from wenart2.paint.views import blind
+    ext, inn = [], []
+    for c in p.cameras():
+        g = p.build / "views" / c["id"]
+        exterior = c["kind"] == "exterior"
+        if (g / "clay.png").is_file() and not blind(g) and (force or not (g / f"render_{EXT_TAG if exterior else INT_TAG}.png").is_file()):
+            (ext if exterior else inn).append(c["id"])
+    return ext, inn
+
+
+def s_paint(p: Project, pod_file: Path) -> None:
+    ext, inn = paint_todo(p, force=p.rec("paint").get("state") == "redo")
+    base = [p.build, "--brief", p.brief_file, "--pod", pod_file]
+    if ext:
+        ok(call("paint", base + ["--style", EXT_STYLE, "--model", "zimage", "--seeds", 3, "--refine", "--lines", "lines_drawn",
+                                 "--check", p.check, "--ingest", p.ingest, "--tag", EXT_TAG, "--only", *ext]), "paint exteriors")
+    if inn:
+        ok(call("paint", base + ["--style", INT_STYLE, "--model", "qwen", "--seeds", 1, "--input", "clay",
+                                 "--words", p.read / "room_words.json", "--tag", INT_TAG, "--only", *inn]), "paint interiors")
+    left = sum(paint_todo(p), [])
+    if left:
+        raise RuntimeError("not painted: " + ", ".join(left))
+
+
+# ---------------------------------------------------------------- stage 13: sheets
+
+def _groups(p: Project) -> dict[str, list[str]]:
+    """Interior view ids by room: r_salon_a and r_salon_b make the group r_salon."""
+    g: dict[str, list[str]] = {}
+    for c in p.cameras():
+        if c["kind"] == "interior":
+            g.setdefault(re.sub(r"_[a-z]$", "", c["id"]), []).append(c["id"])
+    return g
+
+
+def _sheet_files(p: Project) -> list[Path]:
+    files = [p.results / f"{p.name}_exterior.png"] if any(c["kind"] == "exterior" for c in p.cameras()) else []
+    return files + [p.results / f"{p.name}_interior_{g}.png" for g in _groups(p)]
+
+
+def s_sheets(p: Project) -> None:
+    from wenart2 import sheet
+    from wenart2.check.sheetfiles import sheet_files
+    brief, cams = p.brief(), {c["id"]: c for c in p.cameras()}
+    p.results.mkdir(parents=True, exist_ok=True)
+    view = lambda vid, name: p.build / "views" / vid / name                                     # noqa: E731
+    if any(c["kind"] == "exterior" for c in cams.values()):
+        panels = []
+        if p.sides() and "ext_front" in cams:
+            from wenart2.paint.fronts import front_pictures, fronts_facing
+            from wenart2.paint.prompts import make_model
+            check = json.loads((p.check / "check.json").read_text(encoding="utf-8"))
+            front = fronts_facing(brief, check, cams["ext_front"], make_model(brief).footprint.centroid.coords[0])[:1]
+            pic = front_pictures(p.ingest, brief, front)
+            sid = front[0]["sheet"] if front else ""
+            panels += [("the architect's street elevation", pic[0][1] if pic else None),
+                       ("3D model (orange) over the elevation (blue)", p.inspect / f"{sid}_overlay.png"),
+                       ("guide: the elevation's lines through the camera", view("ext_front", "lines_drawn.png"))]
+        else:                                                       # no elevations: the plan and the guide
+            plan = next((s for s in brief["storeys"] if s.get("sheet") and not s.get("like")), None)
+            f = sheet_files(p.ingest, plan["sheet"]) if plan else None
+            panels += [("the plan", f.png if f else None), ("guide: clay lines", view("ext_front", "lines.png"))]
+        panels += [("front render", view("ext_front", f"render_{EXT_TAG}.png")), ("corner render", view("ext_street_l", f"render_{EXT_TAG}.png"))]
+        sheet.make_sheet(f"{p.name}: exterior", [(a, str(b) if b else None) for a, b in panels],
+                         str(p.results / f"{p.name}_exterior.png"), "painted over the drawing's own lines, seen through the camera",
+                         rows=2 if len(panels) > 3 else 1)
+    cards = {c["view"]: c["card"] for c in json.loads((p.dir / "rooms" / "rooms.json").read_text(encoding="utf-8"))} \
+        if (p.dir / "rooms" / "rooms.json").is_file() else {}
+    for g, ids in _groups(p).items():
+        panels = [x for vid in ids for x in (("the plan with the camera (red)", cards.get(vid)), ("render", view(vid, f"render_{INT_TAG}.png")))]
+        sheet.make_sheet(f"{p.name}: interior {g}", [(a, str(b) if b else None) for a, b in panels],
+                         str(p.results / f"{p.name}_interior_{g}.png"), "furnished from the reader's words about what the plan draws", rows=2 if len(panels) > 3 else 1)
+
+
+# ---------------------------------------------------------------- what proves a stage is done
+
+def _jobs_done(p: Project, *kinds) -> bool:
+    jobs = jobs_of(p, *kinds)
+    return bool(jobs) and all(o.is_file() for _, outs, _ in jobs for o in outs)
+
+
+def _checked(p: Project) -> bool:
+    reads = [f for f in p.read.glob("*.json") if f.name != "room_words.json"]
+    return p.brief_file.is_file() and all(p.brief_file.stat().st_mtime >= f.stat().st_mtime for f in reads)
+
+
+def _modelled(p: Project) -> bool:
+    return fresh(p.build / "prisms.json", p.brief_file) and (not p.sides() or fresh(p.inspect / "elevations.json", p.brief_file))
+
+
+def _viewed(p: Project) -> bool:
+    cams = p.cameras()
+    return bool(cams) and fresh(p.build / "cameras.json", p.brief_file) and all((p.build / "views" / c["id"] / "clay.png").is_file() for c in cams) \
+        and (not p.sides() or any((p.build / "views" / c["id"] / "lines_drawn.png").is_file() for c in cams if c["kind"] == "exterior"))
+
+
+PROOF = {
+    "ingest": lambda p: (p.ingest / "index.json").is_file(),
+    "read_set": lambda p: (p.read / "set.json").is_file(),
+    "read_sheets": lambda p: (p.read / "set.json").is_file() and _jobs_done(p, "plan", "vertical"),
+    "check": _checked,
+    "model": _modelled,
+    "views": _viewed,
+    "room_words": lambda p: bool(p.cameras()) and (not any(c["kind"] == "interior" for c in p.cameras()) or (p.read / "room_words.json").is_file()),
+    "paint": lambda p: bool(p.cameras()) and not sum(paint_todo(p), []),
+    "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
+}                      # a stage without a proof (resheet, second_look, whole_plan, extras) is done when run.json says so
+RUN = {"ingest": s_ingest, "read_set": s_read_set, "resheet": s_resheet, "read_sheets": s_read_sheets, "check": s_check,
+       "second_look": s_second_look, "whole_plan": s_whole_plan, "model": s_model, "extras": s_extras, "views": s_views,
+       "room_words": s_room_words, "sheets": s_sheets}
+
+
+def is_done(p: Project, stage: str) -> bool:
+    r = p.rec(stage)
+    if r.get("state") == "redo":
+        return False
+    try:
+        return PROOF[stage](p) if stage in PROOF else r.get("state") == "done"
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def execute(p: Project, stage: str, fn, *args) -> str:
+    """Run one stage and write its state into run.json: done, waiting or failed."""
+    r, t0 = p.rec(stage), time.time()
+    try:
+        fn(p, *args)
+        r.update(state="done")
+        r.pop("waiting_for", None), r.pop("error", None)
+    except Waiting as w:
+        r.update(state="waiting", waiting_for=[{"job": str(f), "role": role, "outputs": [str(o) for o in outs]} for f, role, outs in w.jobs])
+        r.pop("error", None)
+        for f, role, _ in w.jobs:
+            print(f"{role} {f}")
+        print(f"{p.name}: waiting at {stage}")
+    except Exception as e:                                     # noqa: BLE001 a failed stage is reported, the other projects go on
+        r.update(state="failed", error=f"{type(e).__name__}: {e}"[:500])
+        print(f"{p.name}: {stage} failed: {r['error']}")
+    r["seconds"] = round(r.get("seconds", 0) + time.time() - t0, 1)
+    p.save()
+    return r["state"]
+
+
+# ---------------------------------------------------------------- the command
+
+def advance(p: Project, last: str) -> str:
+    """Stages 1 to 11 (up to `last`) of one project: 'done', 'waiting' or 'failed'."""
+    for stage in STAGES[:STAGES.index("paint")]:
+        if not is_done(p, stage) and execute(p, stage, RUN[stage]) != "done":
+            return p.rec(stage)["state"]
+        if stage == last:
+            break
+    return "done"
+
+
+def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minutes=120, max_usd=5.0, min_vram=44) -> int:
+    projects = [Project(root, n) for n in names]
+    if redo:
+        for p in projects:
+            p.forget(redo)
+    last = until or STAGES[-1]
+    states = {p.name: advance(p, last) for p in projects}
+    code = EXIT_FAILED if "failed" in states.values() else EXIT_WAITING if "waiting" in states.values() else 0
+    if STAGES.index(last) < STAGES.index("paint"):
+        return code
+    ready = [p for p in projects if states[p.name] == "done"]
+    todo = [p for p in ready if not is_done(p, "paint")]
+    pod_file, started, t0 = Path(root) / "out" / "pod.json", False, time.time()
+    if todo and not pod_file.is_file() and not use_pod:
+        print(f"needs a pod: {', '.join(p.name for p in todo)} wait at paint; start one (scripts/pod.py up) or add --pod")
+        return code or EXIT_POD
+    if todo:
+        try:
+            if not pod_file.is_file():
+                started = True                                  # from here `down` always runs
+                ok(pod(["up", "--purpose", f"paint {' '.join(p.name for p in todo)}", "--max-minutes", max_minutes,
+                        "--max-usd", max_usd, "--min-vram", min_vram]), "pod up")
+                ok(pod(["deploy"]), "pod deploy")
+            for p in todo:
+                t1 = time.time()
+                if execute(p, "paint", s_paint, pod_file) == "failed":
+                    code = EXIT_FAILED
+                p.rec("paint")["pod_minutes"] = round((time.time() - (t0 if started else t1)) / 60, 1)   # a shared pod: minutes since it was started
+                p.save()
+        finally:
+            if started:
+                pod(["down"])
+    if last == "sheets":
+        for p in ready:
+            if is_done(p, "paint") and not is_done(p, "sheets") and execute(p, "sheets", s_sheets) == "failed":
+                code = EXIT_FAILED
+    return code
+
+
+def status_lines(p: Project) -> list[str]:
+    lines = []
+    for stage in STAGES:
+        r = p.rec(stage)
+        state = "done" if is_done(p, stage) else "redo" if r.get("state") == "redo" else r.get("state", "todo")
+        more = ""
+        if state == "waiting":
+            waits = [(w["role"], w["job"], [o for o in w["outputs"] if not Path(o).is_file()]) for w in r.get("waiting_for", [])]
+            waits = [w for w in waits if w[2]]
+            state = "waiting" if waits else "todo"
+            more = "  waits for: " + "; ".join(f"{role} {job} -> {', '.join(outs)}" for role, job, outs in waits) if waits else ""
+        elif state == "failed":
+            more = f"  {r.get('error', '')}"
+        pm = f", pod {r['pod_minutes']} min" if "pod_minutes" in r else ""
+        lines.append(f"{p.name} {stage:<12} {state:<8} {r.get('seconds', 0):>7} s{pm}{more}")
+    return lines
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m wenart2", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="take projects from the DWG to the sheets")
+    s = sub.add_parser("status", help="one line per stage")
+    for x in (r, s):
+        x.add_argument("projects", nargs="+")
+        x.add_argument("--root", default=".", help="where golden/, out/ and results/ live")
+    r.add_argument("--until", choices=STAGES, help="stop after this stage")
+    r.add_argument("--redo", choices=STAGES, help="forget this stage and the later ones (run.json only, not the reader's files)")
+    r.add_argument("--pod", action="store_true", help="start a pod for the paint stage when none is up (always taken down again)")
+    r.add_argument("--max-minutes", type=int, default=120)
+    r.add_argument("--max-usd", type=float, default=5.0)
+    r.add_argument("--min-vram", type=int, default=44)
+    a = ap.parse_args(argv)
+    if a.cmd == "status":
+        for n in a.projects:
+            print("\n".join(status_lines(Project(a.root, n))))
+        return 0
+    return run_projects(a.projects, a.root, a.until, a.redo, a.pod, a.max_minutes, a.max_usd, a.min_vram)
