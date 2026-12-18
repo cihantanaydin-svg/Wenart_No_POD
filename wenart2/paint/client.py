@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import time
@@ -14,6 +15,15 @@ import numpy as np
 from PIL import Image
 
 POD_JSON = Path("out") / "pod.json"
+STARTING = (502, 503)   # what the RunPod proxy and pod_recv answer while the pod is still starting
+
+
+class PaintError(RuntimeError):
+    """``code`` is the HTTP status, or None when the connection itself failed."""
+
+    def __init__(self, msg: str, code: int | None = None):
+        super().__init__(msg)
+        self.code = code
 
 
 def png_bytes(arr) -> bytes:
@@ -49,23 +59,33 @@ class PaintClient:
                 msg = json.loads(exc.read()).get("error", "")
             except ValueError:
                 msg = ""
-            raise RuntimeError(f"the paint server answered {exc.code}: {msg}") from None
+            raise PaintError(f"the paint server answered {exc.code}: {msg}", exc.code) from None
         except urllib.error.URLError as exc:
-            raise RuntimeError(f"cannot reach the paint server: {exc.reason}") from None
+            raise PaintError(f"cannot reach the paint server: {exc.reason}") from None
+        except (OSError, http.client.HTTPException) as exc:  # reset, timeout while reading, short read
+            raise PaintError(f"cannot reach the paint server: {type(exc).__name__}") from None
 
     def ready(self) -> dict:
         body, _ = self._request("/ready", timeout=30)
         return json.loads(body)
 
-    def wait_ready(self, seconds: float = 1800.0, poll: float = 5.0) -> dict:
-        """Poll /ready until the models are loaded; RuntimeError when the server reports a load error or time is up."""
+    def wait_ready(self, seconds: float = 1800.0, poll: float = 15.0) -> dict:
+        """Poll /ready until the models are loaded. While the pod is starting (502, 503, no connection) keep
+        polling until ``seconds`` are up; each poll is a request, so the pod's idle timer stays fresh.
+        An ``error`` in /ready fails at once, and so does any other HTTP answer (401, 404, ...)."""
         end = time.time() + seconds
         while True:
-            state = self.ready()
-            if state["error"]:
-                raise RuntimeError(f"the paint server failed to load: {state['error']}")
-            if state["loaded"]:
-                return state
+            try:
+                state = self.ready()
+            except PaintError as exc:
+                if exc.code is not None and exc.code not in STARTING:
+                    raise
+                state = None
+            if state is not None:
+                if state["error"]:
+                    raise RuntimeError(f"the paint server failed to load: {state['error']}")
+                if state["loaded"]:
+                    return state
             if time.time() > end:
                 raise RuntimeError("the paint server is still loading")
             time.sleep(poll)

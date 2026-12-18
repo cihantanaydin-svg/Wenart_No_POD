@@ -114,3 +114,47 @@ def test_cli_paints_a_guide_folder_and_prints_kept(pod, tmp_path, capsys):
 
 def test_pod_start_script_parses():
     subprocess.run(["bash", "-n", str(ROOT / "scripts" / "pod_start.sh")], check=True)
+
+
+def test_wait_ready_keeps_polling_through_502_and_503_and_a_dead_port(monkeypatch):
+    import http.server
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    answers = [502, 502, 503, 200]
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            code = answers.pop(0) if len(answers) > 1 else answers[0]
+            body = json.dumps({"loaded": True, "error": None, "gpu": "x", "vram_gb": 0.0} if code == 200
+                              else {"error": "starting"}).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        state = PaintClient(f"http://127.0.0.1:{srv.server_address[1]}", "tok").wait_ready(10, 0.05)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert state["loaded"] is True and len(seen) == 4 and set(seen) == {"Bearer tok"}
+    # nothing listens: it polls until the time is up, then says so
+    with pytest.raises(RuntimeError, match="still loading"):
+        PaintClient(f"http://127.0.0.1:{srv.server_address[1]}", "tok").wait_ready(0.3, 0.05)
+
+
+def test_wait_ready_fails_at_once_on_an_error_field_or_a_401(pod):
+    url, srv = pod
+    with pytest.raises(RuntimeError, match="answered 401"):
+        PaintClient(url, "wrong").wait_ready(5, 0.05)
+    srv.error = "boom"
+    t = __import__("time").time()
+    with pytest.raises(RuntimeError, match="boom"):
+        PaintClient(url, "s3cret").wait_ready(30, 5)
+    assert __import__("time").time() - t < 3

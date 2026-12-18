@@ -40,6 +40,10 @@ VOLUME_NAME = "wenart"
 DISK_GB = 80
 EXCLUDED_GPUS = ("L4",)       # v1: never
 HARD_MAX_USD = 10.0           # at most $10 a pod (CLAUDE.md)
+JOB_MAX_USD = 60.0            # the whole job's budget (COSTS.md running total + this pod's worst case)
+BILLING_LEAD_MIN = 15         # billing can start this long before the pod's own timer does
+CREATE_TIMEOUT_S = 180
+ORPHAN_SEARCH_S = 60
 HEALTH_WAIT_S = 15 * 60
 
 
@@ -92,8 +96,8 @@ def pick_gpu(cat: list[dict], dc_avail: dict[str, str], want: str | None = None,
     for g in cat:
         price = (g.get("price") or {}).get("secure")
         avail = dc_avail.get(g["name"], "NONE")
-        if (g.get("manufacturer", "NVIDIA") != "NVIDIA" or g["name"] in EXCLUDED_GPUS or price is None
-                or int(g.get("memory") or 0) < min_vram or avail == "NONE"):
+        if (g.get("manufacturer", "NVIDIA") != "NVIDIA" or g["name"] in EXCLUDED_GPUS or not price
+                or float(price) <= 0 or int(g.get("memory") or 0) < min_vram or avail == "NONE"):
             continue
         if want and want not in (g["name"], g["id"]):
             continue
@@ -105,13 +109,33 @@ def pick_gpu(cat: list[dict], dc_avail: dict[str, str], want: str | None = None,
     return min(rows, key=lambda r: (r["price"], -r["memory"]))
 
 
-def check_budget(price: float, max_minutes: int, max_usd: float) -> float:
+def check_budget(price: float, max_minutes: int, max_usd: float, spent: float = 0.0) -> float:
+    """Worst case $ of one pod: price x (max_minutes + 15). Raises when over --max-usd, $10, or the job's $60."""
+    if max_minutes < 1:
+        raise RuntimeError(f"--max-minutes {max_minutes} is below 1")
     if max_usd > HARD_MAX_USD:
         raise RuntimeError(f"--max-usd {max_usd} is over the ${HARD_MAX_USD:.0f} a pod rule")
-    worst = price * max_minutes / 60
+    minutes = max_minutes + BILLING_LEAD_MIN
+    worst = price * minutes / 60
     if worst > max_usd:
-        raise RuntimeError(f"${price:.2f}/h x {max_minutes} min = ${worst:.2f} is over --max-usd {max_usd}")
+        raise RuntimeError(f"${price:.2f}/h x {minutes} min ({max_minutes} + {BILLING_LEAD_MIN} before the pod's "
+                           f"timer) = ${worst:.2f} is over --max-usd {max_usd}")
+    if spent + worst > JOB_MAX_USD:
+        raise RuntimeError(f"COSTS.md total ${spent:.2f} + this pod's worst case ${worst:.2f} is over the "
+                           f"${JOB_MAX_USD:.0f} job budget")
     return worst
+
+
+def pod_price(p: dict | None, fallback: float) -> float:
+    """The pod's own $/h from an API answer (``costPerHr``); the catalogue price when the answer has none."""
+    for k in ("costPerHr", "cost"):
+        try:
+            v = float((p or {}).get(k))
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            return v
+    return fallback
 
 
 def pod_create_body(name: str, gpu_id: str, volume_id: str, env: dict, dc: str, boot_cmd: str) -> dict:
@@ -133,16 +157,19 @@ BOOT_CMD = ('mkdir -p /opt/wenart2 && echo "$W2_BOOT" | base64 -d > /tmp/pod_boo
             '&& echo "$W2_RECV" | base64 -d > /tmp/pod_recv.py && bash /tmp/pod_boot.sh')
 
 
+def last_total(text: str) -> float:
+    """The running total in the last row of the COSTS.md table (0 when there is none)."""
+    for ln in reversed(text.rstrip("\n").split("\n")):
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        if ln.startswith("|") and len(cells) >= 6 and re.fullmatch(r"-?\d+(\.\d+)?", cells[-1]):
+            return float(cells[-1])
+    return 0.0
+
+
 def costs_row(text: str, row: dict) -> str:
     """Append one row to the COSTS.md table; the running total is the last row's total plus this $."""
     lines = text.rstrip("\n").split("\n")
-    last = 0.0
-    for ln in reversed(lines):
-        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
-        if ln.startswith("|") and len(cells) >= 6 and re.fullmatch(r"-?\d+(\.\d+)?", cells[-1]):
-            last = float(cells[-1])
-            break
-    total = last + row["cost"]
+    total = last_total(text) + row["cost"]
     lines.append(f"| {row['date']} | {row['purpose']} | {row['pod']} ({row['gpu']}) | {row['minutes']} "
                  f"| {row['cost']:.2f} | {total:.2f} |")
     return "\n".join(lines) + "\n"
@@ -217,18 +244,35 @@ def cmd_gpus(a: argparse.Namespace) -> int:
     print(f"data centre {vol['dataCenter']} (volume {VOLUME_NAME}); {a.min_vram} GB or more")
     print(f"{'GPU':<22}{'VRAM':>5}{'$/h':>7}  stock")
     rows = [g for g in live["cat"] if g.get("manufacturer", "NVIDIA") == "NVIDIA" and g["name"] not in EXCLUDED_GPUS
-            and int(g.get("memory") or 0) >= a.min_vram and (g.get("price") or {}).get("secure") is not None]
+            and int(g.get("memory") or 0) >= a.min_vram and float((g.get("price") or {}).get("secure") or 0) > 0]
     for g in sorted(rows, key=lambda g: g["price"]["secure"]):
         print(f"{g['name']:<22}{g['memory']:>5}{g['price']['secure']:>7}  {live['avail'].get(g['name'], 'NONE')}")
     return 0
 
 
+def find_new_pod(name: str, wait_s: float | None = None, poll: float = 5) -> dict | None:
+    """A pod of this name on the account, searched for up to ``wait_s`` seconds (a create that errored may still land)."""
+    end = time.time() + (ORPHAN_SEARCH_S if wait_s is None else wait_s)
+    while True:
+        try:
+            for p in our_pods(api("GET", "/v2/pods", retries=1)["pods"]):
+                if p.get("name") == name:
+                    return p
+        except ApiError as e:
+            print(f"pod search: {e}")
+        if time.time() >= end:
+            return None
+        time.sleep(poll)
+
+
 def cmd_up(a: argparse.Namespace) -> int:
     if pod_json().exists():
         raise RuntimeError(f"{pod_json()} exists: a pod was started from here; `pod.py down` first")
+    costs = ROOT / "COSTS.md"
+    spent = last_total(costs.read_text()) if costs.exists() else 0.0
     vol, live = live_choice()
     gpu = pick_gpu(live["cat"], live["avail"], a.gpu, a.min_vram)
-    worst = check_budget(gpu["price"], a.max_minutes, a.max_usd)
+    worst = check_budget(gpu["price"], a.max_minutes, a.max_usd, spent)
     token = secrets.token_urlsafe(32)
     env = {
         "W2_TOKEN": token,
@@ -240,20 +284,39 @@ def cmd_up(a: argparse.Namespace) -> int:
     name = POD_PREFIX + utc_now().strftime("%Y%m%d-%H%M%S")
     body = pod_create_body(name, gpu["id"], vol["id"], env, vol["dataCenter"], BOOT_CMD)
     print(f"creating {name}: {gpu['name']} {gpu['memory']} GB, ${gpu['price']:.2f}/h, worst case ${worst:.2f}")
+
+    def info_for(p: dict) -> dict:
+        return {"id": p["id"], "name": name, "url": f"https://{p['id']}-8000.proxy.runpod.net", "token": token,
+                "price_per_h": pod_price(p, gpu["price"]), "gpu": gpu["name"],
+                "start": utc_now().isoformat(timespec="seconds"), "max_minutes": a.max_minutes,
+                "purpose": a.purpose}
+
     try:
-        pod = api("POST", "/v2/pods", body, retries=1)  # not retried: orphan risk
+        pod = api("POST", "/v2/pods", body, timeout=CREATE_TIMEOUT_S, retries=1)  # not retried: orphan risk
     except ApiError as e:
-        print(f"pod creation failed: {e}; looking for an orphan named {name}")
-        for p in our_pods(api("GET", "/v2/pods")["pods"]):
-            if p.get("name") == name:
-                api("DELETE", f"/v2/pods/{p['id']}")
-                print(f"orphan {p['id']} terminated")
+        print(f"pod creation failed: {e}; looking for a pod named {name} for {ORPHAN_SEARCH_S} s")
+        found = find_new_pod(name)
+        if found is None:
+            print(f"no pod named {name} found")
+            return 1
+        save_pod(info_for(found))
+        print(f"pod {found['id']} ({name}) was created anyway; out/pod.json written; `pod.py down` ends it")
         return 1
-    info = {"id": pod["id"], "name": name, "url": f"https://{pod['id']}-8000.proxy.runpod.net", "token": token,
-            "price_per_h": gpu["price"], "gpu": gpu["name"], "start": utc_now().isoformat(timespec="seconds"),
-            "max_minutes": a.max_minutes, "purpose": a.purpose}
-    save_pod(info)
-    print(f"pod {pod['id']} created; waiting for {info['url']}/health")
+    info = info_for(pod)
+    save_pod(info)  # before anything else can fail, so `down` can always end it
+    print(f"pod {pod['id']} ({name}) created at ${info['price_per_h']:.2f}/h")
+    try:
+        check_budget(info["price_per_h"], a.max_minutes, a.max_usd, spent)
+    except RuntimeError as e:
+        print(f"the pod's own price breaks the budget ({e}); terminating {pod['id']}")
+        try:
+            api("DELETE", f"/v2/pods/{pod['id']}")
+        except ApiError as de:
+            print(f"termination failed: {de}; out/pod.json kept, run `pod.py down`")
+            return 1
+        pod_json().unlink(missing_ok=True)
+        return 1
+    print(f"waiting for {info['url']}/health")
     if not wait_health(info):
         print(f"no answer after {HEALTH_WAIT_S // 60} min; the pod is left up (it stops itself); see `pod.py down`")
         return 1
@@ -322,7 +385,7 @@ def cmd_down(a: argparse.Namespace, wait_s: float = 300, poll: float = 5) -> int
     if not str(name).startswith(POD_PREFIX):
         print(f"pod {pod_id} is named {name!r}, not {POD_PREFIX}*: not ours, left alone")
         return 1
-    if p is not None and p.get("status") != "TERMINATED":
+    if p is not None and p.get("status") != "TERMINATED":  # RUNNING, EXITED (stopped) or anything else still billed
         api("DELETE", f"/v2/pods/{pod_id}")
         end = time.time() + wait_s
         while not pod_gone(pod_id):
