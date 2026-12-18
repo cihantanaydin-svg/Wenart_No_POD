@@ -1,0 +1,27 @@
+# Reader pass 1: the set
+
+Inputs: `overview.png` (all of model space with the sheet boxes and ids), `index.json` (per sheet: region, largest
+texts, layers), and each sheet's `<id>.png`. Open every sheet image at least once.
+
+Write this JSON:
+
+    {"project": "...", "unit_m": 0.01,
+     "sheets":  [ {"id", "role", "title", "scale", "region", "side", "zero_y", "ev", "conf", "by"} ],
+     "storeys": [ {"name", "level", "height", "sheet", "like", "ev", "conf", "by"} ],
+     "site":    {"north", "street_side", "ground_level", "ev", "conf", "by"},
+     "unread":  [ "..." ]}
+
+- `sheets`: one per drawn sheet. `role` is plan, section, elevation, site, area_table or other (details, legends,
+  title blocks). `title` and `scale` as drawn. `region` is the ingest sheet's region; when ingest cut one sheet in
+  two or joined two sheets, give the right region and say so in `ev.text`. For elevations give `side` as drawn
+  (north, south, east, west, or front, back, left, right). For sections and elevations give `zero_y`, the sheet y
+  of level 0.00, when a level mark shows it.
+- `unit_m`: take it from a dimension (in `<id>.json`: its text against the distance between its two points) or
+  from a room whose size is written. Say which in the brief's first sheet `ev.text`. Do not trust file headers.
+- `storeys`: every real storey of the building, bottom to top, basements and roof storey included. Take the count
+  from the sections and elevations, the names and levels from the plan titles and level marks. `height` is floor
+  to floor (next level minus this level; the top storey's from the section). `sheet` is the plan that draws it.
+  When one plan stands for several floors (NORMAL KAT, "1., 2., 3. KAT"), write one storey per real floor: the
+  first has the `sheet`, the others have `like` with that storey's name.
+- `site`: north arrow, the street side on the plan sheets (up, down, left, right), the ground level at the street.
+- If the set draws more than one building, read the first one and name the others in `unread`.

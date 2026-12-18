@@ -1,0 +1,28 @@
+# Reader pass 2: one plan sheet
+
+Inputs: one plan sheet (`<id>.png`, its tiles, `<id>.json`), `unit_m`, and the name of the storey it draws.
+
+Write this JSON:
+
+    {"storey": "...", "sheet": "<id>",
+     "outline":   [[x, y], ...],
+     "rooms":     [ {"id", "name", "type", "flat", "area_text", "outline", "ev", "conf", "by"} ],
+     "openings":  [ {"id", "kind", "at", "rooms", "width", "height", "sill", "tag", "ev", "conf", "by"} ],
+     "stairs":    [ {"outline", "form", "up", "ev", "conf", "by"} ],
+     "balconies": [ {"kind", "outline", "flat", "railing", "area_text", "ev", "conf", "by"} ],
+     "unread":    [ "..." ]}
+
+- `rooms`: every room with a label, and every closed space with a door even when it has no label (`by`:
+  "inferred"). `name` as drawn. `area_text` is the area written in the room (null when none). `outline` runs along
+  the inner faces of the room's walls, corner by corner; the room's label and area text lie inside it. `flat` is
+  the flat the room belongs to (as drawn, or A, B, ... from left to right); null for the stair hall, lift, shafts.
+- Mirrored flats: write both halves in full. Rooms of an unlabelled half take their twin's names (`by`: "inferred").
+- `openings`: every door, window and glazed door (a door that is mostly glass, to a balcony or terrace). `at` is
+  the two ends of the opening on the centre line of its wall. `rooms` are the ids on its two sides, "out" for
+  outside. `width` from the tag or the dimension, else measured. `height` and `sill` from the tag or a note (a tag
+  like 120/140 is width/height in cm), else null: do not guess them. `tag` as drawn.
+- `stairs`: the outline of the flights and landings; `up` is the direction of the first flight going up.
+- `balconies`: balconies and terraces with their outlines; `railing` when the drawing shows which kind.
+- `outline`: the outer face of the storey's outer walls, without balconies.
+- Before you answer, check each rectangular room: width times depth from your corners (times `unit_m` squared)
+  against its `area_text`. When they differ by more than 5 %, look at that room again.
