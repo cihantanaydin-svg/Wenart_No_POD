@@ -1,0 +1,346 @@
+"""The runner on a temporary root with fake stage commands (run.call, run.pod, rooms.write_job): no Blender, no pod, no network."""
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from wenart2 import run
+from wenart2.read import rooms
+
+
+def room(rid, side, type="living", flat=None):
+    return {"id": rid, "type": type, "flat": flat, "outline": [[0, 0], [side, 0], [side, side], [0, side]]}
+
+
+def brief(sides):
+    b = {"unit_m": 1.0, "storeys": [{"name": "G", "sheet": "S1", "rooms": [room("r1", 6, flat="A"), room("r2", 4, flat="B"), room("k", 3, "kitchen", "A")]}]}
+    if sides:
+        b["facade"] = {"sides": [{"sheet": "E1"}]}
+    return b
+
+
+def put(path, text="{}"):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(text)
+
+
+def after(argv, flag):
+    return argv[argv.index(flag) + 1:]
+
+
+class Fake:
+    """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
+
+    def __init__(self, root, sides=False, packets=(1, 0)):
+        self.root, self.sides, self.packets = Path(root), sides, list(packets)
+        self.events, self.paint_error = [], None
+
+    def log(self, *e):
+        self.events.append(e)
+
+    def kinds(self, key):
+        return [e for e in self.events if e[0] == key]
+
+    def calls(self, module, first=None):
+        return [e for e in self.kinds(module) if first is None or e[1] == first]
+
+    # -- the commands
+    def call(self, module, argv):
+        argv = [str(a) for a in argv]
+        self.log(module, *argv)
+        getattr(self, "m_" + module)(argv)
+        return 0
+
+    def m_ingest(self, argv):
+        if argv[0] != "resheet":
+            put(Path(argv[argv.index("--out") + 1]) / "index.json")
+
+    def m_read(self, argv):
+        read = Path(argv[2])
+        rows = [("01_set", "set", [read / "set.json"])]
+        if (read / "set.json").is_file():
+            rows += [("plan_S1", "plan", [read / "plan_S1.json"]), ("vertical", "vertical", [read / "vertical.json"])]
+        if "--packets" in argv:
+            rows.append(("second_S1", "second", [Path(argv[argv.index("--packets") + 1]) / "a.answer.json"]))
+        if "--overlays" in argv:
+            rows.append(("complete_S1", "complete", [read / "complete_S1.json"]))
+        out = []
+        for name, kind, outs in rows:
+            put(read / "jobs" / f"{name}.md", "job")
+            out.append({"job": name, "pass": kind, "file": str(read / "jobs" / f"{name}.md"), "outputs": [str(o) for o in outs]})
+        put(read / "jobs" / "jobs.json", json.dumps({"jobs": out}))
+
+    def m_check(self, argv):
+        if argv[0] == "packets":
+            d = Path(argv[argv.index("--out") + 1])                       # r1, r2: how many packets each round finds
+            put(d / "packets.json", json.dumps({"n_packets": self.packets[int(d.name[1:]) - 1]}))
+        elif argv[0] == "overlay":
+            put(Path(argv[argv.index("--out") + 1]) / "overlays.json")
+        elif argv[0] not in ("apply", "apply-complete"):
+            out = Path(argv[argv.index("--out") + 1])
+            put(out / "brief.json", json.dumps(brief(self.sides)))
+            put(out / "check.json")
+
+    def m_build(self, argv):
+        out = Path(argv[argv.index("--out") + 1])
+        if "--prisms-only" in argv:
+            put(out / "prisms.json")
+            return
+        ids = [f"r_{r.split('/')[-1]}_a" for r in (after(argv, "--interior") if "--interior" in argv else [])]
+        ids = [i for i in ids if not i.startswith("--")]
+        cams = [{"id": i, "kind": "exterior"} for i in ("ext_front", "ext_street_l")] + [{"id": i, "kind": "interior"} for i in ids]
+        for c in cams:
+            (out / "views" / c["id"]).mkdir(parents=True, exist_ok=True)
+            Image.new("L", (8, 8), 120).save(out / "views" / c["id"] / "clay.png")
+        put(out / "cameras.json", json.dumps(cams))
+
+    def m_inspect(self, argv):
+        if argv[0] == "elevations":
+            put(Path(argv[argv.index("--out") + 1]) / "elevations.json")
+        elif argv[0] == "job":
+            put(Path(argv[argv.index("--out") + 1]), "extras job")
+        elif argv[0] == "drawn":
+            for c in json.loads((Path(argv[1]) / "cameras.json").read_text()):
+                if c["kind"] == "exterior":
+                    put(Path(argv[1]) / "views" / c["id"] / "lines_drawn.png")
+
+    def m_paint(self, argv):
+        if self.paint_error:
+            raise self.paint_error
+        tag = argv[argv.index("--tag") + 1]
+        for i in after(argv, "--only"):
+            Image.new("RGB", (8, 8), "gray").save(Path(argv[0]) / "views" / i / f"render_{tag}.png")
+
+    def pod(self, argv):
+        argv = [str(a) for a in argv]
+        self.log("pod", *argv)
+        pod_json = self.root / "out" / "pod.json"
+        if argv[0] == "up":
+            put(pod_json)
+        elif argv[0] == "down":
+            pod_json.unlink(missing_ok=True)
+        return 0
+
+    def write_job(self, brief_path, build, ingest, read, out):
+        self.log("rooms", str(brief_path))
+        if not any(c["kind"] == "interior" for c in json.loads((Path(build) / "cameras.json").read_text())):
+            return None
+        job = Path(read) / "jobs" / "room_words.md"
+        put(job, "job")
+        return job
+
+    def ai(self, job, role):
+        self.log("AI", role, Path(job).name)
+        read = Path(job).parent.parent
+        if job.name in ("extras.md", "room_words.md"):
+            put(read / job.name.replace(".md", ".json"))
+            return
+        for row in json.loads((read / "jobs" / "jobs.json").read_text())["jobs"]:
+            if row["file"] == str(job):
+                for o in row["outputs"]:
+                    put(o)
+
+
+@pytest.fixture
+def make(tmp_path, monkeypatch):
+    def make(*names, sides=False, **kw):
+        f = Fake(tmp_path, sides, **kw)
+        for n in names:
+            put(tmp_path / "golden" / n / f"{n}.dwg", "dwg")
+        monkeypatch.setattr(run, "call", f.call)
+        monkeypatch.setattr(run, "pod", f.pod)
+        monkeypatch.setattr(rooms, "write_job", f.write_job)
+        monkeypatch.setattr(run, "AI", None)
+        if sides:                                          # the real sheets stage needs real elevations: a stand-in writes the files
+            monkeypatch.setattr(run, "s_sheets", lambda p: [put(f) for f in run._sheet_files(p)])
+        return f
+    return make
+
+
+def go(root, *names, **kw):
+    return run.run_projects(list(names), root, **kw)
+
+
+def pod_up(root):
+    put(Path(root) / "out" / "pod.json")
+
+
+def steps(f):
+    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
+
+
+def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    assert go(tmp_path, "p1") == 0
+    s = steps(f)
+    first = lambda *k: s.index(k)                                              # noqa: E731
+    order = [("ingest",), ("read",), ("ingest", "resheet"), ("check",), ("check", "packets"), ("check", "apply"), ("check", "overlay"),
+             ("check", "apply-complete"), ("build",), ("inspect", "elevations"), ("inspect", "job"), ("inspect", "gate"), ("build",),
+             ("inspect", "drawn"), ("rooms",), ("paint",)]
+    pos, at = [], 0
+    for k in order:
+        at = s.index(k, at)
+        pos.append(at)
+        at += 1
+    assert pos == sorted(set(pos))
+    assert [e[:2] for e in f.events if e[0] == "AI"].count(("AI", "inspector")) == 1
+    assert {e[1] for e in f.events if e[0] == "AI"} == {"reader", "inspector"}
+    assert len(f.calls("check", "packets")) == 2 and len(f.calls("paint")) == 2           # two rounds (the second finds none); outdoors and indoors
+    assert (tmp_path / "results/run/p1/p1_exterior.png").is_file()
+    p = run.Project(tmp_path, "p1")
+    assert all(p.stages[s]["state"] == "done" for s in run.STAGES)
+    n = len(f.events)
+    assert go(tmp_path, "p1") == 0 and len(f.events) == n                     # run again: nothing to do, nothing called
+
+
+def test_stops_at_the_first_ai_stage_and_goes_on_when_the_answer_is_there(tmp_path, make, capsys):
+    f = make("p1")
+    assert go(tmp_path, "p1") == run.EXIT_WAITING
+    out = capsys.readouterr().out.splitlines()
+    job = tmp_path / "out/p1/read/jobs/01_set.md"
+    assert f"reader {job}" in out and "p1: waiting at read_set" in out
+    assert [e[0] for e in f.events] == ["ingest", "read"]
+    assert run.Project(tmp_path, "p1").stages["read_set"]["state"] == "waiting"
+    put(tmp_path / "out/p1/read/set.json")                                    # the reader answers
+    assert go(tmp_path, "p1") == run.EXIT_WAITING
+    out = capsys.readouterr().out.splitlines()
+    assert f"reader {tmp_path / 'out/p1/read/jobs/plan_S1.md'}" in out and f"reader {tmp_path / 'out/p1/read/jobs/vertical.md'}" in out
+    assert len(f.calls("ingest")) == 2 and len(f.calls("ingest", "resheet")) == 1      # ingest was not run again
+    assert run.Project(tmp_path, "p1").stages["resheet"]["state"] == "done"
+
+
+def test_ai_is_called_instead_of_waiting(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    assert go(tmp_path, "p1", until="read_sheets") == 0
+    assert [e[1:] for e in f.events if e[0] == "AI"] == [("reader", "01_set.md"), ("reader", "plan_S1.md"), ("reader", "vertical.md")]
+
+
+def test_until_stops_after_the_stage(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    assert go(tmp_path, "p1", until="check") == 0
+    assert f.calls("check") and not f.calls("build") and not f.kinds("pod")
+    st = run.Project(tmp_path, "p1").stages
+    assert st["check"]["state"] == "done" and "second_look" not in st
+
+
+def test_redo_forgets_the_stage_and_the_later_ones(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    assert go(tmp_path, "p1") == 0
+    f.events.clear()
+    assert go(tmp_path, "p1", redo="model") == 0
+    assert f.calls("build") and f.calls("paint") and not f.calls("ingest") and not f.calls("check") and not f.kinds("AI")
+    assert [e[1] for e in f.events if e[0] == "build"][0].endswith("brief.json")
+    f.events.clear()
+    assert go(tmp_path, "p1", redo="check") == 0
+    assert f.calls("check") and f.calls("build") and not f.calls("ingest")
+
+
+def test_all_rooms_go_after_one_interior_flag(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    go(tmp_path, "p1", until="views")
+    views = [e for e in f.calls("build") if "--prisms-only" not in e]
+    assert len(views) == 1
+    e = views[0]
+    assert e.count("--interior") == 1 and "--exterior" in e
+    assert e[e.index("--interior") + 1:] == ("G/r1", "G/r2")
+
+
+def test_status_has_one_line_per_stage(tmp_path, make, capsys):
+    make("p1")
+    go(tmp_path, "p1")
+    capsys.readouterr()
+    assert run.main(["status", "p1", "--root", str(tmp_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [ln.split()[1] for ln in lines] == run.STAGES
+    assert lines[0].split()[2] == "done" and lines[1].split()[2] == "waiting"
+    assert "waits for: reader" in lines[1] and "set.json" in lines[1]
+    assert lines[2].split()[2] == "todo"
+    put(tmp_path / "out/p1/read/set.json")
+    run.main(["status", "p1", "--root", str(tmp_path)])
+    assert capsys.readouterr().out.splitlines()[1].split()[2] == "done"
+
+
+def test_two_projects_share_one_pod(tmp_path, make, monkeypatch):
+    f = make("p1", "p2")
+    monkeypatch.setattr(run, "AI", f.ai)
+    assert go(tmp_path, "p1", "p2", use_pod=True, max_minutes=30, max_usd=2, min_vram=24) == 0
+    pods = [e[1] for e in f.kinds("pod")]
+    assert pods == ["up", "deploy", "down"]
+    up = next(e for e in f.kinds("pod") if e[1] == "up")
+    assert up[up.index("--max-minutes") + 1:up.index("--max-minutes") + 2] == ("30",) and "--min-vram" in up
+    i_up, i_down = f.events.index(up), f.events.index(("pod", "down"))
+    assert len([e for e in f.kinds("rooms")]) == 2 and all(f.events.index(e) < i_up for e in f.kinds("rooms"))
+    paints = [i for i, e in enumerate(f.events) if e[0] == "paint"]
+    assert len(paints) == 4 and all(i_up < i < i_down for i in paints)
+    assert not (tmp_path / "out" / "pod.json").exists()
+    for n in ("p1", "p2"):
+        assert (tmp_path / f"results/run/{n}/{n}_exterior.png").is_file() and (tmp_path / f"results/run/{n}/{n}_interior_r_r1.png").is_file()
+        assert run.Project(tmp_path, n).stages["paint"]["state"] == "done" and "pod_minutes" in run.Project(tmp_path, n).stages["paint"]
+
+
+def test_pod_goes_down_when_painting_raises(tmp_path, make, monkeypatch):
+    f = make("p1", "p2")
+    monkeypatch.setattr(run, "AI", f.ai)
+    f.paint_error = RuntimeError("the pod fell over")
+    assert go(tmp_path, "p1", "p2", use_pod=True) == run.EXIT_FAILED
+    assert [e[1] for e in f.kinds("pod")] == ["up", "deploy", "down"]
+    st = run.Project(tmp_path, "p1").stages
+    assert st["paint"]["state"] == "failed" and "fell over" in st["paint"]["error"] and "sheets" not in st
+    f.paint_error = KeyboardInterrupt()                                       # even an interrupt ends the pod
+    with pytest.raises(KeyboardInterrupt):
+        go(tmp_path, "p1", "p2", use_pod=True)
+    assert [e[1] for e in f.kinds("pod")][-3:] == ["up", "deploy", "down"]
+
+
+def test_painting_without_a_pod_says_so(tmp_path, make, monkeypatch, capsys):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    assert go(tmp_path, "p1") == run.EXIT_POD
+    assert "needs a pod" in capsys.readouterr().out
+    assert not f.kinds("pod") and not f.calls("paint")
+    assert "paint" not in run.Project(tmp_path, "p1").stages or run.Project(tmp_path, "p1").stages["paint"].get("state") != "done"
+
+
+def test_an_existing_pod_is_used_and_left_up(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    assert go(tmp_path, "p1") == 0
+    assert not f.kinds("pod") and (tmp_path / "out" / "pod.json").is_file()
+    assert all("--pod" in e and e[e.index("--pod") + 1] == str(tmp_path / "out" / "pod.json") for e in f.calls("paint"))
+    ext = next(e for e in f.calls("paint") if "zdrawn" in e)
+    assert ext[ext.index("--only") + 1:] == ("ext_front", "ext_street_l")
+
+
+def test_a_failed_stage_is_reported_and_the_other_project_goes_on(tmp_path, make, monkeypatch):
+    f = make("p1", "p2")
+    monkeypatch.setattr(run, "AI", f.ai)
+    (tmp_path / "golden/p1/p1.dwg").unlink()
+    assert go(tmp_path, "p1", "p2", until="check") == run.EXIT_FAILED
+    assert run.Project(tmp_path, "p1").stages["ingest"]["state"] == "failed"
+    assert run.Project(tmp_path, "p2").stages["check"]["state"] == "done"
+
+
+def test_the_sheets_of_a_project_without_elevations(tmp_path, make):
+    make("p1")
+    p = run.Project(tmp_path, "p1")
+    put(p.brief_file, json.dumps(brief(False)))
+    for i, k in (("ext_front", "exterior"), ("ext_street_l", "exterior"), ("r_r1_a", "interior"), ("r_r1_b", "interior")):
+        (p.build / "views" / i).mkdir(parents=True)
+        Image.new("RGB", (30, 20), "gray").save(p.build / "views" / i / "render_zdrawn.png" if k == "exterior" else p.build / "views" / i / "render_qwords.png")
+    put(p.build / "cameras.json", json.dumps([{"id": "ext_front", "kind": "exterior"}, {"id": "ext_street_l", "kind": "exterior"},
+                                              {"id": "r_r1_a", "kind": "interior"}, {"id": "r_r1_b", "kind": "interior"}]))
+    assert not run.PROOF["sheets"](p)
+    run.s_sheets(p)
+    assert sorted(f.name for f in p.results.iterdir()) == ["p1_exterior.png", "p1_interior_r_r1.png"]
+    assert run.PROOF["sheets"](p)
