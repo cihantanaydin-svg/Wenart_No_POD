@@ -17,6 +17,7 @@ from PIL import Image
 from wenart2.paint.models import EDIT_MODELS
 
 POD_JSON = Path("out") / "pod.json"
+RETRIES, RETRY_WAIT_S = 3, 5.0   # tries of one request when the connection itself fails, and the wait between them
 STARTING = (502, 503)   # what the RunPod proxy and pod_recv answer while the pod is still starting
 
 
@@ -48,6 +49,16 @@ class PaintClient:
                                '{"url": ..., "token": ...}') from None
 
     def _request(self, path: str, body: bytes | None = None, timeout: float | None = None):
+        """One request; a connection that the proxy drops (reset, short read) is tried again, RETRIES times in all."""
+        for left in range(RETRIES - 1, -1, -1):
+            try:
+                return self._once(path, body, timeout)
+            except PaintError as exc:
+                if exc.code is not None or left == 0:          # an answer from the server, or the last try
+                    raise
+                time.sleep(RETRY_WAIT_S)
+
+    def _once(self, path: str, body: bytes | None = None, timeout: float | None = None):
         req = urllib.request.Request(self.url + path, data=body, method="GET" if body is None else "POST")
         req.add_header("User-Agent", "wenart2-paint/0.1")  # RunPod's proxy answers 403 to urllib's default
         if body is not None:
