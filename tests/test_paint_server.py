@@ -3,6 +3,7 @@ import base64
 import json
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -218,3 +219,164 @@ def test_wait_ready_fails_at_once_on_an_error_field_or_a_401(pod):
     with pytest.raises(RuntimeError, match="boom"):
         PaintClient(url, "s3cret").wait_ready(30, 5)
     assert __import__("time").time() - t < 3
+
+
+# ---- jobs: a paint call that never holds one HTTP request for long ----
+
+class GatedBackend(FakeBackend):
+    """Each paint waits for one ``gate.release()``; seeds are noted in the order they are painted; seed 99 fails."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate, self.painted = threading.Semaphore(0), []
+
+    def paint(self, control, prompt, **kw):
+        self.gate.acquire(timeout=10)
+        self.painted.append(kw["seed"])
+        if kw["seed"] == 99:
+            raise RuntimeError("boom")
+        return super().paint(control, prompt, **kw)
+
+
+@pytest.fixture
+def jobpod(monkeypatch):
+    from wenart2.paint.server import FakeEditBackend
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    be = GatedBackend()
+    srv = Server(("127.0.0.1", 0), be, token="s3cret", extra={"qwen": FakeEditBackend("qwen", reason="gated")})
+    srv.start_loading().join()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", srv, be
+    be.gate.release(5)                            # let a worker that still waits go
+    srv.shutdown()
+    srv.server_close()
+
+
+def body(**kw):
+    return {"prompt": "p", "control_png": b64(control()), "width": 96, "height": 64, **kw}
+
+
+def raw_get(url, path, token="s3cret"):
+    req = urllib.request.Request(url + path, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, r.read(), r.headers
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), exc.headers
+
+
+def hand_in(url, **kw):
+    code, data = raw_post(url, "s3cret", body(job=True, **kw))
+    assert code == 202, data
+    return json.loads(data)["job"]
+
+
+def fetch(url, jid, tries=200):
+    for _ in range(tries):
+        code, data, headers = raw_get(url, f"/job/{jid}")
+        if code != 200 or headers["Content-Type"] != "application/json":
+            return code, data, headers
+        time.sleep(0.02)
+    raise AssertionError("the job did not finish")
+
+
+def test_a_job_answers_what_the_plain_call_answers(jobpod):
+    url, _, be = jobpod
+    be.gate.release(2)
+    req = urllib.request.Request(url + "/paint", data=json.dumps(body(seed=3)).encode(), method="POST",
+                                 headers={"Authorization": "Bearer s3cret"})
+    with urllib.request.urlopen(req) as r:
+        plain, plain_meta = r.read(), r.headers["X-Meta"]
+    code, data, headers = fetch(url, hand_in(url, seed=3))
+    assert code == 200 and headers["Content-Type"] == "image/png"
+    assert data == plain and headers["X-Meta"] == plain_meta and json.loads(plain_meta)["seed"] == 3
+
+
+def test_jobs_are_painted_in_order_and_ahead_counts_down(jobpod):
+    url, _, be = jobpod
+    first, second = hand_in(url, seed=1), hand_in(url, seed=2)
+    for _ in range(100):                          # the worker takes the first job
+        code, data, _ = raw_get(url, f"/job/{first}")
+        if json.loads(data).get("state") == "running":
+            break
+        time.sleep(0.02)
+    one, two = json.loads(raw_get(url, f"/job/{first}")[1]), json.loads(raw_get(url, f"/job/{second}")[1])
+    assert (one["state"], one["ahead"]) == ("running", 0) and (two["state"], two["ahead"]) == ("queued", 1)
+    assert two["seconds"] >= 0
+    be.gate.release()                             # the first is painted; the second is next
+    assert fetch(url, first)[0] == 200
+    assert json.loads(raw_get(url, f"/job/{second}")[1])["ahead"] == 0
+    be.gate.release()
+    assert fetch(url, second)[0] == 200
+    assert be.painted == [1, 2]
+
+
+def test_a_failed_job_answers_the_status_and_error_of_the_plain_call(jobpod):
+    url, _, be = jobpod
+    be.gate.release(2)
+    for extra in ({"model": "qwen"}, {"seed": 99}):
+        plain_code, plain = raw_post(url, "s3cret", body(**extra))
+        code, data, _ = fetch(url, hand_in(url, **extra))
+        assert (code, json.loads(data)) == (plain_code, json.loads(plain)) and plain_code in (500, 503)
+        assert json.loads(data)["error"]
+
+
+def test_a_fetched_job_is_gone_and_an_unknown_one_is_404(jobpod):
+    url, srv, be = jobpod
+    be.gate.release()
+    jid = hand_in(url)
+    assert fetch(url, jid)[0] == 200
+    assert raw_get(url, f"/job/{jid}")[0] == 404 and raw_get(url, "/job/nope")[0] == 404
+    assert raw_get(url, "/job/nope", token="wrong")[0] == 401 and not srv.jobs
+
+
+def test_a_finished_job_nobody_fetched_is_dropped_after_job_keep_s(jobpod, monkeypatch):
+    from wenart2.paint import server as sv
+    url, _, be = jobpod
+    monkeypatch.setattr(sv, "JOB_KEEP_S", 0.1)
+    be.gate.release()
+    jid = hand_in(url)
+    while len(be.painted) < 1:
+        time.sleep(0.02)
+    time.sleep(0.3)
+    assert raw_get(url, f"/job/{jid}")[0] == 404
+
+
+def test_a_bad_request_with_job_is_refused_at_once(jobpod):
+    url, srv, _ = jobpod
+    for bad in (body(job=True, width=100), body(job=True, prompt=""), body(job="yes"), body(job=1),
+                body(job=True, model="nope")):
+        code, data = raw_post(url, "s3cret", bad)
+        assert code == 400 and json.loads(data)["error"], bad
+    srv.loaded = False
+    assert raw_post(url, "s3cret", body(job=True))[0] == 503
+    assert not srv.jobs and srv.worker is None
+
+
+def test_the_client_paints_through_a_job(jobpod):
+    url, _, be = jobpod
+    be.gate.release(2)
+    client = PaintClient(url, "s3cret")
+    img, meta = client.paint(control(), "a room", seed=3, width=128, height=80)
+    assert img.shape == (80, 128, 3) and meta["backend"] == "fake" and meta["seed"] == 3
+    with pytest.raises(RuntimeError, match="answered 500: RuntimeError: boom"):
+        client.paint(control(), "a room", seed=99)
+
+
+def test_the_client_times_out_on_a_job_that_never_finishes(jobpod, monkeypatch):
+    from wenart2.paint import client as cl
+    url, _, _ = jobpod                            # the gate stays shut
+    monkeypatch.setattr(cl, "JOB_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(cl, "POLL_S", 0.05)
+    with pytest.raises(cl.PaintError, match="did not finish in"):
+        PaintClient(url, "s3cret").paint(control(), "a room")
+
+
+def test_the_client_says_so_when_the_server_lost_the_job(jobpod, monkeypatch):
+    from wenart2.paint import client as cl
+    url, srv, _ = jobpod
+    monkeypatch.setattr(cl, "POLL_S", 0.05)
+    threading.Timer(0.2, srv.jobs.clear).start()
+    with pytest.raises(cl.PaintError, match="lost the job"):
+        PaintClient(url, "s3cret").paint(control(), "a room")

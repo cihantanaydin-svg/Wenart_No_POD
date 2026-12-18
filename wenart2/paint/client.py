@@ -1,5 +1,5 @@
 """Client of the paint server (server.py). Reads out/pod.json ({"url", "token"}) and sends the token as
-``Authorization: Bearer <token>`` to <url>/ready and <url>/paint. The token is never printed."""
+``Authorization: Bearer <token>`` to <url>/ready, <url>/paint and <url>/job/<id>. The token is never printed."""
 from __future__ import annotations
 
 import base64
@@ -18,6 +18,7 @@ from wenart2.paint.models import EDIT_MODELS
 
 POD_JSON = Path("out") / "pod.json"
 RETRIES, RETRY_WAIT_S = 3, 5.0   # tries of one request when the connection itself fails, and the wait between them
+POLL_S, JOB_TIMEOUT_S = 2.0, 1200.0   # a paint is a job on the server (the pod proxy cuts a call at ~100 s): poll it
 STARTING = (502, 503)   # what the RunPod proxy and pod_recv answer while the pod is still starting
 
 
@@ -79,6 +80,22 @@ class PaintClient:
         except (OSError, http.client.HTTPException) as exc:  # reset, timeout while reading, short read
             raise PaintError(f"cannot reach the paint server: {type(exc).__name__}") from None
 
+    def _wait_job(self, job: str):
+        """Poll GET /job/<id> every POLL_S until the picture is ready; a failed job raises its PaintError."""
+        end = time.time() + JOB_TIMEOUT_S
+        while True:
+            try:
+                data, headers = self._request(f"/job/{job}", timeout=30)
+            except PaintError as exc:
+                if exc.code == 404:
+                    raise PaintError("the server lost the job", 404) from None
+                raise
+            if headers.get("Content-Type") == "image/png":
+                return data, headers
+            if time.time() > end:
+                raise PaintError(f"the paint job did not finish in {JOB_TIMEOUT_S:.0f} s")
+            time.sleep(POLL_S)
+
     def ready(self) -> dict:
         body, _ = self._request("/ready", timeout=30)
         return json.loads(body)
@@ -115,7 +132,7 @@ class PaintClient:
         width = width or control.shape[1]
         b64 = lambda a: None if a is None else base64.b64encode(png_bytes(a)).decode()  # noqa: E731
         req = {"model": model, "prompt": prompt, "control_png": b64(control), "seed": seed, "width": width,
-               "height": height}
+               "height": height, "job": True}
         if steps is not None:
             req["steps"] = steps
         if model in EDIT_MODELS:
@@ -125,5 +142,7 @@ class PaintClient:
         else:
             req.update(init_png=b64(init), strength=strength, control_scale=control_scale)
         data, headers = self._request("/paint", json.dumps(req).encode())
+        if headers.get("Content-Type") != "image/png":    # 202 {"job": id}: poll until the picture is there
+            data, headers = self._wait_job(json.loads(data)["job"])
         meta = json.loads(headers.get("X-Meta") or "{}")
         return np.asarray(Image.open(io.BytesIO(data)).convert("RGB")), meta

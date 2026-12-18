@@ -9,6 +9,10 @@
                control_scale (steps default 8). The edit models "klein", "qwen" and "flux2dev" take ref_pngs (a list
                of style references) and guidance; control_png is their guide image; steps and guidance default to
                models.EDIT (klein 4 / 1.0, qwen 40 / 4.0, flux2dev 28 / 4.0).
+  POST /paint with "job": true answers at once 202 {"job": id}; one worker paints the jobs in order, with the same
+               code and GPU lock. GET /job/<id> -> 200 {"state": "queued"|"running", "ahead", "seconds"} while it waits,
+               then what /paint would have answered (PNG + X-Meta, or the error status and {"error"}); it is kept until
+               fetched once and for JOB_KEEP_S at most; an unknown id is 404. (The pod proxy cuts a call at about 100 s.)
   A bad request gets 400 {"error"}; the models still loading 503; a model that is not available (not downloaded,
   gated without a token, GPU too small) 503 {"error": "not available: ..."}; a wrong token 401; a failed paint 500.
 
@@ -27,7 +31,10 @@ import hmac
 import io
 import json
 import os
+import queue
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -40,6 +47,7 @@ from wenart2.paint.edit import ModelUnavailable
 MAX_BODY = 256 * 2 ** 20
 MAX_SIDE = 2560
 MODELS = ("zimage", *M.EDIT_MODELS)
+JOB_KEEP_S = 600.0      # a finished job that nobody fetched is dropped after this
 
 
 class FakeBackend:
@@ -137,7 +145,7 @@ def _number(req, key, default, kind, low, high):
 
 
 def parse_request(body: bytes) -> dict:
-    """The validated arguments of ``backend.paint`` from the JSON body, plus ``model``; BadRequest otherwise."""
+    """The validated arguments of ``backend.paint`` from the JSON body, plus ``model`` and ``job``; BadRequest otherwise."""
     try:
         req = json.loads(body)
     except ValueError:
@@ -155,7 +163,10 @@ def parse_request(body: bytes) -> dict:
     if width % 16 or height % 16:
         raise BadRequest("width and height must be multiples of 16")
     control = _png("control_png", req.get("control_png"), required=True)
-    common = {"model": model, "prompt": prompt, "width": width, "height": height,
+    job = req.get("job", False)
+    if not isinstance(job, bool):
+        raise BadRequest("job must be true or false")
+    common = {"model": model, "prompt": prompt, "width": width, "height": height, "job": job,
               "seed": _number(req, "seed", 0, int, 0, 2 ** 63 - 1)}
     if model in M.EDIT_MODELS:
         edit = M.EDIT[model]
@@ -190,6 +201,11 @@ class Server(ThreadingHTTPServer):
         self.seen = set()                         # models loaded at least once (the rest are parked on the CPU)
         self.errors = {}                          # load errors of the other models
         self.gpu_lock = threading.Lock()          # one paint (or model swap) at a time
+        self.jobs = {}                            # id -> {"args", "t0", "state", "done_at", "answer"}
+        self.waiting = []                         # ids of the jobs not done, in the order they came
+        self.jobs_lock = threading.Lock()
+        self.job_queue = queue.Queue()
+        self.worker = None
 
     @property
     def backend(self):
@@ -241,6 +257,70 @@ class Server(ThreadingHTTPServer):
         self.errors.pop(name, None)
         self.on_gpu = name
         return be
+
+    def paint_now(self, args: dict):
+        """Paint ``args`` (the parsed request without ``job``); ``(status, body, content type, extra headers)``."""
+        args = dict(args)
+        name, prompt = args.pop("model"), args.pop("prompt")
+        try:
+            with self.gpu_lock:
+                be = self.activate(name)
+                if name in M.EDIT_MODELS:
+                    img, meta = be.paint(args.pop("images"), prompt, **args)
+                else:
+                    img, meta = be.paint(args.pop("control"), prompt, **args)
+        except ModelUnavailable as exc:           # the other models keep working
+            return 503, json.dumps({"error": str(exc)}).encode(), "application/json", {}
+        except ValueError as exc:                 # e.g. a strength that leaves no denoising step
+            return 400, json.dumps({"error": str(exc)}).encode(), "application/json", {}
+        except Exception as exc:  # noqa: BLE001
+            return 500, json.dumps({"error": f"{type(exc).__name__}: {exc}"}).encode(), "application/json", {}
+        buf = io.BytesIO()
+        Image.fromarray(img).save(buf, "PNG")
+        return 200, buf.getvalue(), "image/png", {"X-Meta": json.dumps(meta)}
+
+    def submit(self, args: dict) -> str:
+        """Queue a job; the worker thread starts with the first one."""
+        jid = uuid.uuid4().hex
+        with self.jobs_lock:
+            self._purge()
+            self.jobs[jid] = {"args": args, "t0": time.time(), "state": "queued", "done_at": None, "answer": None}
+            self.waiting.append(jid)
+            if self.worker is None:
+                self.worker = threading.Thread(target=self._work, daemon=True)
+                self.worker.start()
+            self.job_queue.put(jid)
+        return jid
+
+    def _work(self) -> None:
+        while True:
+            jid = self.job_queue.get()
+            with self.jobs_lock:
+                job = self.jobs[jid]
+                job["state"] = "running"
+            answer = self.paint_now(job["args"])
+            with self.jobs_lock:
+                job.update(answer=answer, state="done", done_at=time.time(), args=None)
+                self.waiting.remove(jid)
+
+    def _purge(self) -> None:
+        """Drop finished jobs that nobody fetched in JOB_KEEP_S. Call with jobs_lock held."""
+        now = time.time()
+        for jid in [j for j, v in self.jobs.items() if v["done_at"] is not None and now - v["done_at"] > JOB_KEEP_S]:
+            del self.jobs[jid]
+
+    def job_status(self, jid: str):
+        """``("wait", {state, ahead, seconds})``, ``("done", answer)`` (the job is gone after it) or None."""
+        with self.jobs_lock:
+            self._purge()
+            job = self.jobs.get(jid)
+            if job is None:
+                return None
+            if job["state"] == "done":
+                del self.jobs[jid]
+                return "done", job["answer"]
+            return "wait", {"state": job["state"], "ahead": self.waiting.index(jid),
+                            "seconds": round(time.time() - job["t0"], 1)}
 
     def models_state(self) -> dict:
         out = {}
@@ -295,7 +375,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._authorized():
             return self._json(401, {"error": "unauthorized"})
-        if self.path.split("?")[0] != "/ready":
+        path = self.path.split("?")[0]
+        if path.startswith("/job/"):
+            got = self.server.job_status(path[len("/job/"):])
+            if got is None:
+                return self._json(404, {"error": "unknown job"})
+            if got[0] == "wait":
+                return self._json(200, got[1])
+            code, body, ctype, extra = got[1]
+            return self._send(code, body, ctype, extra)
+        if path != "/ready":
             return self._json(404, {"error": "not found"})
         s = self.server
         info = {"gpu": None, "vram_gb": None}
@@ -326,26 +415,13 @@ class Handler(BaseHTTPRequestHandler):
         s = self.server
         if not s.loaded:
             return self._json(503, {"error": s.error or "the models are still loading"})
-        name = args.pop("model")
+        name = args["model"]
         if name not in s.backends:
             return self._json(400, {"error": f"model {name} is not served here"})
-        prompt = args.pop("prompt")
-        try:
-            with s.gpu_lock:
-                be = s.activate(name)
-                if name in M.EDIT_MODELS:
-                    img, meta = be.paint(args.pop("images"), prompt, **args)
-                else:
-                    img, meta = be.paint(args.pop("control"), prompt, **args)
-        except ModelUnavailable as exc:           # the other models keep working
-            return self._json(503, {"error": str(exc)})
-        except ValueError as exc:                 # e.g. a strength that leaves no denoising step
-            return self._json(400, {"error": str(exc)})
-        except Exception as exc:  # noqa: BLE001
-            return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
-        buf = io.BytesIO()
-        Image.fromarray(img).save(buf, "PNG")
-        self._send(200, buf.getvalue(), "image/png", {"X-Meta": json.dumps(meta)})
+        if args.pop("job"):
+            return self._json(202, {"job": s.submit(args)})
+        code, out, ctype, extra = s.paint_now(args)
+        self._send(code, out, ctype, extra)
 
 
 def main(argv=None) -> None:
