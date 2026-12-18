@@ -1,0 +1,315 @@
+{
+ "project": "fixture_house",
+ "unit_m": 0.01,
+ "sheets": [
+  {
+   "ev": {
+    "sheet": "S1"
+   },
+   "conf": 0.9,
+   "by": "model",
+   "id": "S1",
+   "role": "plan",
+   "region": [
+    0,
+    0,
+    1000,
+    800
+   ],
+   "title": "ZEMİN KAT PLANI",
+   "scale": 50
+  }
+ ],
+ "storeys": [
+  {
+   "ev": {
+    "sheet": "S1"
+   },
+   "conf": 0.9,
+   "by": "model",
+   "name": "ZEMİN KAT",
+   "level": 0.0,
+   "height": 3.0,
+   "sheet": "S1",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     1000,
+     0
+    ],
+    [
+     1000,
+     800
+    ],
+    [
+     0,
+     800
+    ]
+   ],
+   "rooms": [
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "salon",
+     "name": "SALON",
+     "type": "living",
+     "flat": "A",
+     "area_text": 43.1,
+     "outline": [
+      [
+       25,
+       25
+      ],
+      [
+       600,
+       25
+      ],
+      [
+       600,
+       775
+      ],
+      [
+       25,
+       775
+      ]
+     ]
+    },
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "mutfak",
+     "name": "MUTFAK",
+     "type": "kitchen",
+     "flat": "A",
+     "area_text": 26.2,
+     "outline": [
+      [
+       625,
+       25
+      ],
+      [
+       975,
+       25
+      ],
+      [
+       975,
+       775
+      ],
+      [
+       625,
+       775
+      ]
+     ]
+    }
+   ],
+   "openings": [
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "D1",
+     "kind": "door",
+     "at": [
+      [
+       612.5,
+       300
+      ],
+      [
+       612.5,
+       390
+      ]
+     ],
+     "rooms": [
+      "salon",
+      "mutfak"
+     ],
+     "width": 0.9,
+     "height": 2.1,
+     "sill": 0.0,
+     "tag": "P1"
+    },
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "W1",
+     "kind": "window",
+     "at": [
+      [
+       200,
+       12.5
+      ],
+      [
+       320,
+       12.5
+      ]
+     ],
+     "rooms": [
+      "salon",
+      "out"
+     ],
+     "width": 1.2,
+     "height": 1.4,
+     "sill": 0.9,
+     "tag": "120/140"
+    }
+   ]
+  },
+  {
+   "ev": {
+    "sheet": "S1"
+   },
+   "conf": 0.9,
+   "by": "model",
+   "name": "1. KAT",
+   "level": 3.0,
+   "height": 3.0,
+   "sheet": "S1",
+   "outline": [
+    [
+     0,
+     0
+    ],
+    [
+     1000,
+     0
+    ],
+    [
+     1000,
+     800
+    ],
+    [
+     0,
+     800
+    ]
+   ],
+   "rooms": [
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "yatak",
+     "name": "YATAK ODASI",
+     "type": "bedroom",
+     "flat": "B",
+     "area_text": 71.3,
+     "outline": [
+      [
+       25,
+       25
+      ],
+      [
+       975,
+       25
+      ],
+      [
+       975,
+       775
+      ],
+      [
+       25,
+       775
+      ]
+     ]
+    }
+   ],
+   "openings": [
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "W2",
+     "kind": "window",
+     "at": [
+      [
+       350,
+       12.5
+      ],
+      [
+       470,
+       12.5
+      ]
+     ],
+     "rooms": [
+      "yatak",
+      "out"
+     ],
+     "width": 1.2,
+     "height": 1.4,
+     "sill": 0.9,
+     "tag": "120/140"
+    }
+   ],
+   "balconies": [
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "kind": "balcony",
+     "outline": [
+      [
+       200,
+       -120
+      ],
+      [
+       600,
+       -120
+      ],
+      [
+       600,
+       0
+      ],
+      [
+       200,
+       0
+      ]
+     ],
+     "flat": "B",
+     "railing": "solid",
+     "area_text": 4.8
+    }
+   ]
+  }
+ ],
+ "roof": {
+  "ev": {
+   "sheet": "S1"
+  },
+  "conf": 0.9,
+  "by": "model",
+  "form": "gable",
+  "pitch": 30,
+  "overhang": 0.5,
+  "parapet": null,
+  "ridge": "x"
+ },
+ "site": {
+  "ev": {
+   "sheet": "S1"
+  },
+  "conf": 0.9,
+  "by": "model",
+  "north": 0,
+  "street_side": "down",
+  "ground_level": 0.0
+ }
+}

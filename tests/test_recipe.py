@@ -1,0 +1,144 @@
+import copy
+import json
+from collections import Counter
+from pathlib import Path
+
+import jsonschema
+import pytest
+from shapely.geometry import Point
+
+from wenart2.build import recipe
+
+FIX = Path(__file__).parent / "fixtures"
+SCHEMA = json.loads((Path(__file__).parents[1] / "wenart2" / "brief.schema.json").read_text())
+
+
+@pytest.fixture
+def brief():
+    return json.loads((FIX / "house.json").read_text())
+
+
+def validate(b):
+    jsonschema.Draft202012Validator(SCHEMA).validate(b)
+
+
+def solid_at(model, cls, pt, z, storey=None):
+    return any(p["cls"] == cls and p["polygon"] is not None and p["z0"] - 1e-9 <= z <= p["z1"] + 1e-9
+               and p["polygon"].contains(Point(pt)) and (storey is None or p["storey"] == storey) for p in model.prisms)
+
+
+def test_fixture_is_valid_and_centred(brief):
+    validate(brief)
+    m = recipe.build(brief)
+    x0, y0, x1, y1 = m.footprint.bounds
+    assert (x1 - x0, y1 - y0) == pytest.approx((10.0, 8.0), abs=0.3)  # unit_m 0.01 applied (outline 1000 x 800)
+    assert m.footprint.centroid.coords[0] == pytest.approx((0, 0), abs=0.05)
+    assert {p["cls"] for p in m.prisms} >= {"wall", "floor", "ceiling", "roof", "glass", "frame", "door", "balcony",
+                                             "railing", "ground"}
+
+
+def test_window_is_a_hole_in_its_wall_band_and_solid_below_the_sill(brief):
+    m = recipe.build(brief)
+    w = next(o for o in m.openings if o["id"] == "W1")
+    assert (w["z0"], w["z1"]) == (0.9, 2.3)
+    mid = w["mid"]
+    assert not solid_at(m, "wall", mid, 1.5)            # open in the glass band
+    assert solid_at(m, "wall", mid, 0.5)                # solid below the sill
+    assert solid_at(m, "wall", mid, 2.5)                # solid above the head
+    assert not solid_at(m, "wall", (mid[0] + 0.5, mid[1]), 1.5)
+    assert solid_at(m, "wall", (mid[0] + 0.8, mid[1]), 1.5)  # the next piece of wall is still there
+    assert solid_at(m, "glass", mid, 1.5) and solid_at(m, "frame", (mid[0] + 0.58, mid[1]), 1.5)
+
+
+def test_door_is_open_to_the_floor(brief):
+    m = recipe.build(brief)
+    d = next(o for o in m.openings if o["id"] == "D1")
+    assert not solid_at(m, "wall", d["mid"], 0.05) and not solid_at(m, "wall", d["mid"], 2.0)
+    assert solid_at(m, "wall", d["mid"], 2.4)
+    assert solid_at(m, "door", d["mid"], 1.0)
+
+
+def test_storeys_sit_at_their_levels(brief):
+    m = recipe.build(brief)
+    for name, level in (("ZEMİN KAT", 0.0), ("1. KAT", 3.0)):
+        walls = [p for p in m.prisms if p["cls"] == "wall" and p["storey"] == name and p["id"].endswith(":walls")]
+        assert min(p["z0"] for p in walls) == level
+        floor = next(p for p in m.prisms if p["cls"] == "floor" and p["storey"] == name)
+        assert floor["z1"] == level and floor["z0"] == pytest.approx(level - recipe.SLAB)
+    assert m.top_z == 6.0
+    roof = next(p for p in m.prisms if p["cls"] == "roof" and p.get("mesh"))
+    assert roof["z0"] == 6.0 and roof["z1"] > 6.5
+    ground = next(p for p in m.prisms if p["cls"] == "ground")
+    assert ground["z1"] == 0.0
+
+
+def test_like_copies_the_plan(brief):
+    b = copy.deepcopy(brief)
+    s1 = b["storeys"][1]
+    b["storeys"].append({"name": "2. KAT", "level": 6.0, "height": 3.0, "like": "1. KAT", "ev": s1["ev"],
+                         "conf": 0.8, "by": "inferred"})
+    validate(b)
+    m = recipe.build(b)
+
+    def sig(name):
+        walls = [p for p in m.prisms if p["cls"] == "wall" and p["storey"] == name and p["id"].endswith(":walls")]
+        return sorted((round(p["polygon"].area, 3), round(p["z1"] - p["z0"], 3)) for p in walls)
+
+    assert sig("2. KAT") == sig("1. KAT") != []
+    assert Counter(r["id"] for r in m.rooms)["yatak"] == 2
+    assert Counter(o["id"] for o in m.openings)["W2"] == 2
+    assert m.top_z == 9.0
+    assert min(p["z0"] for p in m.prisms if p["storey"] == "2. KAT" and p["id"].endswith(":walls")) == 6.0
+
+
+def test_missing_heights_get_defaults_and_are_flagged(brief):
+    b = copy.deepcopy(brief)
+    w = b["storeys"][0]["openings"][1]
+    w["height"], w["sill"] = None, None
+    m = recipe.build(b)
+    rec = next(o for o in m.openings if o["id"] == "W1")
+    assert (rec["z0"], rec["z1"]) == (0.9, 2.3) and rec["inferred"]
+    assert any(p["cls"] == "glass" and p["inferred"] for p in m.prisms)
+    assert not next(o for o in m.openings if o["id"] == "D1")["inferred"]
+
+
+def test_ground_level_and_no_roof_rooms_shell(brief):
+    b = copy.deepcopy(brief)
+    b["site"]["ground_level"] = 1.5
+    b["storeys"][1].pop("rooms")
+    b["storeys"][1].pop("openings")
+    b.pop("roof")
+    m = recipe.build(b)
+    assert next(p for p in m.prisms if p["cls"] == "ground")["z1"] == 1.5
+    shell = [p for p in m.prisms if p["cls"] == "wall" and p["storey"] == "1. KAT" and p["id"].endswith(":walls")]
+    assert shell and shell[0]["polygon"].area == pytest.approx(2 * (10 + 8) * 0.25 - 4 * 0.25 ** 2, abs=0.2)
+    assert any(p["id"] == "roof:deck" for p in m.prisms)  # no roof in the brief: flat
+
+
+def test_rooms_without_outline_are_grown_by_a_shell(brief):
+    b = copy.deepcopy(brief)
+    b["storeys"][0].pop("outline")
+    m = recipe.build(b)
+    x0, y0, x1, y1 = next(s for s in m.storeys if s["name"] == "ZEMİN KAT")["footprint"].bounds
+    assert x1 - x0 == pytest.approx(9.5 + 0.5, abs=0.01)
+
+
+@pytest.mark.parametrize("form", ["gable", "hip", "shed", "flat", "terrace", "barrel"])
+def test_roof_forms(brief, form):
+    b = copy.deepcopy(brief)
+    b["roof"] = {**b["roof"], "form": form, "rise": 1.2, "parapet": None}
+    validate(b)
+    m = recipe.build(b)
+    roof = [p for p in m.prisms if p["cls"] == "roof" and p["storey"] == "1. KAT" and p["z0"] >= 6.0 - 1e-9]
+    assert roof
+    top = max(p["z1"] for p in roof)
+    assert top > 6.05
+    if form == "barrel":
+        mesh = roof[0]["mesh"]
+        assert top == pytest.approx(6.0 + 0.2 + 1.2, abs=1e-6)   # eave fascia + the rise of the arc
+        edges = Counter()
+        for f in mesh["faces"]:                                  # closed: every edge in two faces, once each way
+            for i in range(len(f)):
+                edges[(f[i], f[(i + 1) % len(f)])] += 1
+        assert all(edges[(a, b2)] == 1 and edges[(b2, a)] == 1 for a, b2 in edges)
+        assert len(mesh["faces"]) >= 8 + 2 + 2                   # arc segments + fascia + two end walls
