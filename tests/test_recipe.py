@@ -569,3 +569,107 @@ def test_a_barrel_roof_with_eaves_and_top_fills_the_height_between_them(brief):
     assert low["z1"] < 6.0 - 0.5                                                     # only a top: the rise as read stays
     full = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 3.2, "top": 6.0})))
     assert full["z0"] == 3.2 and full["z1"] == pytest.approx(6.0)
+
+
+# ---------------------------------------------------------------- extras (chimney, cross gable, porch roof)
+
+def with_extras(brief, *extras):
+    b = copy.deepcopy(brief)
+    b["extras"] = [{"outline": rect(200, 200, 600, 400), "z0": 4.0, "z1": 6.0, **x} for x in extras]
+    validate(b)
+    return b
+
+
+def extra_prisms(m, id_):
+    return [p for p in m.prisms if p["id"] == f"extra:{id_}"]
+
+
+def assert_closed_solid(mesh):
+    """every edge is used once each way, and the faces enclose a positive volume"""
+    edges = Counter((f[i], f[(i + 1) % len(f)]) for f in mesh["faces"] for i in range(len(f)))
+    assert all(n == 1 and (b, a) in edges for (a, b), n in edges.items())
+    v, vol = mesh["verts"], 0.0
+    for f in mesh["faces"]:
+        for k in range(1, len(f) - 1):
+            a, b, c = v[f[0]], v[f[k]], v[f[k + 1]]
+            vol += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+    assert vol > 0
+
+
+def test_a_box_is_a_prism_of_its_outline(brief):
+    m = recipe.build(with_extras(brief, {"id": "chim", "kind": "box", "outline": rect(100, 100, 300, 200), "z0": 3.0, "z1": 7.5}))
+    (p,) = extra_prisms(m, "chim")
+    assert (p["cls"], p["storey"], p["z0"], p["z1"]) == ("wall", "extras", 3.0, 7.5)
+    assert p["polygon"].bounds == pytest.approx((-4.0, -3.0, -2.0, -2.0))      # cm * 0.01 minus the centre (5, 4)
+    c = recipe.build(with_extras(brief, {"id": "c", "kind": "box", "cls": "roof"}))
+    assert extra_prisms(c, "c")[0]["cls"] == "roof"
+
+
+def test_a_gable_has_its_ridge_through_the_middle_and_its_eaves_low(brief):
+    m = recipe.build(with_extras(brief, {"id": "g", "kind": "gable", "axis": [1, 0]}))
+    (p,) = extra_prisms(m, "g")
+    v = p["mesh"]["verts"]
+    assert (p["cls"], p["storey"], p["z0"], p["z1"]) == ("roof", "extras", 4.0, 6.0)
+    assert sorted(q[2] for q in v) == [4.0] * 4 + [6.0] * 2
+    ridge = sorted((q[0], q[1]) for q in v if q[2] == 6.0)
+    assert ridge == pytest.approx([(-3.0, -1.0), (1.0, -1.0)])                  # plan y 200..400 cm: the middle is -1.0
+    assert sorted(round(q[1], 6) for q in v if q[2] == 4.0) == [-2.0, -2.0, 0.0, 0.0]
+    assert_closed_solid(p["mesh"])
+
+
+def test_a_gable_without_an_axis_runs_along_the_longer_side_and_an_axis_can_turn_it(brief):
+    long_ = extra_prisms(recipe.build(with_extras(brief, {"id": "g", "kind": "gable"})), "g")[0]["mesh"]["verts"]
+    assert sorted(q[1] for q in long_ if q[2] == 6.0) == pytest.approx([-1.0, -1.0])   # the 4 m side is along x
+    turned = extra_prisms(recipe.build(with_extras(brief, {"id": "g", "kind": "gable", "axis": [0, 1]})), "g")[0]["mesh"]
+    assert sorted(q[0] for q in turned["verts"] if q[2] == 6.0) == pytest.approx([-1.0, -1.0])
+    assert sorted(q[1] for q in turned["verts"] if q[2] == 6.0) == pytest.approx([-2.0, 0.0])
+    assert_closed_solid(turned)
+
+
+def test_a_lean_to_falls_along_its_axis(brief):
+    m = recipe.build(with_extras(brief, {"id": "porch", "kind": "lean_to", "axis": [1, 0]}))
+    (p,) = extra_prisms(m, "porch")
+    v = p["mesh"]["verts"]
+    tops = {(q[0], q[1]): q[2] for q in v if q[2] in (6.0, 4.0)}
+    assert tops[(-3.0, -2.0)] == tops[(-3.0, 0.0)] == 6.0                       # the high edge, x = 200 cm
+    assert tops[(1.0, -2.0)] == tops[(1.0, 0.0)] == 4.0                         # the low edge, x = 600 cm
+    assert sorted({round(q[2], 6) for q in v}) == [3.88, 4.0, 5.88, 6.0]        # the underside is 0.12 lower
+    assert (p["cls"], p["z0"], p["z1"]) == ("roof", pytest.approx(3.88), 6.0)
+    assert_closed_solid(p["mesh"])
+    down = extra_prisms(recipe.build(with_extras(brief, {"id": "porch", "kind": "lean_to", "axis": [0, -1]})), "porch")[0]
+    assert sorted({round(q[2], 6) for q in down["mesh"]["verts"] if q[1] == 0.0}) == [5.88, 6.0]   # y = 400 cm is where it starts
+
+
+def test_a_post_reaches_from_the_ground_to_the_underside(brief):
+    b = with_extras(brief, {"id": "porch", "kind": "lean_to", "axis": [1, 0], "posts": [[250, 300], [600, 300]]})
+    b["site"]["ground_level"] = 0.3
+    m = recipe.build(b)
+    a, c = (p for p in m.prisms if p["id"].startswith("extra:porch:post"))
+    assert (a["id"], c["id"]) == ("extra:porch:post0", "extra:porch:post1")
+    assert (a["cls"], a["storey"], a["z0"]) == ("wall", "extras", 0.3)
+    assert a["polygon"].bounds == pytest.approx((-2.6, -1.1, -2.4, -0.9))       # 0.2 m square round (-2.5, -1.0)
+    assert a["z1"] == pytest.approx(6.0 - 2.0 * 0.125 - 0.12)                   # the fall at 1/8 of the way, less the slab
+    assert c["z1"] == pytest.approx(4.0 - 0.12)                                 # on the low edge
+    box_ = recipe.build(with_extras(brief, {"id": "b", "kind": "box", "posts": [[300, 300]]}))
+    assert next(p for p in box_.prisms if p["id"] == "extra:b:post0")["z1"] == 4.0   # a box: up to its z0
+
+
+@pytest.mark.parametrize("bad", [{"outline": [[0, 0], [100, 0]]}, {"z1": 4.0}, {"z1": 3.0}])
+def test_a_bad_extra_is_skipped_with_a_note(brief, bad):
+    b = copy.deepcopy(brief)
+    b["extras"] = [{"id": "bad", "kind": "box", "outline": rect(200, 200, 600, 400), "z0": 4.0, "z1": 6.0, **bad},
+                   {"id": "ok", "kind": "box", "outline": rect(200, 200, 600, 400), "z0": 4.0, "z1": 6.0}]
+    m = recipe.build(b)
+    assert not extra_prisms(m, "bad") and extra_prisms(m, "ok")
+    assert [n for n in m.notes if "bad" in n]
+    m = recipe.build(with_extras(brief, {"id": "l", "kind": "lean_to"}))              # a lean_to needs its axis
+    assert not extra_prisms(m, "l") and [n for n in m.notes if "extra" in n]
+
+
+def test_no_extras_changes_nothing(brief):
+    plain = [sig(p) for p in recipe.build(brief).prisms]
+    for e in ([], None):
+        b = copy.deepcopy(brief)
+        b["extras"] = e
+        assert [sig(p) for p in recipe.build(b).prisms] == plain
+    assert not any(p["storey"] == "extras" for p in recipe.build(brief).prisms)

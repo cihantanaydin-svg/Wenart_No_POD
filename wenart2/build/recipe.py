@@ -32,6 +32,7 @@ BARREL_SEGMENTS = 8
 END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends
 ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
 ARC_SEGMENTS = 10     # straight pieces per half of an arch's curve; a round opening gets twice this per half
+LEAN_THICK, POST_SIZE = 0.12, 0.20   # extras: the lean-to slab, the square side of a post
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
 
 
@@ -166,6 +167,8 @@ def build(brief: dict) -> Model:
     _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below)
     if (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
         _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
+    for x in brief.get("extras") or []:   # parts the elevations show beyond the plain model
+        _extra(m, x, lambda q: (q[0] * u - ox, q[1] * u - oy))
     ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
     low = [f for lv, f in fps if lv <= gl + 0.05]
     if low:
@@ -547,6 +550,76 @@ def _roof(out, roof, fp, zb, storey, below=None):
             faces += [[4, 5, 8], [5, 6, 8], [6, 7, 8], [7, 4, 8]]
     out.append({"cls": "roof", "polygon": None, "z0": zb, "z1": max(v[2] for v in verts), "storey": storey,
                 "id": f"roof:{form}", "inferred": inferred, "mesh": {"verts": verts, "faces": _outward(verts, faces)}})
+
+
+def _extra(m, x, P):
+    """One extra of the brief ("extras": box, gable or lean_to, plan points in the frame the build maps with no
+    shift) as prisms of storey "extras". A bad one is left out and a line goes to m.notes."""
+    id_, kind, z0, z1 = x["id"], x["kind"], x["z0"], x["z1"]
+    pts = [P(q) for q in x["outline"]]
+    poly = _biggest(Polygon(pts).buffer(0)) if len(pts) >= 3 else Polygon()
+    ax = x.get("axis")
+    ax = (ax[0] / math.hypot(*ax), ax[1] / math.hypot(*ax)) if ax and math.hypot(*ax) > 1e-9 else None
+    why = ("fewer than 3 outline points" if len(pts) < 3 else "outline has no area" if poly.is_empty or poly.area < 1e-4
+           else "z1 is not above z0" if z1 <= z0 else "lean_to without an axis" if kind == "lean_to" and ax is None else None)
+    if why:
+        m.notes.append(f"extra left out: {id_}: {why}")
+        return
+    pid, cls = f"extra:{id_}", x.get("cls") or ("wall" if kind == "box" else "roof")
+    under = lambda px, py: z0   # the underside at a plan point, for the posts
+    if kind == "box":
+        _add(m.prisms, cls, poly, z0, z1, "extras", pid)
+    elif kind == "gable":
+        verts, faces = _gable(poly, ax, z0, z1)
+        m.prisms.append({"cls": cls, "polygon": None, "z0": z0, "z1": z1, "storey": "extras", "id": pid,
+                         "inferred": False, "mesh": {"verts": verts, "faces": _outward(verts, faces)}})
+    else:
+        ts = [px * ax[0] + py * ax[1] for px, py in poly.exterior.coords]
+        t0, t1 = min(ts), max(ts)
+
+        def top(px, py):   # z1 at the edge the fall starts from, z0 at the far edge
+            f = (px * ax[0] + py * ax[1] - t0) / (t1 - t0) if t1 - t0 > 1e-9 else 0.0
+            return z1 - (z1 - z0) * min(max(f, 0.0), 1.0)
+
+        verts, faces = _slab_mesh(poly, top)
+        m.prisms.append({"cls": cls, "polygon": None, "z0": z0 - LEAN_THICK, "z1": z1, "storey": "extras", "id": pid,
+                         "inferred": False, "mesh": {"verts": verts, "faces": faces}})
+        under = lambda px, py: top(px, py) - LEAN_THICK
+    h = POST_SIZE / 2
+    for k, q in enumerate(x.get("posts") or []):
+        px, py = P(q)
+        _add(m.prisms, "wall", box(px - h, py - h, px + h, py + h), m.ground_z, under(px, py), "extras", f"{pid}:post{k}")
+
+
+def _gable(poly, ax, z0, z1):
+    """Ridge roof over the minimum rotated rectangle of `poly`: eaves at z0 on the two sides along the ridge, the
+    ridge at z1 through the middle; the ridge runs along `ax` (the nearer side direction), else the longer side."""
+    c = list(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    if len(c) < 4:
+        c = list(poly.envelope.exterior.coords)[:4]
+    e = [(c[(i + 1) % 4][0] - c[i][0], c[(i + 1) % 4][1] - c[i][1]) for i in range(2)]
+    n = [math.hypot(*d) for d in e]
+    k = max((0, 1), key=lambda i: abs(e[i][0] * ax[0] + e[i][1] * ax[1]) / n[i]) if ax else (0 if n[0] >= n[1] else 1)
+    p = [c[(k + i) % 4] for i in range(4)]   # p0 -> p1 runs along the ridge
+    mid = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    r0, r1 = mid(p[0], p[3]), mid(p[1], p[2])
+    verts = [[a[0], a[1], z0] for a in p] + [[r0[0], r0[1], z1], [r1[0], r1[1], z1]]
+    return verts, [[0, 1, 2, 3], [0, 1, 5, 4], [3, 2, 5, 4], [0, 3, 4], [1, 2, 5]]
+
+
+def _slab_mesh(poly, top):
+    """A slab LEAN_THICK thick under the surface z = top(x, y) over `poly`, as a closed mesh with outward faces."""
+    poly = orient(poly)
+    ring = list(poly.exterior.coords)[:-1]
+    n = len(ring)
+    verts = [[x, y, top(x, y)] for x, y in ring] + [[x, y, top(x, y) - LEAN_THICK] for x, y in ring]
+    at = {(round(x, 9), round(y, 9)): i for i, (x, y) in enumerate(ring)}
+    faces = []
+    for tri in constrained_delaunay_triangles(poly).geoms:
+        k = [at[(round(x, 9), round(y, 9))] for x, y in orient(tri).exterior.coords[:-1]]
+        faces += [k, [i + n for i in reversed(k)]]
+    faces += [[i + n, (i + 1) % n + n, (i + 1) % n, i] for i in range(n)]
+    return verts, faces
 
 
 def _outward(verts, faces):
