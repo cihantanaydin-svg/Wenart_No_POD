@@ -12,6 +12,8 @@ Geometry and the drawing's own numbers only. `apply(brief)` changes the brief in
 import itertools
 import math
 
+import re
+
 import numpy as np
 from shapely.geometry import Point, Polygon
 
@@ -195,7 +197,7 @@ def _collect(brief, side, n, src, idx):
             k = min(range(len(es)), key=lambda k: _dist_to_segment(mid, es[k][0], es[k][1]))
             dist = _dist_to_segment(mid, es[k][0], es[k][1]) * unit_m
             if k in mine and ("out" in (op.get("rooms") or []) or dist <= ON_OUTLINE_M):
-                items.append({"op": op, "pos": float(np.dot(mid - anc, t)) * unit_m, "w": op["width"]})
+                items.append({"op": op, "pos": float(np.dot(mid - anc, t)) * unit_m, "w": op["width"], "t": t})
         plan_by[si] = items
     for j, o in enumerate(side["openings"]):
         si = idx.get(mrg.norm(o["storey"]))
@@ -347,6 +349,7 @@ def apply(brief):
                         mapped = s * ps[i]["pos"] + c
                         mism.append({"_op": op, "kind": "facade_offset", "drawn": round(ei["pos"], 3), "measured": round(mapped, 3),
                                      "difference": round(mapped - ei["pos"], 3), "unit": "m", "side": name, "sheet": storeys[src[si]].get("sheet"),
+                                     "shift": [round(float(v), 6) for v in ps[i]["t"] * ((ei["pos"] - mapped) / s / unit_m)],   # plan units: onto the elevation's place
                                      "elevation_sheet": side["sheet"], "elevation_opening": ei["j"],
                                      "elevation_path": f"facade.sides[{sides.index(side)}].openings[{ei['j']}]", "storey": storeys[src[si]]["name"],
                                      "elevation_storey": st["name"], "opening": op["id"],
@@ -386,6 +389,23 @@ def apply(brief):
         if op is not None:
             m["path"] = "storeys[%d].openings[%d]" % where[id(op)]
     return report, mism
+
+
+def follow_elevation(brief, settled):
+    """An exterior is compared with its elevation: where the reader settled a `facade_offset` as "drawing_disagrees" (plan and
+    elevation draw the opening in two places), the plan opening moves along its wall onto the elevation's place. -> what moved."""
+    moved = []
+    for m in settled:
+        if m.get("kind") != "facade_offset" or m.get("verdict") != "drawing_disagrees" or not m.get("shift"):
+            continue
+        si, k = (int(x) for x in re.fullmatch(r"storeys\[(\d+)\]\.openings\[(\d+)\]", m["path"]).groups())
+        op = brief["storeys"][si]["openings"][k]
+        op["at"] = [[q[0] + m["shift"][0], q[1] + m["shift"][1]] for q in op["at"]]
+        ev = op.setdefault("ev", {})
+        ev["text"] = (ev["text"] + " | " if ev.get("text") else "") + f"moved {abs(m['difference']):.2f} m along the wall to where elevation {m['elevation_sheet']} draws it"
+        op["by"] = "code"
+        moved.append({"storey": m["storey"], "opening": op["id"], "by_m": abs(m["difference"]), "elevation_sheet": m["elevation_sheet"]})
+    return moved
 
 
 def totals(report):

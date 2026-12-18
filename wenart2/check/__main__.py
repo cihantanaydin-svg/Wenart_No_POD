@@ -33,6 +33,7 @@ def run(ingest_dir, read_dir, out_dir):
     rooms, mism = cmp.compare(brief, ingest_dir, as_read) if not errors else ([], [])
     mism += fac_mism
     mism, settled = cmp.settle(mism, read_dir)
+    moved = fac.follow_elevation(brief, settled)
     edges = [e for r in snapped["rooms"] for e in r["edges"]]
     for r, row in zip(snapped["rooms"], rooms):
         row["edges"], row["edges_snapped"] = len(r["edges"]), sum(e["snapped"] for e in r["edges"])
@@ -48,7 +49,7 @@ def run(ingest_dir, read_dir, out_dir):
               "drawing_disagrees": sum(m["verdict"] == "drawing_disagrees" for m in settled), "valid": not errors}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
     dump("brief.json", brief)
-    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "totals": totals, "rooms": rooms, "settled": settled, "unsnapped": snapped["unsnapped"]})
+    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "totals": totals, "rooms": rooms, "settled": settled, "moved_to_elevation": moved, "unsnapped": snapped["unsnapped"]})
     dump("mismatches.json", mism)
     dump("notes.json", notes)
     return totals, errors

@@ -320,3 +320,29 @@ def test_drawn_on_clay_is_written_with_the_layer_in_red(tmp_path, built):
     out = np.asarray(Image.open(folder / "drawn_on_clay.png"))
     layer = np.asarray(Image.open(folder / "drawn.png")) < 128
     assert layer.any() and (out[layer] == (255, 0, 0)).all() and (out[~layer] == 200).all()
+
+
+def test_gaps_between_railing_bars_take_the_railings_depth():
+    from wenart2.inspect import drawn
+    classes = ["railing", "wall"]
+    cls = np.full((40, 60), 1)                               # a wall at depth 0 ...
+    z = np.zeros((40, 60), np.float32)
+    for x in range(10, 50, 6):                               # ... behind bars every 6 px (0.12 m) at depth 2
+        cls[10:30, x], z[10:30, x] = 0, 2.0
+    out = drawn.close_railings(z, cls, classes)
+    assert (out[12:28, 10:47] == 2.0).all()                  # between the bars: the railing's depth
+    assert out[5, 30] == 0.0 and out[20, 58] == 0.0          # away from the railing: the wall stays
+    assert drawn.close_railings(z, cls, ["wall"]) is z       # no railing class: unchanged
+
+
+def test_where_the_drawing_is_in_detail_the_models_lines_go():
+    from wenart2.inspect import drawn
+    size = (128, 64)
+    bars = np.array([[[x, 2.0], [x, 30.0]] for x in range(2, 30, 3)], float)       # a dense block in the first cell
+    one = np.array([[[70.0, 40.0], [100.0, 40.0]]])                                 # one line elsewhere
+    rich = drawn.rich_cells(np.concatenate([bars, one]), size)
+    assert rich[0, 0] and rich.sum() == 1
+    lines = np.full((64, 128), 255, np.uint8)
+    lines[10, :] = 0                                                                # a model line across the whole picture
+    out = drawn.without_cells(lines, rich)
+    assert (out[10, :32] == 255).all() and (out[10, 32:] == 0).all()

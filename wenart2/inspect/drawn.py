@@ -39,13 +39,33 @@ HIDE_M, HIDE_REL = 0.25, 0.005   # hidden when this much (plus a share of the de
 NEAR_M = 0.3          # nearer than this to the lens: behind the camera
 STROKE_PX = 2
 EAVES_TOL_M = 0.04    # a piece must be this much above the eaves line to count as roof
-CELL_PX, INK_MAX = 32, 0.35   # a cell of the drawn layer with more ink than this share is thinned
+CELL_PX, INK_MAX = 32, 0.6    # a cell of the drawn layer with more ink than this share is thinned
+RAIL_GAP_M = 0.3      # gaps this wide between a railing's bars are closed in the square-on depth
+RICH = 0.2            # a cell where the drawing has this share of ink is drawn in detail (balusters, glazing bars): there the
+                      # drawing's lines all stay and the model's own lines go, so plain model bars do not cut up drawn balusters
 THIN_ROUNDS = 40
 DOUBLE_PX, DOUBLE_SHARE = 3.0, 0.6   # a piece within DOUBLE_PX of a model line along this share of its length is a double
 REASONS = ("off_building", "below_ground", "roof", "behind_camera", "outside_frame", "hidden", "double")
 
 
 # ---------------------------------------------------------------- one side, square-on
+
+def close_railings(zbuf, cls, classes):
+    """A railing of bars is see-through, and a line drawn on it must not fall between the bars onto the wall behind: the gaps
+    between railing pixels (up to RAIL_GAP_M) take the depth of the nearest railing pixel when that is nearer to the viewer."""
+    if "railing" not in classes:
+        return zbuf
+    rail = (cls == classes.index("railing")).astype(np.uint8)
+    if not rail.any():
+        return zbuf
+    k = max(3, int(RAIL_GAP_M * PPM) | 1)
+    new = cv2.morphologyEx(rail, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)).astype(bool) & ~rail.astype(bool)
+    _, lab = cv2.distanceTransformWithLabels(1 - rail, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    near = np.argwhere(rail)[lab[new] - 1]
+    out = zbuf.copy()
+    out[new] = np.maximum(out[new], zbuf[near[:, 0], near[:, 1]])
+    return out
+
 
 class Side:
     """One elevation sheet: its SideMap, the model's square-on depth, and the drawing's pieces that lie on the model."""
@@ -55,7 +75,7 @@ class Side:
         mx0, mx1, top = el.model_extent(prisms, m)
         self.fr = fr = el.Frame(mx0 - PAD_M, mx1 + PAD_M, m.ground - PAD_M, top + PAD_M, PPM)
         r = el.render_model(prisms, m, fr)
-        self.zbuf = r["depth"]
+        self.zbuf = close_railings(r["depth"], r["cls"], r["classes"])
         self.cls, self.roof = r["cls"], (r["classes"].index("roof") if "roof" in r["classes"] else -1)
         self.eaves_row = self._eaves(r["cls"])
         mask = r["mask"] & np.isfinite(self.zbuf)
@@ -254,6 +274,32 @@ def thin(pts, seg, size):
     return keep, int((~keep).sum())
 
 
+def cells(pts, size):
+    """The CELL_PX cell (row, column) under each piece's middle, and the grid's (rows, columns)."""
+    W, H = size
+    gw, gh = math.ceil(W / CELL_PX), math.ceil(H / CELL_PX)
+    mid = pts.mean(1) if len(pts) else np.zeros((0, 2))
+    return (np.clip(mid[:, 1] // CELL_PX, 0, gh - 1).astype(int), np.clip(mid[:, 0] // CELL_PX, 0, gw - 1).astype(int)), (gh, gw)
+
+
+def rich_cells(pts, size) -> np.ndarray:
+    """(rows, columns) bool: the cells where the pieces, drawn, cover more than RICH of the cell."""
+    W, H = size
+    _, (gh, gw) = cells(pts, size)
+    pad = np.zeros((gh * CELL_PX, gw * CELL_PX))
+    pad[:H, :W] = draw_pieces(pts, size) < 128
+    return pad.reshape(gh, CELL_PX, gw, CELL_PX).mean((1, 3)) > RICH
+
+
+def without_cells(lines, rich) -> np.ndarray:
+    """lines.png with the model's lines taken out of the `rich` cells (filled with the picture's background)."""
+    out = lines.copy()
+    back = 255 if (lines > 127).mean() >= 0.5 else 0
+    big = np.kron(rich, np.ones((CELL_PX, CELL_PX), bool))[:lines.shape[0], :lines.shape[1]]
+    out[big] = back
+    return out
+
+
 def draw_pieces(pts, size) -> np.ndarray:
     """Black lines, STROKE_PX wide, on white (uint8, h x w)."""
     W, H = size
@@ -317,7 +363,7 @@ def run(build_dir, check_dir, ingest_dir):
             dot = side_facing(side.m, cam, centre)
             row = {"side": side.m.plan_side, "dot": round(dot, 3), "faces_camera": dot >= MIN_DOT}
             if dot >= MIN_DOT:
-                pts, dropped, seg = pieces_in_view(side, cam, size, depth_img, line_dist)
+                pts, dropped, seg = pieces_in_view(side, cam, size, depth_img)          # doubles: below, once the rich cells are known
                 row.update(drawn=int(len(pts)), dropped=dropped, thinned=0)
                 all_pts.append(pts)
                 all_seg.append(seg + len(all_seg) * 10**7)
@@ -325,8 +371,19 @@ def run(build_dir, check_dir, ingest_dir):
                 info["dropped"] += sum(dropped.values())
             info["sheets"][sid] = row
         pts = np.concatenate(all_pts) if all_pts else np.zeros((0, 2, 2))
-        keep, info["thinned"] = thin(pts, np.concatenate(all_seg) if all_seg else np.zeros(0, int), size)
+        seg = np.concatenate(all_seg) if all_seg else np.zeros(0, int)
         owner = np.array(owner, dtype=object)
+        rich = rich_cells(pts, size)
+        (cy, cx), _ = cells(pts, size)
+        twice = doubles(pts, line_dist) & ~rich[cy, cx]                  # a double only where the drawing is not in detail
+        for sid, row in info["sheets"].items():
+            if "drawn" in row:
+                row["dropped"]["double"] = int(((owner == sid) & twice).sum())
+                row["drawn"] -= row["dropped"]["double"]
+        info["dropped"] += int(twice.sum())
+        info["rich_cells"] = int(rich.sum())
+        pts, seg, owner = pts[~twice], seg[~twice], owner[~twice]
+        keep, info["thinned"] = thin(pts, seg, size)
         for sid, row in info["sheets"].items():
             if "drawn" in row:
                 row["thinned"] = int(((owner == sid) & ~keep).sum())
@@ -336,7 +393,7 @@ def run(build_dir, check_dir, ingest_dir):
         Image.fromarray(drawn).save(folder / "drawn.png")
         if (folder / "clay.png").is_file():
             Image.fromarray(on_clay(np.asarray(Image.open(folder / "clay.png").convert("RGB")), drawn)).save(folder / "drawn_on_clay.png")
-        Image.fromarray(add_to_lines(lines, drawn)).save(folder / "lines_drawn.png")
+        Image.fromarray(add_to_lines(without_cells(lines, rich), drawn)).save(folder / "lines_drawn.png")
         res["views"][cam["id"]] = info
     (build_dir / "drawn.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
     return res

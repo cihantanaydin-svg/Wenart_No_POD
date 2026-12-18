@@ -385,3 +385,19 @@ def test_a_settled_offset_is_not_raised_again(tmp_path):
     assert open_ == [] and settled[0]["verdict"] == "kept"
     open_, _ = compare.settle(offsets(mism), tmp_path / "nothing")        # no answer yet: still open
     assert len(open_) == 1
+
+
+def test_where_the_drawing_disagrees_the_opening_moves_onto_the_elevations_place():
+    b = offset_brief(45)
+    _, mism = facade.apply(b)
+    (m,) = offsets(mism)
+    before = [list(q) for q in ops(b, 0)["g-s1"]["at"]]
+    assert facade.follow_elevation(b, [{**m, "verdict": "kept"}]) == [] and ops(b, 0)["g-s1"]["at"] == before   # another thing: stays
+    (row,) = facade.follow_elevation(b, [{**m, "verdict": "drawing_disagrees"}])
+    assert row["opening"] == "g-s1" and row["by_m"] == pytest.approx(0.45, abs=0.01)
+    after = ops(b, 0)["g-s1"]["at"]
+    step = [after[0][0] - before[0][0], after[0][1] - before[0][1]]
+    assert max(abs(v) for v in step) * UNIT == pytest.approx(0.45, abs=0.01) and min(abs(v) for v in step) == pytest.approx(0, abs=1e-6)
+    assert "moved 0.45 m" in ops(b, 0)["g-s1"]["ev"]["text"] and ops(b, 0)["g-s1"]["by"] == "code"
+    _, again = facade.apply(b)                                              # on its new place the pair agrees
+    assert offsets(again) == []
