@@ -6,6 +6,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 from shapely.geometry import Point
+from shapely.ops import unary_union
 
 from wenart2.build import recipe
 
@@ -370,3 +371,13 @@ def test_railing_kinds(brief):
     assert all(p["polygon"].area < 0.001 and p["z1"] > 3.9 for p in posts)
     assert 30 <= len(posts) <= 60                                               # about every 11 cm round 4 x 1.2 m, wall side open
     assert max(p["z1"] for p in bars) == pytest.approx(4.0)
+
+
+def test_a_room_that_reaches_the_outline_still_gets_a_continuous_outer_wall(brief):
+    b = block(brief, [rect(0, 0, 1000, 800)], {}, rooms={0: [{**brief["storeys"][0]["rooms"][0], "outline": rect(0, 0, 1000, 800)}]})
+    m = recipe.build(b)
+    walls = unary_union([p["polygon"] for p in m.prisms if p["cls"] == "wall" and p["storey"] == "S0"])
+    assert walls.area == pytest.approx(10 * 8 - 9.6 * 7.6, abs=0.01)           # a 0.20 m ring all round
+    assert len(walls.interiors) == 1 and walls.interiors[0].bounds == pytest.approx((-4.8, -3.8, 4.8, 3.8), abs=1e-6)
+    room = next(r for r in m.rooms if r["storey"] == "S0")
+    assert room["polygon"].area == pytest.approx(9.6 * 7.6, abs=0.01)           # cameras get the clipped room
