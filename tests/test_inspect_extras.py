@@ -143,6 +143,18 @@ def test_gate_marks_an_unmeasurable_extra_and_keeps_it(tmp_path, built, monkeypa
     assert "dropped" not in json.loads((read / "extras.json").read_text())["extras"][0]
 
 
+def test_gate_leaves_a_part_the_judges_kept(tmp_path, built, monkeypatch, capsys):
+    monkeypatch.setattr(recipe, "build", fake_build)
+    root, read = project(tmp_path, built, drawn_box(0.0, 10.5), [extra("bad", 12.0, 13.0, z1=3.0)])
+    data = json.loads((read / "extras.json").read_text())
+    data["extras"][0]["judged"] = "kept"
+    (read / "extras.json").write_text(json.dumps(data))
+    g = extras.gate(root / "check", root / "ingest", read)["extras"]["bad"]
+    assert g["verdict"] == "kept" and g["why"] == "by the judges"
+    assert "dropped" not in json.loads((read / "extras.json").read_text())["extras"][0]
+    assert "by the judges" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------- the job file
 
 def test_job_file_names_existing_absolute_paths(tmp_path, built):

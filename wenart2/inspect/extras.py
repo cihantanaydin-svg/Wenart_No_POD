@@ -77,9 +77,16 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
 
     fitted = [sid for sid, sh in sheets.items() if sh.get("role") == "elevation" and sid in fits and sh.get("zero_y") is not None]
     with_all = {sid: iou(sid, base) for sid in fitted} if extras else {}
+    read = Path(read_dir)
+    f = read / "extras.json"
+    judged = {it.get("id") for it in _load(f).get("extras", []) if it.get("judged") == "kept"} if f.is_file() else set()
     res = {}
     for x in extras:
         row = {"sheet": x.get("sheet")}
+        if x["id"] in judged:                 # two blind judges took the model with this part: their word stands over the outline measure
+            res[x["id"]] = dict(row, verdict="kept", why="by the judges")
+            print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): kept (by the judges)")
+            continue
         without = recipe.build({**brief, "extras": [y for y in extras if y is not x]})
         pairs = [(with_all[sid], iou(sid, without)) for sid in fitted]
         pairs = [(a, b) for a, b in pairs if a["usable"] and b["usable"]]      # every side that can be measured counts
@@ -98,8 +105,6 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
         print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): {row['verdict']}"
               + (f", iou {row['iou_with']} with, {row['iou_without']} without" if "iou_with" in row else "")
               + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
-    read = Path(read_dir)
-    f = read / "extras.json"
     if f.is_file():
         data = _load(f)
         for it in data.get("extras", []):
