@@ -65,7 +65,10 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2.sheet --title "..." --out results/<step>/<name>.png "drawing=..." "guide=..." "v2=..." "v1=..."
 
 Found in Step 1: line control at scale 1.0 holds geometry and lets the model furnish; depth control and starting
-from clay do not help; name the windows in the prompt or a rectangle on a wall may become a picture. The reader
+from clay do not help; name the windows in the prompt or a rectangle on a wall may become a picture. FLUX.2 klein
+(an edit model, from the clay image) looks more like a photograph outdoors and keeps glass guards, but changes more
+geometry; judges took Z-Image indoors and klein outdoors, and accepted no exterior yet (missing facade features).
+The line guide carries a guard's shape, not its material. The geometry-kept number is not calibrated. The reader
 writes its JSON to one file (tools Read, Write). Plans of one set are stacked on a shared axis crossing (`anchor`).
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
