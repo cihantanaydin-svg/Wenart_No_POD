@@ -202,5 +202,13 @@ def test_main_writes_the_scoreboard(tmp_path):
     assert rows["p1"]["corrections"]["held"] == 1 and rows["p1"]["judges"] == {"accepted": 1, "views": 1}
     assert rows["p1"]["cost"] == {"minutes": 4.0, "usd": 0.25}
     text = md.read_text()
-    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) | 1 of 1 | 0.25 | 4 |" in text
+    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) |  | 1 of 1 | 0.25 | 4 |" in text
     assert "| p2 | not read yet |" in text
+
+
+def test_geometry_column_reads_the_usable_sides(tmp_path):
+    from wenart2 import scoreboard as sb
+    assert sb.geometry_column(tmp_path) is None
+    sil = lambda cov, out, mt, dt, ok=True: {"silhouette": {"model_covers_drawing": cov, "model_outside_drawing": out, "model_top_m": mt, "drawing_top_m": dt, "measure_usable": ok}}
+    (tmp_path / "elevations.json").write_text(json.dumps({"sheets": {"s1": sil(1.0, 0.1, 9.0, 8.0), "s2": sil(0.9, 0.3, 8.0, 8.5), "s3": sil(0.5, 0.9, 1, 1, ok=False)}}))
+    assert sb.geometry_column(tmp_path) == {"sides": 3, "usable": 2, "covers": 0.95, "outside": 0.2, "top_diff_m": 1.0}

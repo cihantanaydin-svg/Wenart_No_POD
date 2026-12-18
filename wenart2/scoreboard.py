@@ -190,10 +190,27 @@ def costs_column(project, path):
 
 # ---- the rows ------------------------------------------------------------------------------------------------------------
 
+def geometry_column(inspect_dir):
+    """The built model against the elevation sheets (`python -m wenart2.inspect elevations`): over the sides whose drawing
+    silhouette could be filled, the mean share of the drawing the model covers, the mean share of the model outside the
+    drawing, and the worst difference of the top height."""
+    f = Path(inspect_dir) / "elevations.json"
+    if not f.exists():
+        return None
+    sides = [s["silhouette"] for s in json.loads(f.read_text(encoding="utf-8"))["sheets"].values()]
+    ok = [s for s in sides if s.get("measure_usable")]
+    if not ok:
+        return {"sides": len(sides), "usable": 0}
+    return {"sides": len(sides), "usable": len(ok), "covers": round(sum(s["model_covers_drawing"] for s in ok) / len(ok), 3),
+            "outside": round(sum(s["model_outside_drawing"] for s in ok) / len(ok), 3),
+            "top_diff_m": round(max(abs(s["model_top_m"] - s["drawing_top_m"]) for s in ok), 2)}
+
+
 def project_row(p, out_root, golden, judges, costs):
     d = Path(out_root) / p
     row = {"project": p, "read": (d / "check" / "check.json").exists() and (d / "check" / "brief.json").exists()}
     row["judges"], row["cost"] = judges_column(p, judges), costs_column(p, costs)
+    row["geometry"] = geometry_column(d / "inspect")
     if not row["read"]:
         return row
     brief = json.loads((d / "check" / "brief.json").read_text(encoding="utf-8"))
@@ -217,18 +234,20 @@ def _n(a, b):
 
 def cells(r):
     if not r["read"]:
-        return ["not read yet"] + [""] * 7
+        return ["not read yet"] + [""] * 8
     rm, st, c = r["rooms"], r["storeys"], r["corrections"]
     corr = f"{c['held']} of {c['testable']} ({len(c['untestable'])} untestable)" if c["testable"] or c["untestable"] else ""
     j, k = r["judges"], r["cost"]
+    g = r.get("geometry")
+    geo = "" if not g else "no usable side" if not g["usable"] else f"{g['covers']:.0%}, {g['outside']:.0%}, {g['top_diff_m']:g} m ({g['usable']} of {g['sides']} sides)"
     dd = f" (+{rm['drawing_disagrees']} where the text disagrees with the drawing's dimensions)" if rm.get("drawing_disagrees") else ""
     return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]) + dd, _n(st["with_mark"], st["storeys"]) if st["marks_found"] else "no level marks",
-            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, _n(j["accepted"], j["views"]) if j else "",
+            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, geo, _n(j["accepted"], j["views"]) if j else "",
             f"{k['usd']:.2f}" if k else "", f"{k['minutes']:g}" if k else ""]
 
 
 HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "storey levels on a level mark", "facade openings matched",
-        "v1 corrections that hold", "views accepted by judges", "$", "min"]
+        "v1 corrections that hold", "model against elevations: covers, outside, top", "views accepted by judges", "$", "min"]
 
 
 def markdown(rows):
@@ -250,6 +269,8 @@ def markdown(rows):
           "- Storeys: brief storey levels with a level mark within 0.10 m in the section and elevation sheets. The storey count is not measured yet:",
           "  sections also mark sills, ceilings and the ground, so the marks alone do not count floors.",
           "- Facade: elevation openings matched to a plan opening (`check.json` facade).",
+          "- Model against elevations: the built model drawn square-on over each elevation sheet. Covers: share of the drawing's building silhouette",
+          "  the model covers; outside: share of the model's silhouette that lies outside the drawing's; top: the worst difference of the highest point.",
           "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
           "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",
