@@ -60,7 +60,7 @@ def make_camera(scene, rec):
     cam = bpy.data.cameras.new(rec["id"])
     cam.lens, cam.sensor_width, cam.sensor_fit = rec["lens"], rec["sensor"], "HORIZONTAL"
     cam.clip_start, cam.clip_end = rec["clip"]
-    cam.shift_y = rec.get("shift_y", 0.0)  # street views: level camera, framing by lens shift
+    cam.shift_x, cam.shift_y = rec.get("shift_x", 0.0), rec.get("shift_y", 0.0)  # street views: level camera, framing by lens shift
     ob = bpy.data.objects.new(rec["id"], cam)
     scene.collection.objects.link(ob)
     ob.location = Vector(rec["position"])

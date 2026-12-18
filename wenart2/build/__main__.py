@@ -13,20 +13,21 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--interior", nargs="*", default=[], metavar="[STOREY/]ROOM_ID")
     ap.add_argument("--exterior", action="store_true")
-    ap.add_argument("--res", default="1536x1024")
+    ap.add_argument("--res", default="auto", help="WxH for every view, or auto: interiors 1536x1024, exteriors landscape 1536x1024, "
+                    "square 1280x1280 or portrait 1152x1440 by the building's projected box")
     ap.add_argument("--samples", type=int, default=48)
     a = ap.parse_args(argv)
     brief = json.loads(Path(a.brief).read_text())
     model = recipe.build(brief)
+    res = None if a.res == "auto" else tuple(int(v) for v in a.res.split("x"))
     try:
-        cams = cameras.plan(model, a.interior, a.exterior)
+        cams = cameras.plan(model, a.interior, a.exterior, res)
     except KeyError as e:
         ap.error(e.args[0])
     if not cams:
         ap.error("give --interior <room id> ... and/or --exterior")
     s = {"up": (0, 1), "down": (0, -1), "left": (-1, 0), "right": (1, 0)}.get(model.street_side or "down", (0, -1))
-    w, h = (int(v) for v in a.res.split("x"))
-    views = guide.render(model.prisms, cams, a.out, res=(w, h), samples=a.samples, sun_from=s)
+    views = guide.render(model.prisms, cams, a.out, samples=a.samples, sun_from=s)
     for v in views:
         print(f"{v['id']}: {v['seconds']} s -> {v['folder']}")
 

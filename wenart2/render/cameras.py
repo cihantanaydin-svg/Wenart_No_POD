@@ -1,17 +1,24 @@
 """Cameras from a recipe Model (pure Python + shapely).
 
-Interior: 1 or 2 per room, eye about 1.5 m, wide lens, from a corner far from the windows looking across the room
-toward them. Exterior: two street-level three-quarter views from the street-side corners and one high view. The street views are
-architectural two-point perspective: level camera at eye height, the building framed with the lens's vertical shift
-(`shift_y`, Blender's convention: a fraction of the sensor width, positive looks higher), so verticals stay vertical.
-Camera = {id, kind, room, position, target, lens, sensor, shift_y, clip}. Metres, centred plan, absolute z.
+Interior: candidate cameras (0.5 m inside each corner and wall middle, eye 1.5 m, wide lens) looking at each glazed
+opening and across the room; each is scored from the room polygon and its openings (2D ray casts) and the best one
+is kept, or the best two when they look 60 degrees apart and the room is over 15 m2. The score parts go into the
+camera (`score`), so cameras.json says why a view was chosen. Exterior: two street-level three-quarter views from the
+street-side corners and one high view, each framed so the building's projected box fills the picture (6 % free on the
+tight axis). The frame shape follows that box: landscape 1536x1024, square 1280x1280 or portrait 1152x1440. The street
+views are architectural two-point perspective: level camera at eye height, framed with the lens shift (`shift_x`,
+`shift_y`, Blender's convention: a fraction of the sensor width, positive looks right / higher), so verticals stay vertical.
+Camera = {id, kind, room, position, target, lens, sensor, shift_x, shift_y, clip, resolution, aspect[, score]}.
+Metres, centred plan, absolute z.
 """
 from __future__ import annotations
 
 import math
 import re
 
-from shapely.geometry import LineString, MultiPoint, Point
+import numpy as np
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import nearest_points
 
 from wenart2.build.recipe import Model
 
@@ -19,10 +26,15 @@ SENSOR = 36.0           # mm, horizontal; the frame is 3:2
 INTERIOR_LENS = 18.0    # wide: 90 degrees across
 EXTERIOR_LENS = 24.0    # the high view
 STREET_LENS = 30.0      # street views: 28 to 35 mm, from further back
-SKY_MARGIN = 0.15       # street views: share of the picture height left above and below the building
+FILL = 0.94             # exterior: the building's box spans this share of the picture on its tight axis (6 % free)
+FRAMES = ((1.22, (1536, 1024)), (0.894, (1280, 1280)), (0.0, (1152, 1440)))  # (box width/height above, frame)
+INTERIOR_FRAME = (1536, 1024)
+NEAR_WALL = 0.8         # m: a wall of the room closer than this to the lens inside the picture is a bad view
+INSET = 0.5             # m: candidate cameras stand this far inside the walls
+MIN_YAW_APART = 60.0    # degrees: the second view of a big room
 EYE = 1.5               # v1 used 1.4 m with 24 mm; 1.5 m here (the brief's number)
 EXTERIOR_EYE = 1.6
-TWO_VIEWS_AREA = 15.0   # m2: a room this big gets a second camera
+TWO_VIEWS_AREA = 15.0   # m2: a room over this gets a second camera
 STREET = {"up": (0, 1), "down": (0, -1), "left": (-1, 0), "right": (1, 0)}
 
 
@@ -42,16 +54,26 @@ def _basis(pos, target):
     return f, r, u
 
 
-def project(cam, p):
-    """(x, y, depth) of a world point in the camera's normalised frame: x, y in [-1, 1] inside the picture."""
+def _tangents(cam, p):
+    """(right, up, depth): the point's sideways and upward offset per metre of depth (no lens, no shift)."""
     f, r, u = _basis(cam["position"], cam["target"])
     v = [p[i] - cam["position"][i] for i in range(3)]
     z = sum(v[i] * f[i] for i in range(3))
     if z <= 1e-6:
         return None
-    th, tv = (math.tan(a / 2) for a in fov(cam["lens"]))
-    sy = cam.get("shift_y", 0.0) * SENSOR / cam["lens"] / tv  # the shift as a share of the half picture height
-    return sum(v[i] * r[i] for i in range(3)) / z / th, sum(v[i] * u[i] for i in range(3)) / z / tv - sy, z
+    return sum(v[i] * r[i] for i in range(3)) / z, sum(v[i] * u[i] for i in range(3)) / z, z
+
+
+def project(cam, p):
+    """(x, y, depth) of a world point in the camera's normalised frame: x, y in [-1, 1] inside the picture."""
+    t = _tangents(cam, p)
+    if t is None:
+        return None
+    aspect = cam.get("aspect", 1.5)
+    th = SENSOR / 2 / cam["lens"]
+    tv = th / aspect
+    # a lens shift is a fraction of the sensor width: 2 of the half width, 2 * aspect of the half height
+    return t[0] / th - 2 * cam.get("shift_x", 0.0), t[1] / tv - 2 * aspect * cam.get("shift_y", 0.0), t[2]
 
 
 # ------------------------------------------------------------------ interior
@@ -76,7 +98,8 @@ def sees_window(cam: dict, room: dict, windows: list[dict], margin: float = 0.92
 
 
 def _candidates(g):
-    for d in (0.45, 0.25, 0.1):
+    """Points inset INSET from each corner and each wall middle of the room polygon (less if the room is narrow)."""
+    for d in (INSET, 0.3, 0.15):
         safe = g.buffer(-d, join_style=2)
         if not safe.is_empty:
             break
@@ -86,7 +109,71 @@ def _candidates(g):
     for part in (safe.geoms if hasattr(safe, "geoms") else [safe]):
         c = list(part.exterior.coords)[:-1]
         pts += c + [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(c, c[1:] + c[:1])]
-    return pts
+    return [p for p in pts if g.contains(Point(p))]
+
+
+def view_fan(g, pos, yaw, half=math.radians(45), n=41):
+    """Rays across the picture from pos inside polygon g: [(angle, distance to the first wall)], left to right."""
+    out = []
+    for k in range(n):
+        a = yaw - half + 2 * half * k / (n - 1)
+        end = (pos[0] + 80 * math.cos(a), pos[1] + 80 * math.sin(a))
+        hit = g.intersection(LineString([pos, end]))
+        parts = [q for q in (hit.geoms if hasattr(hit, "geoms") else [hit]) if q.length > 0]
+        out.append((a, min(parts, key=lambda q: q.distance(Point(pos))).length if parts else 0.0))
+    return out
+
+
+def _opening_points(o, nx=5, nz=3):
+    d = o["dir"]
+    return [(o["mid"][0] + d[0] * o["width"] * (i / (nx - 1) - 0.5), o["mid"][1] + d[1] * o["width"] * (i / (nx - 1) - 0.5),
+             o["z0"] + (o["z1"] - o["z0"]) * j / (nz - 1)) for i in range(nx) for j in range(nz)]
+
+
+def _in_frame(cam, p, margin=0.97):
+    pr = project(cam, p)
+    return pr is not None and pr[2] > 0.3 and abs(pr[0]) <= margin and abs(pr[1]) <= margin
+
+
+def _clear(g, pos, q):
+    """A straight line from pos to q (a point on or just past a wall) that stays inside the room (0.3 m slack)."""
+    wide = g.buffer(0.3)
+    if not wide.contains(Point(q)):  # an opening's end can run past the room's corner: aim at the nearest wall point
+        q = nearest_points(g, Point(q))[0].coords[0]
+    return wide.contains(LineString([pos, q]))
+
+
+def score_view(room: dict, glazing: list[dict], cam: dict) -> dict:
+    """Why a camera is good or bad, from the room polygon and its glazed openings. Parts:
+    glazing: glazed openings seen whole inside the frame (a glazed door counts 2, a window 1, small ones less);
+    floor: share of the room's floor in the picture (rays stop at the walls); near_wall: shortest wall distance inside
+    the picture, penalised when under NEAR_WALL; cut: penalty when the biggest glazing is cut by the frame edge."""
+    g = room["polygon"]
+    pos = cam["position"][:2]
+    fan = view_fan(g, pos, _yaw(cam))
+    pts = [(pos[0], pos[1])] + [(pos[0] + d * math.cos(a), pos[1] + d * math.sin(a)) for a, d in fan]
+    floor = sum(Polygon([pts[0], pts[i], pts[i + 1]]).area for i in range(1, len(pts) - 1)) / g.area
+    seen, glaze = [], 0.0
+    for o in glazing:
+        ps = _opening_points(o)
+        mid = o["mid"]
+        ray = (mid[0] - pos[0], mid[1] - pos[1])
+        rl = math.hypot(*ray) or 1e-9
+        grazing = abs(ray[0] * o["dir"][1] - ray[1] * o["dir"][0]) / rl < math.sin(math.radians(20))
+        if grazing or not all(_in_frame(cam, q) for q in ps) or not all(_clear(g, pos, q[:2]) for q in ps[::3]):
+            continue
+        seen.append(o["id"])
+        glaze += (2.0 if o["kind"] == "glazed_door" else 1.0) * min(o["width"], 2.0) / 2.0
+    cut = 0.0
+    if glazing:
+        big = max(glazing, key=lambda o: o["width"] * (o["z1"] - o["z0"]))
+        inside = [_in_frame(cam, q) for q in _opening_points(big)]
+        cut = 1.5 if any(inside) and not all(inside) else 0.0
+    near = min(d for _, d in fan)
+    parts = {"glazing": round(glaze, 3), "seen": seen, "floor": round(floor, 3), "near_wall_m": round(near, 2),
+             "near_wall": 3.0 if near < NEAR_WALL else 0.0, "cut": cut}
+    parts["total"] = round(glaze + 2.0 * floor - parts["near_wall"] - cut, 3)
+    return parts
 
 
 def find_room(model: Model, spec: str) -> dict:
@@ -104,47 +191,43 @@ def find_room(model: Model, spec: str) -> dict:
                    + ", ".join(f"{r['storey']}/{r['id']}" for r in model.rooms))
 
 
-def interior_cameras(model: Model, spec: str) -> list[dict]:
+def interior_cameras(model: Model, spec: str, res=None) -> list[dict]:
     room = find_room(model, spec)
     room_id = room["id"]
     if sum(r["id"] == room_id for r in model.rooms) > 1:  # the same id on two storeys: the camera ids say which
-        room_id = re.sub(r"\W+", "_", room["storey"]).strip("_") + "_" + room_id
+        room_id = re.sub(r"\W+", "_", room["storey"]).strip("_") + "_" + room["id"]
     g = room["polygon"]
+    res = tuple(res or INTERIOR_FRAME)
     eye = room["z"] + min(EYE, 0.6 * room["height"])
-    wins = room_windows(model, room)
-    if wins:
-        cx = sum(w["mid"][0] for w in wins) / len(wins)
-        cy = sum(w["mid"][1] for w in wins) / len(wins)
-        targets = [(cx, cy)] + [w["mid"] for w in wins]
-    else:
-        targets = [g.centroid.coords[0]]
+    glazing = room_windows(model, room)
+    centre = g.centroid if g.contains(g.centroid) else g.representative_point()
 
     def make(cid, pos, tgt):
         return {"id": cid, "kind": "interior", "room": room["id"], "storey": room["storey"], "position": [pos[0], pos[1], eye],
-                "target": [tgt[0], tgt[1], eye], "lens": INTERIOR_LENS, "sensor": SENSOR, "shift_y": 0.0, "clip": [0.05, 200.0]}
+                "target": [tgt[0], tgt[1], eye], "lens": INTERIOR_LENS, "sensor": SENSOR, "shift_x": 0.0, "shift_y": 0.0,
+                "clip": [0.05, 200.0], "resolution": list(res), "aspect": res[0] / res[1]}
 
+    corners = list(g.exterior.coords)[:-1]
     scored = []
     for c in _candidates(g):
-        for t in targets:
-            dist = math.hypot(t[0] - c[0], t[1] - c[1])
-            if dist < 0.3:
+        far = max(corners, key=lambda q: math.dist(q, c))
+        for t in [centre.coords[0], far] + [o["mid"] for o in glazing]:
+            if math.dist(t, c) < 0.3:
                 continue
             cam = make("x", c, t)
-            n = len(sees_window(cam, room, wins)) if wins else 0
-            scored.append((n * 10 + min(dist, 8.0) - (3 if dist < 1.5 else 0), cam))
+            cam["score"] = score_view(room, glazing, cam)
+            scored.append(cam)
     if not scored:
         p = g.representative_point().coords[0]
         return [make(f"{room_id}_a", p, (p[0] + 1, p[1]))]
-    scored.sort(key=lambda s: -s[0])
-    first = scored[0][1]
+    scored.sort(key=lambda cam: -cam["score"]["total"])
+    first = scored[0]
     first["id"] = f"{room_id}_a"
     cams = [first]
-    if room["polygon"].area >= TWO_VIEWS_AREA:
+    if g.area > TWO_VIEWS_AREA:
         a0 = _yaw(first)
-        for _, cam in scored:
-            far = math.dist(cam["position"][:2], first["position"][:2]) >= 1.5
-            dyaw = abs((_yaw(cam) - a0 + math.pi) % (2 * math.pi) - math.pi)
-            if far and dyaw >= math.radians(40) and (not wins or sees_window(cam, room, wins)):
+        for cam in scored[1:]:
+            if abs((_yaw(cam) - a0 + math.pi) % (2 * math.pi) - math.pi) >= math.radians(MIN_YAW_APART):
                 cam["id"] = f"{room_id}_b"
                 cams.append(cam)
                 break
@@ -157,54 +240,78 @@ def _yaw(cam):
 
 # ------------------------------------------------------------------ exterior
 
-def _fits(cam, pts, margin=0.88):
-    for p in pts:
-        pr = project(cam, p)
-        if pr is None or abs(pr[0]) > margin or abs(pr[1]) > margin:
-            return False
-    return True
-
-
-def _building_points(model: Model) -> list[tuple]:
-    """Corners (hull of everything above the ground, at its lowest and highest z): overhangs and balconies count."""
-    xy, zs = [], []
+def _building_points(model: Model) -> np.ndarray:
+    """(n, 3) points of everything above the ground: every prism's outline at its bottom and top, every mesh vertex
+    (roofs, balconies and overhangs count), rounded to 5 cm and de-duplicated."""
+    pts = []
     for p in model.prisms:
         if p["cls"] == "ground":
             continue
-        pts = p["mesh"]["verts"] if p.get("mesh") else [(x, y, p["z1"]) for x, y in p["polygon"].exterior.coords]
-        xy += [(q[0], q[1]) for q in pts]
-        zs += [model.ground_z, p["z1"]]
-    hull = MultiPoint(xy).convex_hull
-    ring = list(hull.exterior.coords)[:-1] if hull.geom_type == "Polygon" else list(hull.coords)
-    return [(x, y, z) for x, y in ring for z in (min(zs), max(zs))]
+        if p.get("mesh"):
+            pts += [tuple(q) for q in p["mesh"]["verts"]]
+        else:
+            pts += [(x, y, z) for x, y in p["polygon"].exterior.coords for z in (p.get("z0", model.ground_z), p["z1"])]
+    return np.unique(np.round(np.array(pts, float), 2), axis=0)
 
 
-def _street_camera(cid, c, d, pts, eye, aspect=1.5):
-    """Level camera at eye height on direction d from the plan centre c, far enough that the building fits sideways
-    and in height with SKY_MARGIN left above and below; `shift_y` centres it vertically."""
-    D = 10.0
-    while True:
-        cam = {"id": cid, "kind": "exterior", "room": None, "position": [c.x + d[0] * D, c.y + d[1] * D, eye],
-               "target": [c.x, c.y, eye], "lens": STREET_LENS, "sensor": SENSOR, "shift_y": 0.0, "clip": [0.3, 800.0]}
-        prs = [project(cam, p) for p in pts]
-        if all(pr is not None for pr in prs):
-            ys = [pr[1] for pr in prs]
-            cam["shift_y"] = (max(ys) + min(ys)) / 2 / (2 * aspect)  # y' = y - 2 * aspect * shift_y
-            prs = [project(cam, p) for p in pts]
-            if max(abs(pr[0]) for pr in prs) <= 0.88 and max(abs(pr[1]) for pr in prs) <= 1 - 2 * SKY_MARGIN:
-                return cam
-        D *= 1.04
-        if D > 600:
-            return cam
+def _tangents_all(cam, P):
+    """(right, up) offsets per metre of depth for an (n, 3) array of points; None if one is behind the camera."""
+    f, r, u = (np.array(v) for v in _basis(cam["position"], cam["target"]))
+    V = P - np.array(cam["position"])
+    z = V @ f
+    return None if (z <= 1e-6).any() else ((V @ r) / z, (V @ u) / z)
 
 
-def exterior_cameras(model: Model) -> list[dict]:
+def _frame_for(cam, P):
+    """The frame whose shape is closest to the building's projected box (landscape, square or portrait)."""
+    tx, ty = _tangents_all(cam, P)
+    ratio = (tx.max() - tx.min()) / (ty.max() - ty.min())
+    return next(f for lo, f in FRAMES if ratio > lo)
+
+
+def _fit(make, P, res):
+    """The camera `make(distance)` nearest to the building whose projected box, centred with the lens shift, spans
+    FILL of the picture on its tight axis. Returns the camera with `shift_x`, `shift_y`, `resolution` and `aspect`."""
+    aspect = res[0] / res[1]
+    th = SENSOR / 2 / make(10.0)["lens"]
+    tv = th / aspect
+
+    def framed(D):
+        cam = {**make(D), "aspect": aspect, "resolution": list(res), "shift_x": 0.0, "shift_y": 0.0}
+        t = _tangents_all(cam, P)
+        if t is None:
+            return cam, 9.0
+        x, y = t[0] / th, t[1] / tv
+        cam["shift_x"], cam["shift_y"] = (x.max() + x.min()) / 4, (y.max() + y.min()) / (4 * aspect)  # x' = x - 2 shift_x
+        return cam, max(x.max() - x.min(), y.max() - y.min()) / 2
+
+    lo = hi = 5.0
+    while framed(hi)[1] > FILL and hi < 2000:
+        lo, hi = hi, hi * 2
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if framed(mid)[1] > FILL else (lo, mid)
+    cam = framed(hi)[0]
+    cam["shift_x"], cam["shift_y"] = float(cam["shift_x"]), float(cam["shift_y"])
+    return cam
+
+
+def _street_camera(cid, c, d, pts, eye, res=None):
+    """Level camera at eye height on direction d from the plan centre c, at the distance where the building fills the
+    picture; the lens shift centres it, so verticals stay vertical."""
+    def make(D):
+        return {"id": cid, "kind": "exterior", "room": None, "position": [c.x + d[0] * D, c.y + d[1] * D, eye],
+                "target": [c.x, c.y, eye], "lens": STREET_LENS, "sensor": SENSOR, "clip": [0.3, 800.0]}
+    res = res or _frame_for({**make(300.0), "aspect": 1.5}, pts)
+    return _fit(make, pts, res)
+
+
+def exterior_cameras(model: Model, res=None) -> list[dict]:
+    """res: one fixed frame (an explicit --res), or None to follow each view's projected box."""
     fp = model.footprint
     c = fp.centroid
     gl, top = model.ground_z, model.top_z
     h = top - gl
-    corners = list(fp.exterior.coords)[:-1]
-    pts = [(x, y, z) for x, y in corners for z in (gl, top + 1.0)]
     s = STREET.get(model.street_side or "down", (0, -1))
     t = (-s[1], s[0])
     tgt = [c.x, c.y, gl + min(0.45 * h, 6.0)]
@@ -215,27 +322,25 @@ def exterior_cameras(model: Model) -> list[dict]:
 
     def high(cid, d, elev_deg):
         el = math.radians(elev_deg)
-        D = 8.0
-        while D < 400:
-            pos = [c.x + d[0] * D * math.cos(el), c.y + d[1] * D * math.cos(el), tgt[2] + D * math.sin(el)]
-            cam = {"id": cid, "kind": "exterior", "room": None, "position": pos, "target": list(tgt),
-                   "lens": EXTERIOR_LENS, "sensor": SENSOR, "shift_y": 0.0, "clip": [0.3, 800.0]}
-            if _fits(cam, pts):
-                return cam
-            D *= 1.06
-        return cam
+
+        def make(D):
+            return {"id": cid, "kind": "exterior", "room": None,
+                    "position": [c.x + d[0] * D * math.cos(el), c.y + d[1] * D * math.cos(el), tgt[2] + D * math.sin(el)],
+                    "target": list(tgt), "lens": EXTERIOR_LENS, "sensor": SENSOR, "clip": [0.3, 800.0]}
+        return _fit(make, bp, res or _frame_for({**make(300.0), "aspect": 1.5}, bp))
 
     bp = _building_points(model)
     eye = gl + EXTERIOR_EYE
-    return [_street_camera("ext_street_l", c, norm((s[0] + 0.9 * t[0], s[1] + 0.9 * t[1])), bp, eye),
-            _street_camera("ext_street_r", c, norm((s[0] - 0.9 * t[0], s[1] - 0.9 * t[1])), bp, eye),
+    return [_street_camera("ext_street_l", c, norm((s[0] + 0.9 * t[0], s[1] + 0.9 * t[1])), bp, eye, res),
+            _street_camera("ext_street_r", c, norm((s[0] - 0.9 * t[0], s[1] - 0.9 * t[1])), bp, eye, res),
             high("ext_high", norm((s[0] + 0.5 * t[0], s[1] + 0.5 * t[1])), 35)]
 
 
-def plan(model: Model, interior: list[str] = (), exterior: bool = False) -> list[dict]:
+def plan(model: Model, interior: list[str] = (), exterior: bool = False, res=None) -> list[dict]:
+    """res: an explicit (width, height) for every view, or None for the automatic frames."""
     cams = []
     for rid in interior:
-        cams += interior_cameras(model, rid)
+        cams += interior_cameras(model, rid, res)
     if exterior:
-        cams += exterior_cameras(model)
+        cams += exterior_cameras(model, res)
     return cams

@@ -128,8 +128,9 @@ def write_guides(folder, clay_rgb, z, normal, idx, interior=False) -> dict:
 
 # ------------------------------------------------------------------ host side
 
-def render(prisms: list[dict], cameras: list[dict], out, res=RES, samples=48, sun_from=(0.0, -1.0)) -> list[dict]:
-    """Run Blender once for every camera; returns the cameras.json records."""
+def render(prisms: list[dict], cameras: list[dict], out, res=None, samples=48, sun_from=(0.0, -1.0)) -> list[dict]:
+    """Run Blender once for every camera; returns the cameras.json records. Each camera brings its own frame
+    (`resolution`); `res` forces one frame for all."""
     from wenart2.build.recipe import to_json
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -137,7 +138,7 @@ def render(prisms: list[dict], cameras: list[dict], out, res=RES, samples=48, su
     if blender is None:
         raise RuntimeError("Blender not found (bash scripts/cloud-setup.sh, or set WENART2_BLENDER)")
     (out / "prisms.json").write_text(json.dumps(to_json(prisms)))
-    views = [{**c, "resolution": list(res)} for c in cameras]
+    views = [{**c, "resolution": list(res or c.get("resolution") or RES)} for c in cameras]
     (out / "cameras_in.json").write_text(json.dumps(views))
     script = Path(__file__).with_name("guide_bpy.py")
     cmd = [blender, "-b", "--factory-startup", "--python", str(script), "--", "--prisms", str(out / "prisms.json"),

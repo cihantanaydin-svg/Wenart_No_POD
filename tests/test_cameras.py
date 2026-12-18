@@ -1,9 +1,10 @@
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon, box
 
 from wenart2.build import recipe
 from wenart2.render import cameras
@@ -54,21 +55,24 @@ def test_exterior_views_frame_the_whole_building(model):
 
 
 def test_street_views_are_two_point_perspective(model):
-    """Level camera at eye height, framed by lens shift: a vertical building edge stays vertical in the picture."""
+    """Level camera at eye height, framed by lens shift: a vertical building edge stays vertical in the picture, and
+    the building's box fills the tight axis of the frame (6 % free)."""
     street = [c for c in cameras.exterior_cameras(model) if c["id"].startswith("ext_street")]
     assert len(street) == 2
     for c in street:
         assert c["position"][2] == pytest.approx(c["target"][2]) and 28 <= c["lens"] <= 35
         assert abs(c["shift_y"]) > 0.01
-        half_w = 1536 / 2
-        ys = []
+        half_w = c["resolution"][0] / 2
+        xs, ys = [], []
         for x, y in list(model.footprint.exterior.coords)[:-1]:
             lo = cameras.project(c, (x, y, model.ground_z))
             hi = cameras.project(c, (x, y, model.top_z))
             assert abs(lo[0] - hi[0]) * half_w < 1.0
+            xs += [lo[0], hi[0]]
             ys += [lo[1], hi[1]]
-        assert max(ys) < 0.75 and min(ys) > -0.75  # about 15 % of the height left above and below
-        assert max(ys) - min(ys) > 0.9
+        hx, hy = _box_extent(c, model)  # the whole building incl. roof and balconies
+        assert max(hx, hy) == pytest.approx(0.94, abs=0.01)  # the tight axis is full, 6 % free
+        assert max(map(abs, xs + ys)) < 0.95
 
 
 def test_project_honours_shift_y(model):
@@ -100,3 +104,98 @@ def test_interior_takes_storey_and_room():
     assert cameras.interior_cameras(model, f"{names[0]}/salon")[0]["storey"] == names[0]
     with pytest.raises(KeyError):
         cameras.interior_cameras(model, f"{names[0]}/mutfak2")
+
+
+# ------------------------------------------------------------------ interior scoring
+
+def _l_room():
+    """An L-shaped room 6.3 x 4.1 m with a 2.4 m glazed door in the south wall and a 2.2 m window in the west wall,
+    plus a small window in the north wall of the arm. Eye 1.5 m above a floor at z = 0."""
+    poly = Polygon([(0, 0), (6.3, 0), (6.3, 4.1), (2.0, 4.1), (2.0, 7.0), (0, 7.0)])
+    ops = [{"id": "D", "kind": "glazed_door", "storey": "S", "mid": (3.6, -0.1), "width": 2.4, "z0": 0.0, "z1": 2.3, "dir": (1.0, 0.0)},
+           {"id": "W", "kind": "window", "storey": "S", "mid": (-0.1, 2.0), "width": 2.2, "z0": 0.9, "z1": 2.4, "dir": (0.0, 1.0)},
+           {"id": "w", "kind": "window", "storey": "S", "mid": (1.0, 7.1), "width": 0.7, "z0": 0.9, "z1": 2.4, "dir": (1.0, 0.0)}]
+    room = {"id": "salon", "name": "salon", "type": "living", "flat": None, "storey": "S", "polygon": poly, "z": 0.0, "height": 2.75}
+    return SimpleNamespace(rooms=[room], openings=ops), room
+
+
+def test_l_room_camera_sees_door_and_window_whole_and_no_wall_close():
+    m, room = _l_room()
+    cams = cameras.interior_cameras(m, "salon")
+    assert 1 <= len(cams) <= 2 and len(cams) == 2  # 33 m2: a second view, 60 degrees or more away
+    first = cams[0]
+    assert room["polygon"].contains(Point(first["position"][:2])) and first["position"][2] == pytest.approx(1.5)
+    # the door and the window, every corner inside the picture (checked here with the plain projection)
+    for o in m.openings[:2]:
+        for q in cameras._opening_points(o):
+            x, y, d = cameras.project(first, q)
+            assert abs(x) <= 1 and abs(y) <= 1 and d > 0.3, o["id"]
+    # no wall of the room within 0.8 m of the lens inside the picture (a finer fan than the scorer's)
+    fan = cameras.view_fan(room["polygon"], first["position"][:2], cameras._yaw(first), n=181)
+    assert min(d for _, d in fan) >= 0.8
+    yaws = [cameras._yaw(c) for c in cams]
+    assert abs((yaws[0] - yaws[1] + math.pi) % (2 * math.pi) - math.pi) >= math.radians(60)
+
+
+def test_score_parts_say_why_and_a_bad_view_scores_lower():
+    m, room = _l_room()
+    best = cameras.interior_cameras(m, "salon")[0]
+    s = best["score"]
+    assert {"glazing", "seen", "floor", "near_wall_m", "near_wall", "cut", "total"} <= set(s)
+    assert {"D", "W"} <= set(s["seen"]) and s["near_wall"] == 0 and s["cut"] == 0
+    json.dumps(best)  # goes into cameras.json
+    glazing = cameras.room_windows(m, room)
+    facing_wall = {**best, "position": [3.0, 0.5, 1.5], "target": [3.0, -2.0, 1.5]}  # nose to the south wall
+    bad = cameras.score_view(room, glazing, facing_wall)
+    assert bad["near_wall"] > 0 and bad["total"] < s["total"]
+    cut = cameras.score_view(room, glazing, {**best, "position": [5.0, 1.5, 1.5], "target": [0.0, 1.5, 1.5]})
+    assert cut["cut"] > 0 and "D" not in cut["seen"]  # the big glazed door runs out of the picture on the left
+
+
+def test_small_room_gets_one_view():
+    poly = box(0, 0, 3.0, 4.0)
+    room = {"id": "r", "name": "r", "type": "bed", "flat": None, "storey": "S", "polygon": poly, "z": 0.0, "height": 2.7}
+    op = {"id": "W", "kind": "window", "storey": "S", "mid": (1.5, 4.1), "width": 1.2, "z0": 0.9, "z1": 2.1, "dir": (1.0, 0.0)}
+    cams = cameras.interior_cameras(SimpleNamespace(rooms=[room], openings=[op]), "r")
+    assert len(cams) == 1 and cams[0]["score"]["seen"] == ["W"]
+
+
+# ------------------------------------------------------------------ exterior frames
+
+def _block(w, d, h):
+    fp = box(-w / 2, -d / 2, w / 2, d / 2)
+    prisms = [{"cls": "wall", "polygon": fp, "z1": h, "mesh": None}]
+    return SimpleNamespace(footprint=fp, ground_z=0.0, top_z=h, street_side="down", prisms=prisms)
+
+
+def _box_extent(cam, model):
+    pts = cameras._building_points(model)
+    prs = [cameras.project(cam, p) for p in pts]
+    return (max(p[0] for p in prs) - min(p[0] for p in prs)) / 2, (max(p[1] for p in prs) - min(p[1] for p in prs)) / 2
+
+
+def test_tall_narrow_building_gets_a_portrait_frame_and_fills_it():
+    m = _block(10, 10, 25)
+    for c in cameras.exterior_cameras(m):
+        assert c["resolution"] == [1152, 1440], c["id"]
+        hx, hy = _box_extent(c, m)
+        assert hy >= 0.8 and max(hx, hy) <= 0.95  # fills at least 80 % of the frame height, 6 % free on the tight axis
+        assert c["aspect"] == pytest.approx(0.8)
+    street = cameras.exterior_cameras(m)[0]
+    assert street["position"][2] == pytest.approx(street["target"][2])  # still level
+
+
+def test_wide_low_building_gets_a_landscape_frame_and_a_cube_a_square_one():
+    low = _block(40, 12, 7)
+    for c in cameras.exterior_cameras(low):
+        assert c["resolution"] == [1536, 1024], c["id"]
+        assert max(_box_extent(c, low)) >= 0.9
+    assert cameras.exterior_cameras(_block(10, 10, 15))[0]["resolution"] == [1280, 1280]
+
+
+def test_explicit_res_wins_over_the_automatic_frame():
+    m = _block(10, 10, 25)
+    for c in cameras.exterior_cameras(m, (1536, 1024)):
+        assert c["resolution"] == [1536, 1024] and c["aspect"] == pytest.approx(1.5)
+        assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.01)
+    assert all(c["resolution"] == [800, 600] for c in cameras.plan(m, [], True, (800, 600)))
