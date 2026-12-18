@@ -8,7 +8,7 @@ results/run/<p>/. A stage whose outputs are there is skipped, so the command can
 stage: state (done, waiting, failed), seconds, for paint the pod minutes, and what a waiting stage waits for.
 
 An AI stage (a reader or the inspector) needs a job file answered. When `run.AI` is a function it is called as AI(job_file, role)
-for each waiting job; otherwise the job files are printed (role, path) and the project stops with "waiting". Run the command
+for each waiting job; when it is None and a Claude API key is set (wenart2/ai.py) the API answers them; otherwise the job files are printed (role, path) and the project stops with "waiting". Run the command
 again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
 Painting uses the pod of out/pod.json when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
@@ -25,6 +25,7 @@ import sys
 import time
 from pathlib import Path
 
+from wenart2 import ai
 from wenart2.read import rooms
 
 AI = None                     # a function (job_file: Path, role: str), or None: print the waiting jobs and stop
@@ -136,9 +137,9 @@ def need(jobs: list[tuple]) -> None:
     def missing():
         return [(f, role, [o for o in outs if not o.is_file()]) for f, outs, role in jobs if not all(o.is_file() for o in outs)]
     todo = missing()
-    if todo and AI is not None:
-        for f, role, _ in todo:
-            AI(Path(f), role)
+    if todo and (AI is not None or ai.available()):          # AI first; else the Claude API when a key is set
+        for f, role, outs in todo:
+            AI(Path(f), role) if AI is not None else ai.run_job(Path(f), role, outs)
         todo = missing()
     if todo:
         raise Waiting(todo)
