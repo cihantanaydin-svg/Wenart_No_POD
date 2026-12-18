@@ -23,8 +23,12 @@ def validate(b):
 
 
 def solid_at(model, cls, pt, z, storey=None):
-    return any(p["cls"] == cls and p["polygon"] is not None and p["z0"] - 1e-9 <= z <= p["z1"] + 1e-9
-               and p["polygon"].contains(Point(pt)) and (storey is None or p["storey"] == storey) for p in model.prisms)
+    def inside(p):
+        zb, zt = recipe.z_at(p, *pt)   # prisms with a sloped bottom or top (the wall around an arch)
+        return zb - 1e-9 <= z <= zt + 1e-9
+
+    return any(p["cls"] == cls and p["polygon"] is not None and p["polygon"].contains(Point(pt)) and inside(p)
+               and (storey is None or p["storey"] == storey) for p in model.prisms)
 
 
 def test_fixture_is_valid_and_centred(brief):
@@ -200,3 +204,169 @@ def test_terrace_slab_has_no_hole_over_a_lower_stair(brief):
         m = recipe.build(b)
         floor = next(p for p in m.prisms if p["id"] == "S1:floor")
         assert len(floor["polygon"].interiors) == holes
+
+
+# ---------------------------------------------------------------- opening shapes, tall panels, railings
+
+def shaped(brief, **kw):
+    """The fixture house with W1 (ground floor, street wall) changed; returns (model, W1's record)."""
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["openings"][1].update(kw)
+    validate(b)
+    m = recipe.build(b)
+    return m, next(o for o in m.openings if o["id"] == "W1")
+
+
+def beside(w, s):
+    """the plan point s metres along the opening's wall from its middle"""
+    return (w["mid"][0] + w["dir"][0] * s, w["mid"][1] + w["dir"][1] * s)
+
+
+def parts(m, cls, oid="W1"):
+    return [p for p in m.prisms if p["cls"] == cls and p["id"].endswith(f":{oid}")]
+
+
+def closed_with_outward_faces(mesh):
+    edges, vol, V = Counter(), 0.0, mesh["verts"]
+    for f in mesh["faces"]:
+        for i in range(len(f)):
+            edges[(f[i], f[(i + 1) % len(f)])] += 1
+        for i in range(1, len(f) - 1):
+            a, b, c = V[f[0]], V[f[i]], V[f[i + 1]]
+            vol += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
+    return all(edges[(a, b)] == 1 and edges[(b, a)] == 1 for a, b in edges) and vol > 0
+
+
+def test_arch_opening_is_open_under_the_crown_and_wall_in_the_spandrel(brief):
+    m, w = shaped(brief, shape="arch", width=1.2, height=1.6, sill=0.9, arch_rise=0.6)   # springs at 1.9, crown 2.5
+    assert (w["z0"], w["z1"]) == (0.9, 2.5)
+    assert not solid_at(m, "wall", w["mid"], 2.45)                    # just under the crown
+    assert solid_at(m, "wall", beside(w, 0.5), 2.45)                  # the spandrel, same height beside the crown
+    assert solid_at(m, "wall", w["mid"], 2.55)                        # wall above the crown
+    assert not solid_at(m, "wall", beside(w, 0.5), 2.1)               # lower the curve is wider: open at 0.5 ...
+    assert solid_at(m, "wall", beside(w, 0.58), 2.1)                  # ... and wall at 0.58
+    assert not solid_at(m, "wall", beside(w, 0.55), 1.5) and solid_at(m, "wall", beside(w, 0.65), 1.5)
+    assert solid_at(m, "wall", w["mid"], 0.5)                         # below the sill
+
+
+def test_arch_glass_and_frame_follow_the_curve(brief):
+    m, w = shaped(brief, shape="arch", width=1.2, height=1.6, sill=0.9, arch_rise=0.6)
+    (glass,), (frame,) = parts(m, "glass"), parts(m, "frame")
+    for p in (glass, frame):
+        assert p["polygon"] is None and closed_with_outward_faces(p["mesh"])
+    d = w["dir"]
+
+    def corner_z(p):  # highest vertex further than 0.5 m from the middle
+        return max((v[2] for v in p["mesh"]["verts"] if abs((v[0] - w["mid"][0]) * d[0] + (v[1] - w["mid"][1]) * d[1]) > 0.5), default=0)
+
+    assert glass["z1"] == pytest.approx(2.5 - recipe.FRAME_W, abs=0.01)        # up to the crown, inside the frame
+    assert corner_z(glass) < 2.2 and corner_z(frame) < 2.2                      # the corners are cut off
+    assert frame["z1"] == pytest.approx(2.5, abs=0.01) and frame["z0"] == pytest.approx(0.9, abs=0.01)
+
+
+def test_default_rise_of_an_arch_is_half_the_width(brief):
+    m, w = shaped(brief, shape="arch", width=1.2, height=1.6, sill=0.9, arch_rise=None)
+    assert not solid_at(m, "wall", beside(w, 0.55), 1.85) and solid_at(m, "wall", beside(w, 0.45), 2.45)
+    m2, w2 = shaped(brief, shape="arch", width=1.2, height=1.6, sill=0.9, arch_rise=0.3)   # a flat segmental arch
+    assert not solid_at(m2, "wall", beside(w2, 0.5), 2.15) and solid_at(m2, "wall", beside(w2, 0.5), 2.45)
+
+
+def test_pointed_arch(brief):
+    m, w = shaped(brief, shape="pointed_arch", width=1.2, height=1.6, sill=0.9, arch_rise=None)   # rise 0.72, springs 1.78
+    assert not solid_at(m, "wall", w["mid"], 2.45)                     # the point reaches 2.5
+    assert solid_at(m, "wall", beside(w, 0.4), 2.45)                    # spandrel; the curve is at 2.28 there
+    assert not solid_at(m, "wall", beside(w, 0.4), 2.2)
+    m2, w2 = shaped(brief, shape="arch", width=1.2, height=1.6, sill=0.9, arch_rise=0.72)
+    assert not solid_at(m2, "wall", beside(w2, 0.4), 2.3) and solid_at(m, "wall", beside(w, 0.4), 2.35)  # pointed is narrower
+    (glass,) = parts(m, "glass")
+    assert closed_with_outward_faces(glass["mesh"]) and glass["z1"] == pytest.approx(2.5 - 0.05 * 1.2, abs=0.1)
+
+
+def test_round_opening(brief):
+    m, w = shaped(brief, shape="round", width=1.0, height=1.4, sill=0.9)   # circle of diameter 1.0 centred at 1.6
+    assert (w["z0"], w["z1"]) == (pytest.approx(1.1), pytest.approx(2.1))
+    assert not solid_at(m, "wall", w["mid"], 2.05) and not solid_at(m, "wall", w["mid"], 1.15)
+    assert not solid_at(m, "wall", beside(w, 0.4), 1.6)
+    assert solid_at(m, "wall", beside(w, 0.4), 2.0) and solid_at(m, "wall", beside(w, 0.4), 1.2)   # the corners of the box
+    assert solid_at(m, "wall", w["mid"], 2.2) and solid_at(m, "wall", w["mid"], 1.0)
+    (glass,), (frame,) = parts(m, "glass"), parts(m, "frame")
+    assert closed_with_outward_faces(glass["mesh"]) and closed_with_outward_faces(frame["mesh"])
+    assert glass["z0"] > 1.1 and glass["z1"] < 2.1 and frame["z0"] == pytest.approx(1.1, abs=0.01)
+
+
+def test_rectangular_openings_are_unchanged(brief):
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["openings"][2].pop("shape")           # the fixture's arched W3
+    m, w = shaped(b, shape="rect")
+    assert len(parts(m, "frame")) == 4 and all(p["polygon"] is not None for p in parts(m, "frame") + parts(m, "glass"))
+    assert not any("z0_plane" in p or "z1_plane" in p for p in m.prisms)
+
+
+def tall(brief, **kw):
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["height"] = 2.7
+    b["storeys"][1].update(level=2.7, height=2.7)
+    b["storeys"][0]["openings"][1].update(kw)
+    validate(b)
+    m = recipe.build(b)
+    return m, next(o for o in m.openings if o["id"] == "W1")
+
+
+def test_tall_panel_runs_through_the_storey_above(brief):
+    m, w = tall(brief, kind="glazed_door", width=2.0, height=5.4, sill=0.0)
+    assert w["z0"] == 0.0 and w["z1"] == pytest.approx(5.15)           # to the top storey's ceiling
+    face = lambda s: (beside(w, s)[0], beside(w, s)[1] - 0.115)       # the slab edge is the outer 2 cm of the footprint
+    for z in (0.5, 3.5, 5.0):
+        assert not solid_at(m, "wall", w["mid"], z) and not solid_at(m, "wall", beside(w, 0.9), z), z
+    for z in (2.5, 2.65):                                              # 2.45 to 2.7 is the slab edge
+        assert not solid_at(m, "wall", face(0), z) and not solid_at(m, "wall", face(0.9), z), z
+        assert solid_at(m, "wall", face(1.3), z), z                    # the edge goes on beyond the panel
+    for z in (3.5, 5.0):                                               # the wall is there beyond the panel
+        assert solid_at(m, "wall", beside(w, 1.3), z), z
+    (glass,), frame = parts(m, "glass"), parts(m, "frame")
+    assert glass["z0"] == 0.0 and glass["z1"] == pytest.approx(5.1)    # one pane, the whole height
+    assert max(p["z1"] for p in frame) == pytest.approx(5.15)
+    assert not any(p["cls"] == "wall" and p["storey"] == "1. KAT" and p["polygon"].contains(Point(w["mid"]))
+                   for p in m.prisms)
+
+
+def test_a_panel_that_fits_its_storey_leaves_the_storey_above_alone(brief):
+    m, w = tall(brief, width=1.2, height=1.4, sill=0.9)
+    assert solid_at(m, "wall", (w["mid"][0], w["mid"][1] - 0.115), 2.5) and solid_at(m, "wall", w["mid"], 3.5)
+
+
+def test_null_sill_is_lowered_until_the_head_fits(brief):
+    m, w = tall(brief, sill=None, height=2.7, kind="glazed_door")
+    assert w["z0"] == 0.0 and w["inferred"]
+    m, w = tall(brief, sill=None, height=2.0, kind="window")           # 0.9 + 2.0 would pass the ceiling at 2.45
+    assert w["z0"] == pytest.approx(0.45) and w["z1"] == pytest.approx(2.45) and w["inferred"]
+    m, w = tall(brief, sill=None, height=1.4, kind="window")           # fits: the default stays
+    assert w["z0"] == 0.9
+    m, w = tall(brief, sill=0.9, height=2.0, kind="window")            # a drawn sill is left alone
+    assert w["z0"] == 0.9
+
+
+def railing(brief, **kw):
+    b = copy.deepcopy(brief)
+    b["storeys"][1]["balconies"][0].update(kw)
+    validate(b)
+    return [p for p in recipe.build(b).prisms if p["id"] == "1. KAT:railing0"]
+
+
+def test_railing_kinds(brief):
+    solid = railing(brief, railing="solid")
+    assert [p["cls"] for p in solid] == ["railing"] and (solid[0]["z0"], solid[0]["z1"]) == (3.0, 4.0)
+    assert railing(brief, railing="solid", railing_height=1.2)[0]["z1"] == pytest.approx(4.2)
+    assert railing(brief, railing="none") == []
+    glass = railing(brief, railing="glass", railing_height=1.1)
+    panel = [p for p in glass if p["cls"] == "glass"]
+    rail = [p for p in glass if p["cls"] == "railing"]
+    assert len(panel) == 1 and len(rail) == 1
+    assert panel[0]["z0"] == 3.0 and rail[0]["z1"] == pytest.approx(4.1) and rail[0]["z0"] > panel[0]["z0"] + 0.9
+    assert panel[0]["polygon"].area < 0.2 and rail[0]["polygon"].area < 0.5     # thin, not a slab
+    bars = railing(brief, railing="bars")
+    posts = [p for p in bars if p["z0"] == 3.0]
+    assert {p["cls"] for p in bars} == {"railing"} and len(bars) == len(posts) + 1
+    assert all(p["polygon"].area < 0.001 and p["z1"] > 3.9 for p in posts)
+    assert 30 <= len(posts) <= 60                                               # about every 11 cm round 4 x 1.2 m, wall side open
+    assert max(p["z1"] for p in bars) == pytest.approx(4.0)

@@ -165,6 +165,35 @@
      "height": 1.4,
      "sill": 0.9,
      "tag": "120/140"
+    },
+    {
+     "ev": {
+      "sheet": "S1"
+     },
+     "conf": 0.9,
+     "by": "model",
+     "id": "W3",
+     "kind": "window",
+     "at": [
+      [
+       420,
+       12.5
+      ],
+      [
+       540,
+       12.5
+      ]
+     ],
+     "rooms": [
+      "salon",
+      "out"
+     ],
+     "width": 1.2,
+     "height": 1.6,
+     "sill": 0.9,
+     "tag": "120/160",
+     "shape": "arch",
+     "arch_rise": 0.6
     }
    ]
   },
