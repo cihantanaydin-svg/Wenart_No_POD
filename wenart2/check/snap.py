@@ -9,6 +9,9 @@ snapped edges. Opening ends move to the nearest segment end along their wall lin
 
 A room edge never snaps onto a line that lies on or outside the storey outline, or closer than INSET_M inside it (that
 is the facade wall's outer face); and the snapped room is never further from its area text than the room as read.
+After a storey's rooms are snapped, a room whose overlap with another room grew, or one of whose edges now lies closer than
+CLOSE_M to an edge of another room where it did not before, goes back to its nearest-line snap (the area text no longer
+chooses); if it still overlaps more than as read, back to as read. So an area text never pulls an edge through a wall.
 A sheet the reader split into parts (s03b, s03c) has no segments file of its own: its parent's (s03) serves.
 """
 import json
@@ -17,7 +20,7 @@ import re
 from pathlib import Path
 
 import numpy as np
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 TOL_M = 0.30        # how far a corner may move
 NEAR_M = 0.15       # how far an edge may move from where it was read
@@ -27,6 +30,9 @@ GAP_M = 0.005       # lines closer than this are one line
 MIN_SUPPORT = 0.25  # a line must cover this share of the edge
 KEEP_SUPPORT = 0.5  # and at least this share of the best line's cover
 INSET_M = 0.08      # a candidate line must lie at least this far inside the storey outline
+CLOSE_M = 0.05      # two room edges closer than this where they were not before: the snap pulled one through a wall
+OVERLAP_M2 = 0.05   # two rooms overlapping by more than this are an overlap
+GROW_M2 = 0.01      # an overlap that grew by less than this is rounding
 COS = math.cos(math.radians(ANGLE_DEG))
 
 
@@ -177,6 +183,71 @@ def snap_ring(sheet, ring, area_text, unit_m, outline=None):
     return new.tolist(), info
 
 
+def _poly(ring):
+    p = Polygon(ring)
+    return p if p.is_valid else p.buffer(0)
+
+
+def _overlap_of(polys, i):
+    return sum(polys[i].intersection(q).area for j, q in enumerate(polys) if j != i and polys[i].intersects(q))
+
+
+def _close_edges(rings, i, near):
+    """{(edge of room i, other room, edge of that room)} that lie closer than `near` (drawing units)."""
+    edges = [[LineString([r[k], r[(k + 1) % len(r)]]) for k in range(len(r))] for r in rings]
+    out = set()
+    for j in range(len(rings)):
+        if j == i:
+            continue
+        for a, ea in enumerate(edges[i]):
+            for b, eb in enumerate(edges[j]):
+                if ea.distance(eb) < near:
+                    out.add((a, j, b))
+    return out
+
+
+def guard_rooms(read, chosen, nearest, unit_m, fixed=()):
+    """Which variant each room of one storey ends with: 0 as chosen, 1 nearest-line snap, 2 as read. An overlap that grew or a new
+    close edge sends a chosen snap to the nearest-line one; an overlap that still grew sends it to as read.
+    `read`, `chosen`: rings; `nearest`: a function ring index -> its nearest-line ring; `fixed`: rooms that stay as read."""
+    n = len(read)
+    near = CLOSE_M / unit_m
+    near_rings = {}
+
+    def ring_of(i, st):
+        if st == 1 and i not in near_rings:
+            near_rings[i] = nearest(i)
+        return [chosen[i], near_rings.get(i), read[i]][st]
+
+    state = [2 if i in fixed else 0 for i in range(n)]
+    base_polys = [_poly(r) for r in read]
+    base_ov = [_overlap_of(base_polys, i) for i in range(n)]
+    base_close = [_close_edges(read, i, near) for i in range(n)]
+    for _ in range(3):
+        rings = [ring_of(i, state[i]) for i in range(n)]
+        polys = [_poly(r) for r in rings]
+        bad = [i for i in range(n) if state[i] < 2 and (_overlap_of(polys, i) - base_ov[i] > GROW_M2 / unit_m ** 2
+                                                         or (state[i] == 0 and _close_edges(rings, i, near) - base_close[i]))]
+        if not bad:
+            break
+        for i in bad:
+            state[i] += 1
+    return state
+
+
+def room_overlaps(brief):
+    """[(storey, room a, room b, m2)] of the room pairs that overlap by more than OVERLAP_M2."""
+    out, u2 = [], brief["unit_m"] ** 2
+    for st in brief.get("storeys", []):
+        rs = [(r["id"], _poly(r["outline"])) for r in st.get("rooms") or []]
+        for i, (a, pa) in enumerate(rs):
+            for b, pb in rs[i + 1:]:
+                m2 = pa.intersection(pb).area * u2 if pa.intersects(pb) else 0.0
+                if m2 > OVERLAP_M2:
+                    out.append((st["name"], a, b, round(m2, 3)))
+    return out
+
+
 def snap_opening(sheet, at, unit_m):
     """Moves both ends to the nearest segment ends along the wall line. Returns (new at, [handle or None] x 2)."""
     a, b = np.asarray(at[0], float), np.asarray(at[1], float)
@@ -250,17 +321,36 @@ def snap(brief, ingest_dir, read_dir=None):
         if sid not in sheets:
             sheets[sid] = _sheet_of(ingest_dir, sid)
         sh = sheets[sid]
-        for ri, room in enumerate(st.get("rooms", [])):
+        rooms = st.get("rooms", [])
+        out = []                                  # per room: (new ring, edge info) as the area text chose, or None when not snapped
+        for ri, room in enumerate(rooms):
             path = f"storeys[{si}].rooms[{ri}]"
-            n = len(room["outline"])
             if ("room", st["name"], room["id"]) in done:
-                rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * n})
-                continue
-            if sh is None:
+                out.append(None)
+            elif sh is None:
                 rep["unsnapped"].append({"path": path, "reason": f"no segments file for {sid}"})
-                rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * n})
+                out.append(None)
+            else:
+                out.append(snap_ring(sh, room["outline"], room.get("area_text"), unit_m, st.get("outline")))
+        read = [r["outline"] for r in rooms]
+        chosen = [o[0] if o else r for o, r in zip(out, read)]
+        near_cache = {}
+
+        def nearest(i):                           # the nearest-line snap of room i: the area text chooses nothing
+            if i not in near_cache:
+                near_cache[i] = snap_ring(sh, read[i], None, unit_m, st.get("outline")) if rooms[i].get("area_text") else out[i]
+            return near_cache[i]
+
+        state = guard_rooms(read, chosen, lambda i: nearest(i)[0], unit_m, {i for i, o in enumerate(out) if o is None})
+        for ri, room in enumerate(rooms):
+            path = f"storeys[{si}].rooms[{ri}]"
+            if out[ri] is None:
+                rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * len(room["outline"])})
                 continue
-            new, info = snap_ring(sh, room["outline"], room.get("area_text"), unit_m, st.get("outline"))
+            if state[ri] == 2:                    # back to as read
+                new, info = read[ri], [{"snapped": False, "n_lines": 0, "offset_m": None, "handles": []}] * len(read[ri])
+            else:
+                new, info = (out[ri], nearest(ri))[state[ri]]
             room["outline"] = new
             _add_handles(room, [h for e in info for h in e["handles"]], sid)
             rep["rooms"].append({"path": path, "edges": info})

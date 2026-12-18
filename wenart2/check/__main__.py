@@ -22,7 +22,7 @@ def run(ingest_dir, read_dir, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     brief, notes = mrg.merge(read_dir)
-    align_notes = aln.align(brief, ingest_dir) if brief else []
+    align_notes = aln.align(brief, ingest_dir, (notes.get("dropped") or {}).get("anchor_axes")) if brief else []
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
     fac_report, fac_mism = fac.apply(brief) if not errors else ({"sides": {}, "removed": [], "notes": []}, [])
@@ -38,7 +38,7 @@ def run(ingest_dir, read_dir, out_dir):
     totals = {"storeys": len(brief.get("storeys", [])), "rooms": len(rooms), "rooms_with_area_text": len(with_text),
               "area_within_5pct": sum(r["ok"] for r in with_text), "area_read_within_5pct": sum(abs(r["area_read"] / r["area_text"] - 1) <= cmp.AREA_TOL for r in with_text if r.get("area_read")),
               "area_within_1pct": sum(abs(r["ratio"] - 1) <= 0.01 for r in with_text),
-              "edges": len(edges), "edges_snapped": sum(e["snapped"] for e in edges),
+              "room_overlaps": len(snp.room_overlaps(brief)), "edges": len(edges), "edges_snapped": sum(e["snapped"] for e in edges),
               "openings": sum(len(s.get("openings", [])) for s in brief.get("storeys", [])),
               "opening_ends_snapped": sum(sum(o["ends_snapped"]) for o in snapped["openings"]),
               **fac.totals(fac_report), "mismatches": dict(Counter(m["kind"] for m in mism + settled)),
