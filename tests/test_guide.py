@@ -28,15 +28,47 @@ def test_passes_to_pictures():
     assert d.dtype == np.uint16 and d[0, 0] > d[0, 7] > 0 and (near, far) == (5.0, 7.0)
 
 
-@pytest.mark.blender
-@pytest.mark.skipif(tools.blender() is None, reason="Blender not installed")
-def test_render_one_interior_and_one_exterior_view(tmp_path):
-    from PIL import Image
+def test_ground_against_sky_is_a_thin_line():
+    """A ground plane at a grazing angle has depth steps of many percent per pixel: still no band, just the edge."""
+    h, w = 60, 20
+    rows = np.arange(h, dtype=float)
+    horizon = 30
+    z = np.full((h, w), 1e10)
+    z[horizon:, :] = (4.0 / (rows[horizon:] - horizon + 0.5))[:, None] * 50  # z ~ 1 / (row - horizon)
+    n = np.zeros((h, w, 3))
+    n[..., 2] = 1
+    idx = np.where(z < guide.SKY_Z, PASS_INDEX["ground"], 0).astype(float)
+    dark = (guide.lines_png(z, n, idx) == 0).any(axis=1)
+    assert dark.sum() == 2 and dark[horizon - 1] and dark[horizon]
+
+
+def test_mask_slab_seen_from_below_is_ceiling_indoors():
+    idx = np.full((4, 4), PASS_INDEX["floor"], float)
+    n = np.zeros((4, 4, 3))
+    n[:2, :, 2] = -1
+    n[2:, :, 2] = 1
+    inside = guide.mask_png(idx, n, interior=True)
+    assert tuple(inside[0, 0]) == MASK_COLOURS["ceiling"] and tuple(inside[3, 0]) == MASK_COLOURS["floor"]
+    assert tuple(guide.mask_png(idx, n)[0, 0]) == MASK_COLOURS["floor"]  # outdoors it is left alone
+
+
+@pytest.fixture(scope="module")
+def rendered(tmp_path_factory):
+    from PIL import Image  # noqa: F401
     model = recipe.build(json.loads((FIX / "house.json").read_text()))
     cams = cameras.interior_cameras(model, "salon")[:1] + cameras.exterior_cameras(model)[:1]
-    views = guide.render(model.prisms, cams, tmp_path, res=(768, 512), samples=16)
+    out = tmp_path_factory.mktemp("guide")
+    return cams, guide.render(model.prisms, cams, out, res=(768, 512), samples=16), out
+
+
+@pytest.mark.blender
+@pytest.mark.skipif(tools.blender() is None, reason="Blender not installed")
+def test_render_one_interior_and_one_exterior_view(rendered):
+    from PIL import Image
+    cams, views, out = rendered
     assert [v["id"] for v in views] == [cams[0]["id"], "ext_street_l"]
-    assert json.loads((tmp_path / "cameras.json").read_text())[0]["resolution"] == [768, 512]
+    recs = json.loads((out / "cameras.json").read_text())
+    assert recs[0]["resolution"] == [768, 512] and recs[1]["shift_y"] == pytest.approx(cams[1]["shift_y"])
     for v in views:
         folder = Path(v["folder"])
         for name in ("clay", "depth", "normal", "mask", "lines"):
@@ -46,3 +78,28 @@ def test_render_one_interior_and_one_exterior_view(tmp_path):
         mask = np.asarray(Image.open(folder / "mask.png").convert("RGB")).reshape(-1, 3)
         assert len({tuple(c) for c in mask}) >= 4
         assert v["seconds"] < 180
+
+
+@pytest.mark.blender
+@pytest.mark.skipif(tools.blender() is None, reason="Blender not installed")
+def test_exterior_lines_have_no_band_at_the_horizon(rendered):
+    from PIL import Image
+    _, views, _ = rendered
+    lines = np.asarray(Image.open(Path(views[1]["folder"]) / "lines.png").convert("L"))
+    dark = (lines < 128).mean(axis=1) > 0.3  # rows that are mostly black: a band, not the house's outline
+    run = best = 0
+    for d in dark:
+        run = run + 1 if d else 0
+        best = max(best, run)
+    assert 1 <= best <= 4, best
+
+
+@pytest.mark.blender
+@pytest.mark.skipif(tools.blender() is None, reason="Blender not installed")
+def test_interior_mask_has_the_ceiling_colour_on_top(rendered):
+    from PIL import Image
+    _, views, _ = rendered
+    mask = np.asarray(Image.open(Path(views[0]["folder"]) / "mask.png").convert("RGB"))
+    top = mask[: mask.shape[0] // 4].reshape(-1, 3)
+    share = (top == MASK_COLOURS["ceiling"]).all(axis=1).mean()
+    assert share > 0.2 and not (top == MASK_COLOURS["floor"]).all(axis=1).any()
