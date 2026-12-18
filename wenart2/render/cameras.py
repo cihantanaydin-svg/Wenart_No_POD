@@ -6,7 +6,9 @@ is kept, or the best two when they look 60 degrees apart and the room is over 15
 camera (`score`), so cameras.json says why a view was chosen. Exterior: two street-level three-quarter views from the
 street-side corners and one high view. The camera stands back and the lens frames: the building's projected box fills
 the picture (6 % free on the tight axis) with a 24 to 90 mm lens (35 to 90 mm for the high view); it steps back further
-only when the shortest lens does not fit. The frame shape follows that box: landscape 1536x1024, square 1280x1280 or portrait 1152x1440. The street
+only when the shortest lens does not fit. After these three come one square-on view per street side (`ext_front`,
+`ext_front_2`): the camera stands on the side's outward normal through the middle of the facade, looks straight at it,
+level at eye height, with a 70 to 90 mm lens and 5 % margin round the whole building (never closer than the street views). The frame shape follows that box: landscape 1536x1024, square 1280x1280 or portrait 1152x1440. The street
 views are architectural two-point perspective: level camera at eye height, framed with the lens shift (`shift_x`,
 `shift_y`, Blender's convention: a fraction of the sensor width, positive looks right / higher), so verticals stay vertical.
 Camera = {id, kind, room, position, target, lens, sensor, shift_x, shift_y, clip, resolution, aspect[, score | distance]}
@@ -28,6 +30,8 @@ SENSOR = 36.0           # mm, horizontal; the frame is 3:2
 INTERIOR_LENS = 18.0    # wide: 90 degrees across
 STREET_LENSES = (24.0, 90.0)   # street views: the lens frames the building, the camera stands back
 HIGH_LENSES = (35.0, 90.0)
+FRONT_LENSES = (70.0, 90.0)   # square-on street views: a long lens, so the facade has no perspective to speak of
+FRONT_FILL = 1 / 1.05   # the building's box spans this share of the picture on its tight axis (5 % margin)
 STREET_HEIGHTS, STREET_WIDTHS, STREET_MIN_M = 1.5, 1.2, 25.0  # street distance from the nearest corner: the largest of these
 HIGH_HEIGHTS = 2.0      # high view: at least this x the building height from the nearest corner, at roof + height / HIGH_ABOVE
 HIGH_ABOVE = 3.0
@@ -290,10 +294,10 @@ def _back_to(fp, c, d, need):
     return D
 
 
-def _fit(make, fp, c, d, need, P, res, lens_range, max_shift_y=None):
+def _fit(make, fp, c, d, need, P, res, lens_range, max_shift_y=None, fill=FILL):
     """The camera `make(D)` that stands at least `need` metres from the footprint's nearest corner and lets the lens do
     the framing: the focal length in `lens_range` at which the building's projected box, centred with the lens shift,
-    spans FILL of the picture on its tight axis. If even the shortest lens does not fit (or the vertical shift would
+    spans `fill` of the picture on its tight axis. If even the shortest lens does not fit (or the vertical shift would
     pass `max_shift_y`), it steps back 3 % at a time. Returns the camera with `lens`, `shift_x`, `shift_y`,
     `resolution`, `aspect` and `distance` (horizontal, to the nearest corner)."""
     D = _back_to(fp, c, d, need)
@@ -306,7 +310,7 @@ def _fit(make, fp, c, d, need, P, res, lens_range, max_shift_y=None):
         t = _tangents_all(cam, P)
         if t is not None:
             ext_x, ext_y = np.ptp(t[0]), np.ptp(t[1])
-            lens = SENSOR / 2 / (max(ext_x, ext_y * aspect) / (2 * FILL))  # half the sensor over the half-width needed
+            lens = SENSOR / 2 / (max(ext_x, ext_y * aspect) / (2 * fill))  # half the sensor over the half-width needed
             if lens >= lens_range[0]:
                 lens = min(lens, lens_range[1])
                 cam["lens"] = round(float(lens), 2)
@@ -335,8 +339,33 @@ def _street_camera(cid, fp, c, d, pts, eye, h, res=None):
     return _fit(make, fp, c, d, need, pts, res, STREET_LENSES, MAX_SHIFT_Y)
 
 
-def exterior_cameras(model: Model, res=None) -> list[dict]:
-    """res: one fixed frame (an explicit --res), or None to follow each view's projected box."""
+def _street_sides(model: Model, streets) -> list[str]:
+    """The street sides (up, down, left, right) of the brief: `site.streets`, else `site.street_side`, else down."""
+    words = list(streets or []) or [w for w in re.split(r"[,/ +&]+", model.street_side or "") if w]
+    sides = [w.lower() for w in words if w.lower() in STREET]
+    return list(dict.fromkeys(sides)) or ["down"]
+
+
+def _front_camera(cid, fp, d, pts, eye, h, res, min_distance):
+    """Square-on view of the facade whose outward normal is d: stands on the normal through the middle of the facade
+    (the middle of the footprint's extent along the facade), looks straight at it, level at eye height; the lens
+    (70 to 90 mm) frames the whole building with 5 % margin, the lens shift centres it."""
+    sx, sy = -d[1], d[0]
+    tc = [x * sx + y * sy for x, y in fp.exterior.coords]
+    m = fp.centroid
+    shift = (min(tc) + max(tc)) / 2 - (m.x * sx + m.y * sy)
+    m = Point(m.x + sx * shift, m.y + sy * shift)
+    need = max(STREET_HEIGHTS * h, STREET_WIDTHS * np.ptp(tc), STREET_MIN_M, min_distance)
+
+    def make(D):
+        return {"id": cid, "kind": "exterior", "room": None, "position": [m.x + d[0] * D, m.y + d[1] * D, eye],
+                "target": [m.x, m.y, eye], "sensor": SENSOR, "clip": [0.3, 800.0]}
+    return _fit(make, fp, m, d, need, pts, res, FRONT_LENSES, MAX_SHIFT_Y, FRONT_FILL)
+
+
+def exterior_cameras(model: Model, res=None, streets=None) -> list[dict]:
+    """res: one fixed frame (an explicit --res), or None to follow each view's projected box. streets: the brief's
+    `site.streets` (else the model's street_side) for the square-on views."""
     fp = model.footprint
     c = fp.centroid
     gl, top = model.ground_z, model.top_z
@@ -356,16 +385,20 @@ def exterior_cameras(model: Model, res=None) -> list[dict]:
 
     bp = _building_points(model)
     eye = gl + EXTERIOR_EYE
-    return [_street_camera("ext_street_l", fp, c, norm((s[0] + 0.9 * t[0], s[1] + 0.9 * t[1])), bp, eye, h, res),
+    cams = [_street_camera("ext_street_l", fp, c, norm((s[0] + 0.9 * t[0], s[1] + 0.9 * t[1])), bp, eye, h, res),
             _street_camera("ext_street_r", fp, c, norm((s[0] - 0.9 * t[0], s[1] - 0.9 * t[1])), bp, eye, h, res),
             high("ext_high", norm((s[0] + 0.5 * t[0], s[1] + 0.5 * t[1])))]
+    near = min(cam["distance"] for cam in cams[:2])
+    for i, side in enumerate(_street_sides(model, streets)[:2]):
+        cams.append(_front_camera("ext_front" if i == 0 else "ext_front_2", fp, STREET[side], bp, eye, h, res, near))
+    return cams
 
 
-def plan(model: Model, interior: list[str] = (), exterior: bool = False, res=None) -> list[dict]:
-    """res: an explicit (width, height) for every view, or None for the automatic frames."""
+def plan(model: Model, interior: list[str] = (), exterior: bool = False, res=None, streets=None) -> list[dict]:
+    """res: an explicit (width, height) for every view, or None for the automatic frames. streets: `site.streets`."""
     cams = []
     for rid in interior:
         cams += interior_cameras(model, rid, res)
     if exterior:
-        cams += exterior_cameras(model, res)
+        cams += exterior_cameras(model, res, streets)
     return cams

@@ -42,7 +42,7 @@ def test_room_without_windows_still_gets_a_camera_inside(model):
 
 def test_exterior_views_frame_the_whole_building(model):
     cams = cameras.exterior_cameras(model)
-    assert [c["id"] for c in cams] == ["ext_street_l", "ext_street_r", "ext_high"]
+    assert [c["id"] for c in cams] == ["ext_street_l", "ext_street_r", "ext_high", "ext_front"]
     corners = list(model.footprint.exterior.coords)
     for c in cams:
         for x, y in corners:
@@ -179,7 +179,7 @@ def test_tall_narrow_building_gets_a_portrait_frame_and_fills_it():
     for c in cameras.exterior_cameras(m):
         assert c["resolution"] == [1152, 1440], c["id"]
         hx, hy = _box_extent(c, m)
-        assert hy >= 0.8 and max(hx, hy) <= 0.95  # fills at least 80 % of the frame height, 6 % free on the tight axis
+        assert hy >= 0.8 and max(hx, hy) <= 0.955  # fills at least 80 % of the frame height, 6 % free on the tight axis
         assert c["aspect"] == pytest.approx(0.8)
     street = cameras.exterior_cameras(m)[0]
     assert street["position"][2] == pytest.approx(street["target"][2])  # still level
@@ -197,7 +197,7 @@ def test_explicit_res_wins_over_the_automatic_frame():
     m = _block(10, 10, 25)
     for c in cameras.exterior_cameras(m, (1536, 1024)):
         assert c["resolution"] == [1536, 1024] and c["aspect"] == pytest.approx(1.5)
-        assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.01) or c["lens"] in (35.0, 90.0)
+        assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.015) or c["lens"] in (35.0, 90.0)
     assert all(c["resolution"] == [800, 600] for c in cameras.plan(m, [], True, (800, 600)))
 
 
@@ -230,3 +230,42 @@ def test_a_huge_block_steps_back_until_24_mm_fits_and_the_shift_stays_small():
         assert c["lens"] >= 24 and abs(c["shift_y"]) <= 0.45
         assert max(_box_extent(c, m)) == pytest.approx(0.94, abs=0.01)
         assert c["distance"] >= 1.2 * 120 * 0.5  # from the corner, at least the projected width
+
+
+# ------------------------------------------------------------------ square-on street views
+
+def test_old_exterior_cameras_are_unchanged_number_for_number(model):
+    old = json.loads((FIX / "house_ext_cameras.json").read_text())   # made before the front views existed
+    assert cameras.exterior_cameras(model)[:3] == old
+
+
+def test_front_camera_looks_straight_at_the_street_side_with_a_long_lens(model):
+    cams = cameras.exterior_cameras(model)
+    front = cams[3]
+    assert front["id"] == "ext_front" and len(cams) == 4
+    f = [front["target"][i] - front["position"][i] for i in range(2)]
+    assert math.degrees(math.atan2(f[1], f[0])) == pytest.approx(90.0, abs=1.0)   # street side down: looks north
+    assert front["position"][2] == pytest.approx(front["target"][2]) == pytest.approx(model.ground_z + 1.6)
+    assert 70 <= front["lens"] <= 90 and front["distance"] >= min(c["distance"] for c in cams[:2])
+    assert front["position"][1] < model.footprint.bounds[1]
+    xs, ys = [], []
+    for p in cameras._building_points(model):
+        px, py, d = cameras.project(front, tuple(p))
+        assert d > 0 and abs(px) < 1 and abs(py) < 1
+        xs.append(px)
+        ys.append(py)
+    assert max(max(xs) - min(xs), max(ys) - min(ys)) / 2 <= 0.96   # 5 % margin on the tight axis
+
+
+def test_front_camera_per_street_side_stands_on_the_outward_normal():
+    m = _block(18, 9, 12)
+    m.footprint = box(-9, -4.5, 9, 4.5)
+    cams = cameras.exterior_cameras(m, None, ["right", "up"])
+    assert [c["id"] for c in cams[3:]] == ["ext_front", "ext_front_2"]
+    right, up = cams[3:]
+    assert right["position"][0] > 9 and abs(right["position"][1]) < 1e-9 and right["target"][:2] == [0.0, 0.0]
+    assert up["position"][1] > 4.5 and abs(up["position"][0]) < 1e-9
+    assert all(70 <= c["lens"] <= 90 for c in cams[3:])
+    assert [c["id"] for c in cameras.exterior_cameras(m, None, ["down"])][3:] == ["ext_front"]
+    m.street_side = "left"   # no streets: the model's street_side
+    assert cameras.exterior_cameras(m)[3]["position"][0] < -9
