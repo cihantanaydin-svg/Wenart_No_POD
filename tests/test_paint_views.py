@@ -178,3 +178,21 @@ def test_ref_goes_to_that_view_only(tmp_path, monkeypatch, capsys):
     for bad in ("nope=" + str(tmp_path / "elevation.png"), f"{cams[0]['id']}={tmp_path / 'missing.png'}", "x"):
         with pytest.raises(SystemExit):
             views.main(args + ["--ref", bad])
+
+
+def test_clay_guide_and_tag_for_an_edit_model(guide):
+    class EditClient:
+        def __init__(self):
+            self.controls = []
+
+        def paint(self, control, prompt, *, model="zimage", **kw):
+            self.controls.append(np.asarray(control))
+            return np.full((kw["height"], kw["width"], 3), 100, np.uint8), {}
+
+    Image.fromarray(np.full((368, 480, 3), 200, np.uint8)).save(guide / "clay.png")
+    c = EditClient()
+    r = views.paint_view(c, guide, "p", seeds=1, model="klein", guide_input="clay", tag="klein_clay", refine=True)
+    assert c.controls[0].ndim == 3 and int(c.controls[0][0, 0, 0]) == 200          # the clay picture went in, in colour
+    assert len(c.controls) == 1 and r["refined"] is False                           # no refine pass from a clay guide
+    assert (guide / "render_klein_clay.png").is_file() and json.loads((guide / "render_klein_clay.json").read_text())["guide"] == "clay"
+    assert not (guide / "render.png").exists()

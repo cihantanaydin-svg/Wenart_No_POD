@@ -54,9 +54,10 @@ def upscale_lines(control: np.ndarray, size: tuple[int, int]) -> np.ndarray:
 
 
 def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool = False, model: str = "zimage",
-               refs=None) -> dict:
-    """Paint one view folder; writes render.png and render.json there and returns the json. ``refs``: uint8 images
-    after the guide (edit models; the client sends none for Z-Image)."""
+               refs=None, guide_input: str = "lines", tag: str = "") -> dict:
+    """Paint one view folder; writes render.png and render.json there (render_<tag>.* with ``tag``) and returns the
+    json. ``refs``: uint8 images after the guide (edit models; the client sends none for Z-Image). ``guide_input``
+    "clay": an edit model gets the clay picture as its guide instead of the lines."""
     if refs:
         refs = {"refs": list(refs)}
     else:
@@ -65,6 +66,9 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
     lines = guide / "lines.png"
     control = make_control(guide, "lines")
     h, w = control.shape[:2]
+    from_clay = guide_input == "clay" and model in EDIT_MODELS
+    if from_clay:
+        control = np.asarray(Image.open(guide / "clay.png").convert("RGB").resize((w, h), Image.LANCZOS))
     best = None   # (kept, seed, image)
     runs = []
     for seed in range(seeds):
@@ -74,9 +78,9 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
         if best is None or k > best[0]:
             best = (k, seed, img)
     k, seed, img = best
-    out = {"prompt": prompt, "model": model, "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
+    out = {"prompt": prompt, "model": model, "guide": guide_input if model in EDIT_MODELS else "lines", "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
            "refined": False}
-    if refine:
+    if refine and not from_clay:                          # the refine pass scales the lines control up
         rw, rh = refine_size(w, h)
         init = np.asarray(Image.fromarray(img).resize((rw, rh), Image.LANCZOS))
         big, _ = paint(client, model, upscale_lines(control, (rw, rh)), prompt, init=init, strength=REFINE_STRENGTH,
@@ -85,9 +89,10 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
         out["refine"] = {"size": [rw, rh], "kept": round(kr, 4)}
         if kr >= k - REFINE_TOLERANCE:
             img, out["refined"], out["kept"] = big, True, round(kr, 4)
-    Image.fromarray(np.asarray(img, dtype=np.uint8)).save(guide / "render.png")
+    name = f"render_{tag}" if tag else "render"
+    Image.fromarray(np.asarray(img, dtype=np.uint8)).save(guide / f"{name}.png")
     out["seconds"] = round(time.time() - t0, 1)
-    (guide / "render.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
+    (guide / f"{name}.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
     return out
 
 
@@ -102,6 +107,8 @@ def main(argv=None) -> int:
                     help="the edit models take the lines image as their guide; --refine paints them again at the larger size")
     ap.add_argument("--ref", action="append", default=[], metavar="VIEW=IMAGE",
                     help="edit models: a reference image for that view only (repeatable)")
+    ap.add_argument("--input", default="lines", choices=("lines", "clay"), help="edit models: the guide image (default lines)")
+    ap.add_argument("--tag", default="", help="write render_<tag>.png and .json, so several models can paint one build")
     ap.add_argument("--only", nargs="*", help="view ids; default every view")
     ap.add_argument("--dry-run", action="store_true", help="print the prompts and paint nothing")
     ap.add_argument("--pod", default=None, help="the pod file (default out/pod.json)")
@@ -135,7 +142,8 @@ def main(argv=None) -> int:
     client = PaintClient.from_pod_json(a.pod or POD_JSON)
     client.wait_ready()
     for guide, prompt in todo:
-        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=refs.get(guide.name))
+        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=refs.get(guide.name),
+                       guide_input=a.input, tag=a.tag)
         print(f"{guide.name}: kept {r['kept']:.3f} seed {r['chosen_seed']} refined {r['refined']} {r['seconds']} s")
     return 0
 
