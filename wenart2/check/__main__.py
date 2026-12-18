@@ -1,6 +1,6 @@
 """python -m wenart2.check <ingest dir> <read dir> --out <dir>
-Merges the reader's pass files into brief.json, anchors every storey, snaps it to the DWG's lines, compares it with the drawing's own
-numbers. Writes brief.json, check.json, mismatches.json and notes.json."""
+Merges the reader's pass files into brief.json, anchors every storey, matches the plans' openings with the elevations', snaps it to the
+DWG's lines, compares it with the drawing's own numbers. Writes brief.json, check.json, mismatches.json and notes.json."""
 import argparse
 import json
 import sys
@@ -11,6 +11,7 @@ import jsonschema
 
 from wenart2.check import align as aln
 from wenart2.check import compare as cmp
+from wenart2.check import facade as fac
 from wenart2.check import merge as mrg
 from wenart2.check import snap as snp
 
@@ -22,8 +23,10 @@ def run(ingest_dir, read_dir, out_dir):
     align_notes = aln.align(brief, ingest_dir) if brief else []
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
+    fac_report, fac_mism = fac.apply(brief) if not errors else ({"sides": {}, "removed": [], "notes": []}, [])
     snapped = snp.snap(brief, ingest_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
     rooms, mism = cmp.compare(brief, ingest_dir) if not errors else ([], [])
+    mism += fac_mism
     edges = [e for r in snapped["rooms"] for e in r["edges"]]
     for r, row in zip(snapped["rooms"], rooms):
         row["edges"], row["edges_snapped"] = len(r["edges"]), sum(e["snapped"] for e in r["edges"])
@@ -33,10 +36,10 @@ def run(ingest_dir, read_dir, out_dir):
               "edges": len(edges), "edges_snapped": sum(e["snapped"] for e in edges),
               "openings": sum(len(s.get("openings", [])) for s in brief.get("storeys", [])),
               "opening_ends_snapped": sum(sum(o["ends_snapped"]) for o in snapped["openings"]),
-              "mismatches": dict(Counter(m["kind"] for m in mism)), "valid": not errors}
+              **fac.totals(fac_report), "mismatches": dict(Counter(m["kind"] for m in mism)), "valid": not errors}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
     dump("brief.json", brief)
-    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "totals": totals, "rooms": rooms, "unsnapped": snapped["unsnapped"]})
+    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "totals": totals, "rooms": rooms, "unsnapped": snapped["unsnapped"]})
     dump("mismatches.json", mism)
     dump("notes.json", notes)
     return totals, errors
