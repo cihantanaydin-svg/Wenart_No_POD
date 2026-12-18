@@ -47,6 +47,7 @@ class PaintClient:
 
     def _request(self, path: str, body: bytes | None = None, timeout: float | None = None):
         req = urllib.request.Request(self.url + path, data=body, method="GET" if body is None else "POST")
+        req.add_header("User-Agent", "wenart2-paint/0.1")  # RunPod's proxy answers 403 to urllib's default
         if body is not None:
             req.add_header("Content-Type", "application/json")
         if self.token:
