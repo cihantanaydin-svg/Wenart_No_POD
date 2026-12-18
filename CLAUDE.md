@@ -51,7 +51,20 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
 - Blind judging: images named A and B in random order; two judges, both orders each; a side wins with 3 of 4
   votes, anything else is a tie. The orchestrator never judges a pair.
 
-## How to run one project by hand (until `python -m wenart2 run` exists)
+## How to run a project
+
+    python3 -m wenart2 run <p> [<p> ...] --pod --max-minutes 120 --max-usd 5   # golden/<p>/*.dwg to results/run/<p>/ sheets
+    python3 -m wenart2 status <p>                                             # one line per stage (out/<p>/run.json)
+
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, views, room_words, paint,
+sheets. A stage whose outputs are there is skipped; `--until STAGE` stops early; `--redo STAGE` forgets a stage and the
+later ones. An AI stage is answered through the Claude API when `ANTHROPIC_API_KEY` is set (`wenart2/ai.py`, not yet
+run live). Without a key the runner prints the waiting job files (role, path) and exits 3; session subagents answer
+them and the same command goes on. Exit 4: painting needs a pod (`--pod` starts one and always takes it down; at most
+about two hours of projects a run).
+
+The same by hand, stage by stage:
+
 
     python3 -m wenart2.ingest golden/<p>/<file>.dwg --out out/<p>/ingest        # sheets, PNGs, tiles, index
     # readers (subagents): prompts in wenart2/read/, outputs out/<p>/read/set.json, plan_<sheet>.json, vertical.json
@@ -61,6 +74,8 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --exterior --interior "<storey>/<room id>"
     python3 scripts/pod.py up --purpose "..." --max-minutes 120 --max-usd 5 --min-vram 32 && python3 scripts/pod.py deploy
     python3 -m wenart2.inspect elevations out/<p>/build out/<p>/check out/<p>/ingest --out out/<p>/inspect   # model over each elevation
+    python3 -m wenart2.inspect job out/<p>/check out/<p>/ingest out/<p>/inspect --out out/<p>/read/jobs/extras.md --answer out/<p>/read/extras.json
+    python3 -m wenart2.check ... ; python3 -m wenart2.inspect gate out/<p>/check out/<p>/ingest out/<p>/read   # the inspector's parts: placed, then measured
     python3 -m wenart2.inspect drawn out/<p>/build out/<p>/check out/<p>/ingest      # views/<id>/lines_drawn.png: the elevations' lines through each camera
     python3 -m wenart2.paint.views out/<p>/build --brief out/<p>/check/brief.json --style "..." --seeds 3 --refine \
         --lines lines_drawn --check out/<p>/check --ingest out/<p>/ingest --words out/<p>/read/room_words.json --tag <name>
@@ -105,6 +120,20 @@ Qwen needs about 120 s a picture on an A100 and the pod proxy cuts a call at abo
 paint call a job that is polled. Open: what the drawing shows beyond the plain model (a porch, cross gables, chimneys) is
 in neither the model nor the guide. Never edit a module that a running job imports in two steps: write the whole change
 at once.
+Found in Step 4: what the drawing shows beyond the plain model comes in as `extras` of the brief (box, gable, lean_to):
+the inspector reads them off the model laid over each elevation (`inspect job`, prompt_extras.md) and places each by two
+elevations (`depth`: its extent on a neighbouring side); `out`/`back` from one sheet landed a porch 2.4 m off. A gate
+measures each part by the outline (IoU summed over all fitted sides): better stays, worse goes, no change is left to the
+judges. The outline measure is too strict with a rough part: a porch roof built as one slope where the drawing has a hip
+was dropped, and the judges took the model with it 4 to 0; a judges' verdict pins a part (`"judged": "kept"`). Judges
+compare model variants square-on beside the elevation (`scripts/step4/extras_variant.py`, `extras_pairs.py`): the model
+with the inspector's parts won in all 6 judged projects. An elevation's outward direction can follow the north arrow
+and lean 30 degrees off its wall: lay parts out square to the wall, never along that normal. A sheet's border frame can
+be measured as the building: `without_frame`. Paint calls are jobs that are polled, so a slow model is not cut by the pod
+proxy. The proxy answers 404 for a new pod for some seconds after its first good answer: the painter waits through it.
+Rooms: one living room per flat type (`read/rooms.py`); a room without openings in the brief renders black and is
+skipped. Open: a top storey inside a pitched roof (dormers, roof terraces) is still built as a box; a hip on a wing is
+built as a gable; roofs of several parts are one roof; `wenart2/ai.py` has never met the live API.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
