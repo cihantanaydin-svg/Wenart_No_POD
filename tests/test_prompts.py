@@ -65,7 +65,7 @@ def test_arched_shopfront_building():
              "roof": {**EV, "form": "barrel", "rise": 0.6},
              "facade": {"bands": [{**EV, "storeys": ["GROUND", "UPPER"], "material": "render: plaster on brick", "colour": "cream: note"},
                                   {**EV, "storeys": ["GROUND"], "material": "glazed shopfront"}]},
-             "storeys": [storey("GROUND", 0.0, shop),
+             "storeys": [storey("GROUND", 0.0, shop, rooms=[{**living_room(), "id": "shop", "name": "DÜKKAN", "type": "shop", "flat": None}]),
                          storey("UPPER", 3.0, [opening("r1", "window", 100, 0, 220, 0, 1.2, ["x", "out"], shape="round")],
                                 balconies=rails)]}
     cam = {"id": "ext", "kind": "exterior", "position": [0, -30, 1.6], "target": [0, 0, 1.6]}
@@ -140,3 +140,10 @@ def test_unknown_room_type_reads_as_other(house):
     model = recipe.build(brief)
     cam = cameras.interior_cameras(model, "salon")[0]
     assert "entrance hall" in prompts.view_prompt(brief, cam, "", model)
+
+
+def test_wide_glass_at_street_level_alone_is_not_a_shop():
+    glass = [opening(f"g{i}", "glazed_door", 50 + 250 * i, 0, 250 + 250 * i, 0, 2.0, ["salon", "out"], height=2.4, sill=0) for i in range(2)]
+    brief = {"project": "p", "unit_m": 0.01, "sheets": [], "site": {**EV, "street_side": "down", "ground_level": 0.0},
+             "roof": {**EV, "form": "hip"}, "facade": {"bands": []}, "storeys": [storey("GROUND", 0.0, glass, rooms=[living_room()])]}
+    assert "shop" not in prompts.view_prompt(brief, {"id": "ext", "kind": "exterior", "position": [0, -30, 1.6], "target": [0, 0, 1.6]}, "").lower()

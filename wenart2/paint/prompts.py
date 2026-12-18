@@ -43,7 +43,6 @@ SHAPES = (("arch", "arched windows"), ("round", "small round windows"), ("pointe
 NUMBER = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 WIDE, SMALL = 1.8, 0.8   # m: a window at least this wide is "wide", under SMALL is "small"
 AT_GRADE = 0.6           # m: the lowest storey is a street-level storey when its floor is this close to the ground
-SHOP_W, SHOP_H = 2.0, 2.0  # m: full-height glass at least this wide, at street level, is a shopfront
 
 
 def make_model(brief: dict) -> Model:
@@ -176,14 +175,11 @@ def _walls(brief: dict) -> str | None:
 
 def _shop(model: Model, brief: dict) -> bool:
     above = _above(model)
-    if not above or above[0]["level"] > model.ground_z + AT_GRADE:
+    if not above:
         return False
     plan = next(s for s in _plans(brief) if s["name"] == above[0]["name"])
-    if any(r["type"] == "shop" for r in plan.get("rooms") or []):
-        return True
-    glass = [o for o in plan.get("openings") or [] if o["kind"] in ("window", "glazed_door") and "out" in (o.get("rooms") or [])
-             and o["width"] >= SHOP_W and (o.get("height") or 0) >= SHOP_H and (o.get("sill") is None or o["sill"] <= AT_GRADE)]
-    return len(glass) >= 2
+    return any(r["type"] == "shop" for r in plan.get("rooms") or [])     # the reader's room types say it (wide glass alone is a villa too;
+                                                                         # on a sloping street the shop floor can stand a metre above the corner)
 
 
 def _shapes(model: Model, brief: dict) -> list[str]:
