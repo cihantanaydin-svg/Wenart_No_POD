@@ -173,3 +173,10 @@ def test_apply_complete_refuses_bad_items_and_missing_plan(house, capsys):
     assert overlay.apply_complete(read)[0]["notes"] == ["no plan file for storey 'NO SUCH'"]
     assert check_main.main(["apply-complete", str(read)]) == 1
     assert "no plan file" in capsys.readouterr().out
+
+
+def test_same_place_finds_an_opening_the_plan_already_has():
+    have = [{"id": "o7", "at": [[100.0, 0.0], [200.0, 0.0]]}, {"id": "o8", "at": [[500.0, 0.0], [600.0, 0.0]]}]
+    assert overlay._same_place({"id": "new", "at": [[105.0, 2.0], [205.0, 2.0]]}, have, near=25.0) == "o7"     # 5 units off
+    assert overlay._same_place({"id": "new", "at": [[300.0, 0.0], [400.0, 0.0]]}, have, near=25.0) is None
+    assert overlay._same_place({"id": "bad"}, have, near=25.0) is None

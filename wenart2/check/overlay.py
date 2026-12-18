@@ -37,6 +37,7 @@ LEGEND_H = 30
 PARTS = ("rooms", "openings", "stairs", "balconies")
 KINDS = {"room": "rooms", "opening": "openings", "stair": "stairs", "balcony": "balconies"}
 APPLIED = "complete_applied.json"
+SAME_PLACE_M = 0.25      # an added opening this close to one the plan file already has is the same opening
 
 
 # ---------------------------------------------------------------- drawing
@@ -216,6 +217,21 @@ def _index_of(ident):
     return int(m.group()) if m else None
 
 
+def _same_place(op, others, near):
+    """The id of an opening whose middle lies within `near` (drawing units) of this one's middle, or None."""
+    try:
+        m = np.mean(np.asarray(op["at"], float), axis=0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    for o in others:
+        try:
+            if float(np.hypot(*(np.mean(np.asarray(o["at"], float), axis=0) - m))) <= near:
+                return o.get("id")
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
 def _valid(part, item):
     name = {"rooms": "room", "openings": "opening", "stairs": "stair", "balconies": "balcony"}[part]
     errs = list(jsonschema.Draft202012Validator({"$ref": f"#/$defs/{name}", "$defs": mrg.SCHEMA["$defs"]}).iter_errors(item))
@@ -231,6 +247,7 @@ def _apply_one(read, c) -> dict:
         note(f"no plan file for storey {storey!r}")
         return res
     ids = {_ident(it) for part in ("rooms", "openings") for it in p.get(part) or []}
+    near = SAME_PLACE_M / float((second._load(read / "set.json", {}) or {}).get("unit_m") or 1.0)
     for dl in c.get("delete") or []:
         part = KINDS.get(dl.get("kind")) if isinstance(dl, dict) else None
         if part is None:
@@ -261,6 +278,9 @@ def _apply_one(read, c) -> dict:
                 note(f"add {part[:-1]} {_ident(it)!r} refused: {bad}")
             elif part in ("rooms", "openings") and it.get("id") in ids:
                 note(f"add {part[:-1]} {it['id']!r} refused: the id is already in {f.name}")
+            elif part == "openings" and _same_place(it, p.get("openings") or [], near):
+                # the plan file has it; the checked brief may leave it out on purpose (a tall panel of the storey below covers it)
+                note(f"add opening {it['id']!r} refused: {_same_place(it, p.get('openings') or [], near)!r} is already at that place in {f.name}")
             elif part in ("stairs", "balconies") and any(o.get("outline") == it["outline"] for o in p.get(part) or []):
                 note(f"add {part[:-1]} refused: a {part[:-1]} with this outline is already in {f.name}")
             else:
