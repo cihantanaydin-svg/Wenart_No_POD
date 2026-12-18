@@ -687,6 +687,13 @@
             "null"
           ],
           "description": "the level of the ground at the street in m, from the sections and elevations; storeys below it are basements"
+        },
+        "streets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "every side of the plan that faces a street (up, down, left, right); two sides mean a corner plot"
         }
       }
     }
