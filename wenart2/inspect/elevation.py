@@ -1,0 +1,372 @@
+"""The model seen square-on from the side of each elevation sheet, laid over that sheet's own drawing.
+
+Per elevation sheet three pictures at one scale and one frame (PPM pixels per metre; frame = the drawing's building plus PAD_M):
+  <sheet>_drawing.png  the sheet's linework, dark grey
+  <sheet>_model.png    the built model, hidden surfaces removed (z-buffer), flat class colours, dark outlines
+  <sheet>_overlay.png  the model faded, its outlines orange, the drawing's linework blue on top
+and one elevations.json: the mapping numbers, how far the model's openings sit from the elevation's, and two silhouette shares.
+Pixel (u, v): u = (X - X0) * PPM with X the elevation's x in metres (sheet x * unit_m), v = (H1 - height) * PPM.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from wenart2.check import facade as fac
+from wenart2.check import merge as mrg
+from wenart2.check.sheetfiles import sheet_files
+from wenart2.inspect.mapping import SideMap, opening_parts
+
+PPM = 100.0
+PAD_M = 2.0
+BELOW_M = 1.0                 # the frame shows this much under the ground line
+MAX_PIXELS = 30e6             # a bigger frame is drawn at a lower PPM
+CLOSE_PX = 5                  # the drawing's gaps this small are closed before the outside is filled
+MIN_FILL = 0.50               # the silhouette must fill this share of its box, else the fill leaked
+MIN_BOX_SHARE = 0.60          # ... and its box must cover this share of the linework's box
+JUMP_M = 0.05                 # a depth step this big between neighbouring pixels draws an outline
+COLOURS = {"wall": (255, 255, 255), "floor": (255, 255, 255), "ceiling": (255, 255, 255), "roof": (240, 150, 150),
+           "glass": (150, 200, 245), "frame": (170, 170, 170), "door": (215, 190, 150), "balcony": (235, 235, 235),
+           "railing": (150, 150, 150), "stair": (250, 250, 250)}
+BACKGROUND, EARTH, INK = (236, 236, 236), (214, 214, 214), (40, 40, 40)
+ORANGE, BLUE, GREY = (255, 128, 0), (0, 80, 255), (70, 70, 70)
+
+
+class Frame:
+    def __init__(self, x0, x1, h0, h1, ppm=PPM):
+        if (x1 - x0) * (h1 - h0) * ppm * ppm > MAX_PIXELS:
+            ppm = math.sqrt(MAX_PIXELS / ((x1 - x0) * (h1 - h0)))
+        self.x0, self.h1, self.h0, self.x1, self.ppm = x0, h1, h0, x1, ppm
+        self.w, self.h = int(math.ceil((x1 - x0) * ppm)), int(math.ceil((h1 - h0) * ppm))
+
+    def uv(self, X, H):
+        return (np.asarray(X) - self.x0) * self.ppm, (self.h1 - np.asarray(H)) * self.ppm
+
+    def row(self, height):
+        return int(round((self.h1 - height) * self.ppm))
+
+
+# ---------------------------------------------------------------- the model
+
+def _ring_faces(pts, z0, z1, is_hole, n):
+    """Vertical quads of one ring that face the viewer. pts (k,2); z0, z1 (k,) heights at the vertices. -> (m,4,3) corners."""
+    a, b = pts, np.roll(pts, -1, axis=0)
+    area2 = float(np.sum(pts[:, 0] * b[:, 1] - b[:, 0] * pts[:, 1]))
+    sign = (1.0 if area2 > 0 else -1.0) * (-1.0 if is_hole else 1.0)
+    d = b - a
+    out = sign * np.stack([d[:, 1], -d[:, 0]], axis=1)            # outward normal of the solid (not unit)
+    keep = (out @ n) > 1e-9 * np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-12)
+    za, zb, ta, tb = z0, np.roll(z0, -1), z1, np.roll(z1, -1)
+    q = np.stack([np.column_stack([a, za]), np.column_stack([b, zb]), np.column_stack([b, tb]), np.column_stack([a, ta])], axis=1)
+    return q[keep]
+
+
+def _plane(spec, xy):
+    return np.full(len(xy), float(spec)) if isinstance(spec, (int, float)) else spec[0] + spec[1] * xy[:, 0] + spec[2] * xy[:, 1]
+
+
+def prism_triangles(p, n):
+    """Triangles (k,3,3) of the faces of one prism that face a viewer standing on the side of the unit vector n (world x, y)."""
+    tris = []
+    if p.get("mesh"):
+        v = np.array(p["mesh"]["verts"], float)
+        for f in p["mesh"]["faces"]:
+            P = v[f]
+            nrm = np.zeros(3)
+            for i in range(len(P)):                      # Newell normal; the faces are ordered outward
+                q, r = P[i], P[(i + 1) % len(P)]
+                nrm += [(q[1] - r[1]) * (q[2] + r[2]), (q[2] - r[2]) * (q[0] + r[0]), (q[0] - r[0]) * (q[1] + r[1])]
+            if nrm[0] * n[0] + nrm[1] * n[1] > 1e-9 * (np.linalg.norm(nrm) or 1.0):
+                tris += [P[[0, i, i + 1]] for i in range(1, len(P) - 1)]
+        return np.array(tris).reshape(-1, 3, 3)
+    z0s, z1s = p.get("z0_plane", p["z0"]), p.get("z1_plane", p["z1"])
+    rings = [(np.array(p["ext"], float), False)] + [(np.array(h, float), True) for h in p.get("holes") or []]
+    for pts, hole in rings:
+        if len(pts) < 3:
+            continue
+        for q in _ring_faces(pts, _plane(z0s, pts), _plane(z1s, pts), hole, n):
+            tris += [q[[0, 1, 2]], q[[0, 2, 3]]]
+    for key, spec, sgn in (("z1_plane", z1s, -1.0), ("z0_plane", z0s, 1.0)):    # sloped tops and undersides can face the viewer
+        if key in p and (sgn * (spec[1] * n[0] + spec[2] * n[1])) > 1e-9:
+            from shapely.geometry import Polygon
+            from shapely import constrained_delaunay_triangles
+            poly = Polygon(p["ext"], p.get("holes") or [])
+            for tri in constrained_delaunay_triangles(poly.buffer(0)).geoms:
+                xy = np.array(tri.exterior.coords)[:3]
+                tris.append(np.column_stack([xy, _plane(spec, xy)]))
+    return np.array(tris).reshape(-1, 3, 3)
+
+
+def model_extent(prisms, m: SideMap):
+    """(X min, X max, top height) of the model on this side's elevation axis, the ground left out."""
+    xs, top = [], -math.inf
+    for p in prisms:
+        if p["cls"] == "ground":
+            continue
+        pts = np.array(p["mesh"]["verts"], float)[:, :2] if p.get("mesh") else np.array(p["ext"], float)
+        xs.append(m.world_to_elev(pts[:, 0], pts[:, 1], 0.0)[0])
+        top = max(top, p["z1"])
+    xs = np.concatenate(xs)
+    return float(xs.min()), float(xs.max()), top
+
+
+def render_model(prisms, m: SideMap, fr: Frame):
+    """Z-buffer of the model on the frame. -> dict(ids (prism index or -1), depth, cls (class index or -1), rgb, edges)."""
+    classes = sorted(COLOURS)
+    storeys = {}
+    owner, tri_list = [], []
+    for i, p in enumerate(prisms):
+        if p["cls"] == "ground" or p["cls"] not in COLOURS:
+            continue
+        t = prism_triangles(p, m.n)
+        if len(t):
+            tri_list.append(t)
+            owner += [i] * len(t)
+    H, W = fr.h, fr.w
+    zbuf = np.full((H, W), -np.inf, np.float32)
+    ids = np.full((H, W), -1, np.int32)
+    if tri_list:
+        T = np.concatenate(tri_list)
+        owner = np.array(owner)
+        along = (T[..., 0] - m.anchor[0]) * m.t[0] + (T[..., 1] - m.anchor[1]) * m.t[1]
+        u, v = fr.uv(m.s * along + m.c, T[..., 2])
+        d = T[..., 0] * m.n[0] + T[..., 1] * m.n[1]
+        for k in range(len(T)):
+            _fill_triangle(zbuf, ids, u[k], v[k], d[k], owner[k])
+    cls_of = np.array([classes.index(p["cls"]) if p["cls"] in classes else -1 for p in prisms] + [-1])
+    st_of = np.array([storeys.setdefault(p["storey"], len(storeys)) for p in prisms] + [-1])
+    cls = cls_of[ids]                                      # ids == -1 picks the trailing -1
+    key = np.where(ids >= 0, cls * 1000 + st_of[ids], -1)
+    row_g = fr.row(m.ground)
+    below = np.arange(H)[:, None] > row_g
+    ids[below.repeat(W, 1)] = -1
+    cls[below.repeat(W, 1)] = -1
+    key[below.repeat(W, 1)] = -1
+    fg = ids >= 0
+    edges = np.zeros((H, W), bool)
+    for dy, dx in ((0, 1), (1, 0)):
+        a, b = key[: H - dy, : W - dx], key[dy:, dx:]
+        za, zb = zbuf[: H - dy, : W - dx], zbuf[dy:, dx:]
+        diff = (a != b) | (fg[: H - dy, : W - dx] & fg[dy:, dx:] & (np.abs(np.nan_to_num(za, neginf=0) - np.nan_to_num(zb, neginf=0)) > JUMP_M))
+        edges[: H - dy, : W - dx] |= diff
+    rgb = np.empty((H, W, 3), np.uint8)
+    rgb[:] = BACKGROUND
+    rgb[below.repeat(W, 1)] = EARTH
+    for ci, name in enumerate(classes):
+        rgb[cls == ci] = COLOURS[name]
+    return {"ids": ids, "depth": zbuf, "cls": cls, "classes": classes, "rgb": rgb, "edges": edges & ~below.repeat(W, 1),
+            "mask": fg & (cls >= 0), "row_ground": row_g}
+
+
+def _fill_triangle(zbuf, ids, u, v, d, owner):
+    xmin, xmax = max(int(math.floor(u.min())), 0), min(int(math.ceil(u.max())), zbuf.shape[1] - 1)
+    ymin, ymax = max(int(math.floor(v.min())), 0), min(int(math.ceil(v.max())), zbuf.shape[0] - 1)
+    if xmin > xmax or ymin > ymax:
+        return
+    den = (v[1] - v[2]) * (u[0] - u[2]) + (u[2] - u[1]) * (v[0] - v[2])
+    if abs(den) < 1e-9:
+        return
+    xs = np.arange(xmin, xmax + 1) + 0.5
+    ys = (np.arange(ymin, ymax + 1) + 0.5)[:, None]
+    a = ((v[1] - v[2]) * (xs - u[2]) + (u[2] - u[1]) * (ys - v[2])) / den
+    b = ((v[2] - v[0]) * (xs - u[2]) + (u[0] - u[2]) * (ys - v[2])) / den
+    c = 1.0 - a - b
+    inside = (a >= -1e-7) & (b >= -1e-7) & (c >= -1e-7)
+    if not inside.any():
+        return
+    dd = a * d[0] + b * d[1] + c * d[2]
+    sub, sid = zbuf[ymin: ymax + 1, xmin: xmax + 1], ids[ymin: ymax + 1, xmin: xmax + 1]
+    upd = inside & (dd > sub + 1e-4)
+    sub[upd] = dd[upd]
+    sid[upd] = owner
+
+
+def model_picture(r, fr, with_ground_line=True):
+    img = r["rgb"].copy()
+    img[r["edges"]] = INK
+    if with_ground_line and 0 <= r["row_ground"] < fr.h:
+        img[r["row_ground"]] = INK
+    return img
+
+
+# ---------------------------------------------------------------- the drawing
+
+def sheet_segments(ingest_dir, brief, m: SideMap):
+    """The sheet's segments (n,4) as (X0, H0, X1, H1) in metres on the elevation axis, kept to the sheet's region."""
+    f = sheet_files(ingest_dir, m.sheet, m.region)
+    if f is None or not f.segments.is_file():
+        return np.zeros((0, 4))
+    seg = np.load(f.segments)["seg"]
+    if m.region:
+        x0, y0, x1, y1 = m.region
+        g = 0.01 * max(x1 - x0, y1 - y0)
+        mid_x, mid_y = (seg[:, 0] + seg[:, 2]) / 2, (seg[:, 1] + seg[:, 3]) / 2
+        seg = seg[(mid_x >= x0 - g) & (mid_x <= x1 + g) & (mid_y >= y0 - g) & (mid_y <= y1 + g)]
+    u = m.unit_m
+    return np.column_stack([seg[:, 0] * u, (seg[:, 1] - m.zero_y) * u, seg[:, 2] * u, (seg[:, 3] - m.zero_y) * u])
+
+
+def draw_lines(img, segs, fr: Frame, colour, aa=True):
+    """Draw segments (X0, H0, X1, H1) metres onto an RGB image in place."""
+    if not len(segs):
+        return
+    u0, v0 = fr.uv(segs[:, 0], segs[:, 1])
+    u1, v1 = fr.uv(segs[:, 2], segs[:, 3])
+    keep = (np.maximum(u0, u1) >= -1) & (np.minimum(u0, u1) <= fr.w) & (np.maximum(v0, v1) >= -1) & (np.minimum(v0, v1) <= fr.h)
+    pts = np.clip(np.stack([np.column_stack([u0, v0]), np.column_stack([u1, v1])], axis=1)[keep], -1e6, 1e6)
+    pts = np.round(pts * 16).astype(np.int32)
+    cv2.polylines(img, list(pts), False, colour, 1, cv2.LINE_AA if aa else cv2.LINE_8, 4)
+
+
+def drawing_silhouette(segs, fr: Frame, row_ground):
+    """The drawing's building as a mask on the frame, above the ground line, plus an honest note.
+    Raster the linework, close gaps of CLOSE_PX, fill from the outside (4-connected, the ground line closes the bottom),
+    keep the pieces that are at least a tenth of the biggest. -> (mask, info)."""
+    H, W = fr.h, fr.w
+    img = np.zeros((H, W, 3), np.uint8)
+    draw_lines(img, segs, fr, (255, 255, 255), aa=False)
+    lines = img[..., 0]
+    if row_ground < 0 or row_ground >= H:
+        return np.zeros((H, W), bool), {"usable": False, "note": "the ground line is outside the frame"}
+    lines[row_ground:] = 0
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX))
+    closed = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, k)
+    pad = np.ones((H + 1, W + 2), np.uint8)               # 1 = empty, 0 = line; a border of empty pixels left, right and top
+    pad[1:H + 1, 1:W + 1] = np.where(closed > 0, 0, 1)
+    pad[row_ground + 1, 1:W + 1] = 0                      # the ground line closes the bottom
+    pad[row_ground + 2:, :] = 0
+    seed_mask = np.zeros((pad.shape[0] + 2, pad.shape[1] + 2), np.uint8)
+    cv2.floodFill(pad, seed_mask, (0, 0), 2, flags=4)
+    outside = pad[1:H + 1, 1:W + 1] == 2
+    sil = ~outside
+    sil[row_ground:] = False
+    sil = cv2.morphologyEx(sil.astype(np.uint8), cv2.MORPH_OPEN, k)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(sil, connectivity=8)
+    if n <= 1:
+        return np.zeros((H, W), bool), {"usable": False, "note": "no closed shape above the ground line"}
+    big = stats[1:, cv2.CC_STAT_AREA].max()
+    keep = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 0.1 * big]
+    mask = np.isin(lab, keep)
+    ys, xs = np.nonzero(mask)
+    box = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)
+    fill = float(mask.sum()) / max((box[2] - box[0]) * (box[3] - box[1]), 1)
+    # the linework's own box (pieces of at least a tenth of the biggest), to see whether the fill kept the whole building
+    nl, ll, ls, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    info = {"fill_of_box": round(fill, 3), "box_m": [round(box[0] / fr.ppm, 2), round((H - box[3]) / fr.ppm, 2),
+                                                      round(box[2] / fr.ppm, 2), round((H - box[1]) / fr.ppm, 2)], "usable": True, "note": ""}
+    if nl > 1:
+        lb = ls[1:, cv2.CC_STAT_AREA].max()
+        lk = [i for i in range(1, nl) if ls[i, cv2.CC_STAT_AREA] >= 0.1 * lb]
+        x0, y0 = min(ls[i, cv2.CC_STAT_LEFT] for i in lk), min(ls[i, cv2.CC_STAT_TOP] for i in lk)
+        x1 = max(ls[i, cv2.CC_STAT_LEFT] + ls[i, cv2.CC_STAT_WIDTH] for i in lk)
+        y1 = max(ls[i, cv2.CC_STAT_TOP] + ls[i, cv2.CC_STAT_HEIGHT] for i in lk)
+        share = float((box[2] - box[0]) * (box[3] - box[1])) / max((x1 - x0) * (y1 - y0), 1)
+        info["box_share_of_linework"] = round(share, 3)
+        if share < MIN_BOX_SHARE:
+            info.update(usable=False, note=f"the fill leaked: the silhouette's box is {share:.0%} of the linework's box")
+    if fill < MIN_FILL:
+        info.update(usable=False, note=(info["note"] + "; " if info["note"] else "") + f"the fill leaked: the silhouette fills {fill:.0%} of its box")
+    return mask, info
+
+
+# ---------------------------------------------------------------- opening offsets
+
+def opening_offsets(brief, check, prisms, m: SideMap):
+    """For the plan openings on this side that check.facade paired with an elevation opening: where the built model has them
+    along the wall against where the elevation draws them (metres, model minus drawing)."""
+    storeys = brief["storeys"]
+    src = fac._sources(storeys)
+    idx = {mrg.norm(s["name"]): i for i, s in enumerate(storeys)}
+    side = next(x for x in brief["facade"]["sides"] if x["sheet"] == m.sheet)
+    plan_by, elev_by, _ = fac._collect(brief, side, m.n, src, idx)
+    parts = opening_parts(prisms)
+    rows, missing = [], 0
+    for si, ps in plan_by.items():
+        es = elev_by.get(si, [])
+        for i, j, _ in fac._greedy(ps, es, m.s, m.c):
+            op, e = ps[i]["op"], es[j]
+            g = parts.get(f"{storeys[si]['name']}:{op['id']}")
+            if g is None:
+                missing += 1
+                continue
+            xy, z0, z1 = g
+            along = (xy[:, 0] - m.anchor[0]) * m.t[0] + (xy[:, 1] - m.anchor[1]) * m.t[1]
+            model_mid = float((along.min() + along.max()) / 2)
+            drawn = m.s * (e["pos"] - m.c)
+            rows.append({"storey": storeys[si]["name"], "opening": op["id"], "kind": op["kind"], "drawn_along": round(drawn, 3),
+                         "model_along": round(model_mid, 3), "offset_m": round(model_mid - drawn, 3),
+                         "width_drawn": e["w"], "width_model": round(float(along.max() - along.min()), 3)})
+    offs = np.abs([r["offset_m"] for r in rows])
+    return {"n": len(rows), "missing_in_model": missing, "median_abs_m": round(float(np.median(offs)), 3) if len(offs) else None,
+            "worst_abs_m": round(float(offs.max()), 3) if len(offs) else None, "openings": rows}
+
+
+# ---------------------------------------------------------------- one sheet
+
+def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None):
+    m = SideMap(brief, check, sheet, origin)
+    segs = sheet_segments(ingest_dir, brief, m)
+    mx0, mx1, mtop = model_extent(prisms, m)
+    # stage 1: the drawing's building on the sheet's own region, to find the frame
+    if m.region:
+        rx0, ry0, rx1, ry1 = m.region
+        rX0, rX1, rH1 = rx0 * m.unit_m, rx1 * m.unit_m, (ry1 - m.zero_y) * m.unit_m
+    else:
+        rX0, rX1, rH1 = (segs[:, [0, 2]].min(), segs[:, [0, 2]].max(), segs[:, [1, 3]].max()) if len(segs) else (mx0, mx1, mtop)
+    f1 = Frame(rX0, rX1, m.ground - BELOW_M, max(rH1, m.ground + 1.0))
+    sil1, info1 = drawing_silhouette(segs, f1, f1.row(m.ground))
+    if info1["usable"]:
+        bx0, by0, bx1, by1 = info1["box_m"]
+        dX0, dX1, dtop = f1.x0 + bx0, f1.x0 + bx1, f1.h0 + by1
+    else:
+        dX0, dX1, dtop = rX0, rX1, rH1
+    fr = Frame(min(dX0, mx0) - PAD_M, max(dX1, mx1) + PAD_M, m.ground - BELOW_M, max(dtop, mtop) + PAD_M)
+    r = render_model(prisms, m, fr)
+    sil, info = drawing_silhouette(segs, fr, r["row_ground"])
+    mod = r["mask"]
+    d_area, m_area = int(sil.sum()), int(mod.sum())
+    inter = int((sil & mod).sum())
+    sil_json = {"drawing_silhouette": info, "drawing_area_m2": round(d_area / fr.ppm ** 2, 1), "model_area_m2": round(m_area / fr.ppm ** 2, 1),
+                "model_top_m": round(float(mtop), 2), "drawing_top_m": round(float(dtop), 2) if info1["usable"] else None,
+                "model_covers_drawing": round(inter / d_area, 3) if d_area else None,
+                "model_outside_drawing": round((m_area - inter) / m_area, 3) if m_area else None,
+                "measure_usable": bool(info["usable"] and info1["usable"] and d_area and m_area)}
+    if not sil_json["measure_usable"]:
+        sil_json["note"] = "the silhouette measure is not usable: " + (info["note"] or info1["note"] or "an empty silhouette")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    white = np.full((fr.h, fr.w, 3), 255, np.uint8)
+    drawing = white.copy()
+    draw_lines(drawing, segs, fr, GREY)
+    model = model_picture(r, fr)
+    overlay = (r["rgb"].astype(np.float32) * 0.5 + 127.5).astype(np.uint8)
+    overlay[r["edges"]] = ORANGE
+    if 0 <= r["row_ground"] < fr.h:
+        overlay[r["row_ground"]] = ORANGE
+    draw_lines(overlay, segs, fr, BLUE)
+    for name, img in (("drawing", drawing), ("model", model), ("overlay", overlay)):
+        Image.fromarray(img).save(out / f"{sheet}_{name}.png")
+    return {**m.as_json(), "frame": {"x0_m": round(fr.x0, 2), "x1_m": round(fr.x1, 2), "h0_m": round(fr.h0, 2), "h1_m": round(fr.h1, 2),
+                                      "px_per_m": round(fr.ppm, 2), "size_px": [fr.w, fr.h]},
+            "segments": int(len(segs)), "openings": opening_offsets(brief, check, prisms, m), "silhouette": sil_json}
+
+
+def run(build_dir, check_dir, ingest_dir, out_dir):
+    prisms = json.loads((Path(build_dir) / "prisms.json").read_text(encoding="utf-8"))
+    brief = json.loads((Path(check_dir) / "brief.json").read_text(encoding="utf-8"))
+    check = json.loads((Path(check_dir) / "check.json").read_text(encoding="utf-8"))
+    from wenart2.build import recipe
+    origin = recipe.build(brief).origin
+    res = {"project": brief.get("project"), "sheets": {}}
+    for sh in brief.get("sheets", []):
+        if sh.get("role") != "elevation" or sh["id"] not in (check.get("facade") or {}).get("sides", {}) or sh.get("zero_y") is None:
+            continue
+        res["sheets"][sh["id"]] = process_sheet(brief, check, prisms, ingest_dir, sh["id"], out_dir, origin)
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    (Path(out_dir) / "elevations.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+    return res
