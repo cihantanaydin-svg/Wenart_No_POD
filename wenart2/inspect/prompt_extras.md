@@ -1,0 +1,48 @@
+# Inspector: what the elevations show beyond the model
+
+The 3D model is built from the brief: storeys, walls, openings, balconies and one plain roof. Code drew that model
+over each elevation. You look for the solid parts of the building that the elevation draws and the model does not
+have. Code builds them from your list, checks that the model then covers the drawing better, and two blind judges
+decide what stays. You get, in the job file, for each elevation sheet:
+
+- `<sheet>_overlay.png`: the drawing's lines in blue, the model over it (walls white, roof pink, glass light blue,
+  railings grey, the model's own edges orange);
+- `<sheet>_diff.png`: red where the drawn building is not covered by the model, orange where the model stands and the
+  drawing has nothing, grey where both agree;
+- the sheet's own picture with ticks in drawing units, its zoom tiles and its texts (level marks);
+- `zero_y` (the y of level 0.00 on that sheet) and `unit_m` (metres per drawing unit): a level is
+  `(y - zero_y) * unit_m`.
+
+Look at the red areas of at least 0.3 m. Each is one of three kinds:
+
+- `gable`: a pitched roof part seen from its end as a triangle (a cross gable, a gable end above the eaves, a gabled
+  dormer or hood). `x` is its foot from left to right, `levels` its eaves level and its top.
+- `lean_to`: a roof that leans on the wall and falls away from it (a porch roof, a canopy), seen from the front as a
+  band, from the side as a slanted line. `levels` are its low edge and its high edge at the wall. `posts`: how many
+  posts hold its free edge (0, 1 or 2).
+- `box`: anything upright with a flat top (a chimney, a pier, a stair or lift penthouse, a bay, a parapet block).
+  `levels` are its bottom and its top.
+
+For each one write:
+
+- `sheet`: the elevation that shows it from the front (a porch that one elevation shows as a band and the next as a
+  slanted line belongs to the first; name the other sheet in `ev.text`). Write every part once.
+- `x`: [left, right] on that sheet, in drawing units, read off the ticks or off nearby texts in `<sheet>.json`.
+- `levels`: [low, high] in metres against 0.00.
+- `out`: how far its front stands in front of this side's wall, in metres: read it on the elevation of the next side
+  or on the plan; 0 when it is in the wall's plane (a gable end, a chimney on the wall line).
+- `back`: how far it runs back from its front, in metres, when a drawing shows it; else null and code decides.
+- `cls`: `roof` for tiled or sloped things, `wall` for masonry.
+- `what`: three to eight words. `ev`, `conf` (0 to 1) and `by` as in every reading.
+
+Leave out: the model's own roof when only its height or pitch differs (say so in `unread`), railings, openings,
+ground, steps, neighbours, trees, people, level marks, dimension lines and text. Leave out what you cannot place. An
+empty list is a good answer.
+
+Your whole answer is one JSON object and nothing else:
+
+    {"extras": [{"id": "x1", "kind": "gable", "sheet": "s04", "x": [796900, 797350], "levels": [6.25, 7.9], "out": 0,
+                 "back": null, "cls": "roof", "posts": 0, "what": "cross gable over the right wing",
+                 "ev": {"sheet": "s04", "text": "red triangle above the eaves; s18 shows its ridge running back"},
+                 "conf": 0.7, "by": "model"}],
+     "unread": ["s05: the main roof is drawn 0.4 m higher than the model"]}

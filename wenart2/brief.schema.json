@@ -41,6 +41,12 @@
     },
     "site": {
       "$ref": "#/$defs/site"
+    },
+    "extras": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/extra"
+      }
     }
   },
   "$defs": {
@@ -748,6 +754,82 @@
             "type": "string"
           },
           "description": "every side of the plan that faces a street (up, down, left, right); two sides mean a corner plot"
+        }
+      }
+    },
+    "extra": {
+      "type": "object",
+      "description": "a solid the elevations show beyond the plain model (a porch roof, a cross gable, a chimney, a canopy, a dormer), in plan coordinates like everything else: the check makes it from the inspector's reading (read/extras.json, in elevation coordinates)",
+      "required": [
+        "id",
+        "kind",
+        "outline",
+        "z0",
+        "z1"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "box",
+            "gable",
+            "lean_to"
+          ],
+          "description": "box: a prism of the outline from z0 to z1. gable: a ridge roof over the outline, eaves at z0, ridge at z1, the ridge along axis. lean_to: a thin roof slab over the outline that falls along axis from z1 to z0"
+        },
+        "cls": {
+          "enum": [
+            "wall",
+            "roof"
+          ],
+          "description": "what it is made of in the model: wall-like (a chimney, a pier) or roof-like; default roof for gable and lean_to, wall for box"
+        },
+        "outline": {
+          "$ref": "#/$defs/ring",
+          "description": "its footprint in the plan frame the check stacked the set on (drawing units)"
+        },
+        "z0": {
+          "type": "number",
+          "description": "bottom level, metres against the set's 0.00"
+        },
+        "z1": {
+          "type": "number",
+          "description": "top level, metres"
+        },
+        "axis": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "a unit vector in the plan: the ridge direction of a gable, the direction a lean_to falls in"
+        },
+        "posts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pt"
+          },
+          "description": "lean_to or box: posts from the ground up to it, at these plan points"
+        },
+        "what": {
+          "type": "string",
+          "description": "the inspector's words: what it is"
+        },
+        "sheet": {
+          "type": "string",
+          "description": "the elevation sheet it was read from"
+        },
+        "ev": {
+          "$ref": "#/$defs/ev"
+        },
+        "conf": {
+          "type": "number"
+        },
+        "by": {
+          "type": "string"
         }
       }
     }
