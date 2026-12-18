@@ -60,6 +60,7 @@ def make_camera(scene, rec):
     cam = bpy.data.cameras.new(rec["id"])
     cam.lens, cam.sensor_width, cam.sensor_fit = rec["lens"], rec["sensor"], "HORIZONTAL"
     cam.clip_start, cam.clip_end = rec["clip"]
+    cam.shift_y = rec.get("shift_y", 0.0)  # street views: level camera, framing by lens shift
     ob = bpy.data.objects.new(rec["id"], cam)
     scene.collection.objects.link(ob)
     ob.location = Vector(rec["position"])
@@ -142,7 +143,7 @@ def main():
         z = np.where(z > 1e8, 1e10, z)
         normal = np.stack([pick(p, "Normal.X"), pick(p, "Normal.Y"), pick(p, "Normal.Z")], -1)
         idx = pick(p, "Object Index")
-        rng = guide.write_guides(folder, rgb, z, normal, idx)
+        rng = guide.write_guides(folder, rgb, z, normal, idx, interior=rec["kind"] == "interior")
         for f in ("_clay.exr", "_passes.exr"):
             (folder / f).unlink()
         rec = {**rec, "depth_range_m": [rng["near_m"], rng["far_m"]], "seconds": round(time.time() - t0, 1),
