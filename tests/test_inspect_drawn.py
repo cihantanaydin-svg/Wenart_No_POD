@@ -373,3 +373,17 @@ def test_on_glass_only_straight_bars_stay(tmp_path):
     A, B = side._pieces(segs)
     kept = set(side.seg.tolist())
     assert kept == {0, 3} and side.dropped["mark"] > 0
+
+
+def test_lines_on_a_roof_like_extra_stay(tmp_path, built):
+    """The same lines on the roof block: dropped as hatch on the plain roof, kept when that block is an extra the inspector added."""
+    cam = camera(SOUTH_EAST)
+    boxes = [box_of(built[2])[:5] + (4.5,)]
+    lines = np.vstack([drawn_segments(), hatch(2.0, 8.0, 3.7, 4.4, 0.35)])          # two long lines on the block's front face
+    plain = tiled_roof(built[2])
+    root, _ = setup(tmp_path, (built[0], built[1], plain), cam, lines, boxes=boxes)
+    a = run(root)["views"]["ext_a"]
+    added = plain[:-1] + [dict(plain[-1], id="extra:x1")]
+    root2, _ = setup(tmp_path / "b", (built[0], built[1], added), cam, lines, boxes=boxes)
+    b = run(root2)["views"]["ext_a"]
+    assert b["drawn"] > a["drawn"] + 10 and b["sheets"]["e1"]["dropped"]["roof"] < a["sheets"]["e1"]["dropped"]["roof"]

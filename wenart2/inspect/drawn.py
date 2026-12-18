@@ -82,6 +82,11 @@ class Side:
         r = el.render_model(prisms, m, fr)
         self.zbuf, self.cls = close_railings(r["depth"], r["cls"], r["classes"])
         self.roof = r["classes"].index("roof") if "roof" in r["classes"] else -1
+        # an extra (a cross gable, a porch roof, a chimney) is there because the elevation draws it: its faces keep the
+        # drawing's lines even when they are roof-like, so for the hatch rule they count as wall
+        extra = [i for i, q in enumerate(prisms) if str(q.get("id", "")).startswith("extra:")]
+        if extra and "wall" in r["classes"]:
+            self.cls = np.where(np.isin(r["ids"], extra) & (self.cls == self.roof), r["classes"].index("wall"), self.cls)
         self.panes = [r["classes"].index(c) for c in ("glass", "door") if c in r["classes"]]
         self.eaves_row = self._eaves(self.cls)
         mask = r["mask"] & np.isfinite(self.zbuf)
