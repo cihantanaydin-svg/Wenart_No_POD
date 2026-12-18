@@ -13,7 +13,7 @@ from PIL import Image
 
 from wenart2.paint import __main__ as cli
 from wenart2.paint.client import PaintClient
-from wenart2.paint.server import FakeBackend, Server
+from wenart2.paint.server import FakeBackend, FakeKleinBackend, Server
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def pod(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
-    srv = Server(("127.0.0.1", 0), FakeBackend(), token="s3cret")
+    srv = Server(("127.0.0.1", 0), FakeBackend(), token="s3cret", klein=FakeKleinBackend())
     srv.start_loading().join()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}", srv
@@ -54,12 +54,72 @@ def b64(arr):
 def test_round_trip_through_the_client(pod):
     url, _ = pod
     client = PaintClient(url, "s3cret")
-    assert client.wait_ready(5, 0.1) == {"loaded": True, "gpu": "fake", "vram_gb": 0.0, "error": None}
+    ready = client.wait_ready(5, 0.1)
+    assert {k: ready[k] for k in ("loaded", "gpu", "vram_gb", "error", "active")} == {
+        "loaded": True, "gpu": "fake", "vram_gb": 0.0, "error": None, "active": "zimage"}
+    assert ready["models"] == {"zimage": {"downloaded": True, "loaded": True, "error": None},
+                               "klein": {"downloaded": True, "loaded": False, "error": None}}
     img, meta = client.paint(control(), "a living room", seed=3, width=128, height=80)
     assert img.shape == (80, 128, 3) and img.dtype == np.uint8
     assert meta["backend"] == "fake" and meta["seed"] == 3 and meta["mode"] == "txt2img"
     img, meta = client.paint(control(), "a living room", init=np.zeros((64, 96, 3), np.uint8), strength=0.5)
     assert img.shape == (64, 96, 3) and meta["mode"] == "img2img" and meta["strength"] == 0.5
+
+
+def test_klein_round_trip_with_two_images_and_zimage_after_it(pod):
+    url, srv = pod
+    client = PaintClient(url, "s3cret")
+    guide, style = np.full((64, 96, 3), 200, np.uint8), np.full((50, 70, 3), 20, np.uint8)
+    img, meta = client.paint(guide, "a salon", model="klein", refs=[style], seed=5, width=128, height=80)
+    assert img.shape == (80, 128, 3) and img.dtype == np.uint8
+    assert meta["backend"] == "fake-klein" and meta["images"] == 2 and meta["steps"] == 4 and meta["guidance"] == 1.0
+    assert meta["seed"] == 5 and img.mean() == 110           # the mean of both images: the style photo went in
+    ready = client.ready()
+    assert ready["active"] == "klein" and ready["models"]["klein"]["loaded"] and ready["models"]["zimage"]["loaded"]
+    img, meta = client.paint(guide, "a salon", model="klein", width=96, height=64, steps=2, guidance=2.0)
+    assert meta["images"] == 1 and meta["steps"] == 2 and meta["guidance"] == 2.0 and img.shape == (64, 96, 3)
+    img, meta = client.paint(control(), "a living room", seed=3, width=128, height=80)        # zimage still works
+    assert img.shape == (80, 128, 3) and meta["backend"] == "fake" and meta["steps"] == 8
+    assert client.ready()["active"] == "zimage"
+    # one model on the GPU at a time: the other is parked, loaded once, resumed after
+    zim, kl = srv.backends["zimage"], srv.backends["klein"]
+    assert zim.events == ["load", "park", "unpark"] and kl.events == ["load", "park"]
+
+
+def test_klein_request_errors_and_the_note(pod, tmp_path):
+    url, srv = pod
+    good = {"model": "klein", "prompt": "p", "control_png": b64(control()), "width": 96, "height": 64}
+    assert raw_post(url, "s3cret", good)[0] == 200
+    bad = [dict(good, model="nope"), dict(good, ref_pngs="x"), dict(good, ref_pngs=["AAAA"]),
+           dict(good, ref_pngs=[b64(control())] * 4), dict(good, init_png=b64(control())), dict(good, guidance=99),
+           dict(good, model="zimage", ref_pngs=[b64(control())])]
+    for body in bad:
+        code, data = raw_post(url, "s3cret", body)
+        assert code == 400 and json.loads(data)["error"], body
+    note = tmp_path / "note.txt"
+    srv.klein_note_file = str(note)
+    assert PaintClient(url, "s3cret").ready()["notes"] == {}
+    note.write_text("klein is off: test\n")
+    assert PaintClient(url, "s3cret").ready()["notes"] == {"klein": "klein is off: test"}
+
+
+def test_cli_klein_clay_with_a_style_photo(pod, tmp_path, capsys):
+    url, _ = pod
+    guide = tmp_path / "view"
+    guide.mkdir()
+    Image.fromarray(np.full((90, 130, 3), 150, np.uint8)).save(guide / "clay.png")
+    Image.fromarray(np.full((40, 60, 3), 30, np.uint8)).save(tmp_path / "photo.jpg")
+    podfile = tmp_path / "pod.json"
+    podfile.write_text(json.dumps({"url": url, "token": "s3cret"}))
+    out = tmp_path / "klein.png"
+    rc = cli.main(["--guide", str(guide), "--prompt", "a room", "--model", "klein", "--input", "clay",
+                   "--style-ref", str(tmp_path / "photo.jpg"), "--out", str(out), "--pod", str(podfile)])
+    assert rc == 0 and np.asarray(Image.open(out)).shape == (96, 144, 3)
+    assert '"images": 2' in capsys.readouterr().out
+    with pytest.raises(SystemExit):                                  # klein needs --input; zimage needs --control
+        cli.main(["--guide", str(guide), "--prompt", "p", "--model", "klein", "--out", str(out)])
+    with pytest.raises(SystemExit):
+        cli.main(["--guide", str(guide), "--prompt", "p", "--input", "clay", "--out", str(out)])
 
 
 def test_wrong_input_is_a_400_and_a_wrong_token_a_401(pod):

@@ -116,6 +116,31 @@ class ZImageBackend:
             torch.cuda.synchronize()
         self.load_seconds = round(time.time() - t0, 1)
 
+    def downloaded(self) -> bool:
+        """Both pinned snapshots are in the HF cache (no network)."""
+        from huggingface_hub import snapshot_download
+        try:
+            for spec, patterns in ((M.BASE, M.BASE["allow_patterns"]), (M.CONTROLNET, list(M.CONTROLNET["files"]))):
+                snapshot_download(spec["repo"], revision=spec["revision"], allow_patterns=patterns,
+                                  local_files_only=True)
+        except Exception:  # noqa: BLE001 - not cached
+            return False
+        return True
+
+    def park(self) -> None:
+        """Everything to the CPU (the server shares the GPU with klein): ~25 GB of CPU memory, back in seconds."""
+        self.pipe.to("cpu")
+        self.encoder.to("cpu")
+        self.encoder_device = "cpu"
+        self.free_cache()
+
+    def unpark(self) -> None:
+        import torch
+        self.pipe.to(self.device)
+        if torch.cuda.mem_get_info()[0] / 2 ** 30 >= ENCODER_ON_GPU_FREE_GIB:
+            self.encoder.to(self.device)
+            self.encoder_device = self.device
+
     def gpu_info(self) -> dict:
         import torch
         if not torch.cuda.is_available():

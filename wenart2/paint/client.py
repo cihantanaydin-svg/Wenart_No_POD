@@ -91,15 +91,23 @@ class PaintClient:
                 raise RuntimeError("the paint server is still loading")
             time.sleep(poll)
 
-    def paint(self, control, prompt: str, *, init=None, strength: float = 1.0, control_scale: float = 0.9,
-              steps: int = 8, seed: int = 0, width: int | None = None, height: int | None = None):
-        """``(uint8 H x W x 3, meta)``. ``control`` and ``init`` are uint8 arrays; the size defaults to the control's."""
+    def paint(self, control, prompt: str, *, model: str = "zimage", init=None, strength: float = 1.0,
+              control_scale: float = 0.9, refs=None, guidance: float | None = None, steps: int | None = None,
+              seed: int = 0, width: int | None = None, height: int | None = None):
+        """``(uint8 H x W x 3, meta)``. ``control`` (for klein: the guide image), ``init`` and ``refs`` (klein's style
+        photos, a list) are uint8 arrays; the size defaults to the control's. ``steps`` None = the model's default
+        (zimage 8, klein 4); ``guidance`` is klein's."""
         height = height or control.shape[0]
         width = width or control.shape[1]
         b64 = lambda a: None if a is None else base64.b64encode(png_bytes(a)).decode()  # noqa: E731
-        body = json.dumps({"prompt": prompt, "control_png": b64(control), "init_png": b64(init),
-                           "strength": strength, "control_scale": control_scale, "steps": steps, "seed": seed,
-                           "width": width, "height": height}).encode()
-        data, headers = self._request("/paint", body)
+        req = {"model": model, "prompt": prompt, "control_png": b64(control), "seed": seed, "width": width,
+               "height": height}
+        if steps is not None:
+            req["steps"] = steps
+        if model == "klein":
+            req.update(ref_pngs=[b64(r) for r in refs or []], guidance=1.0 if guidance is None else guidance)
+        else:
+            req.update(init_png=b64(init), strength=strength, control_scale=control_scale)
+        data, headers = self._request("/paint", json.dumps(req).encode())
         meta = json.loads(headers.get("X-Meta") or "{}")
         return np.asarray(Image.open(io.BytesIO(data)).convert("RGB")), meta
