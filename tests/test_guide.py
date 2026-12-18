@@ -103,3 +103,25 @@ def test_interior_mask_has_the_ceiling_colour_on_top(rendered):
     top = mask[: mask.shape[0] // 4].reshape(-1, 3)
     share = (top == MASK_COLOURS["ceiling"]).all(axis=1).mean()
     assert share > 0.2 and not (top == MASK_COLOURS["floor"]).all(axis=1).any()
+
+
+@pytest.mark.blender
+@pytest.mark.skipif(tools.blender() is None, reason="Blender not installed")
+def test_arched_window_shows_its_arch_in_the_street_view(rendered):
+    """The fixture's W3 is an arch: glass just under the crown, wall beside the crown at the same height."""
+    from PIL import Image
+    cams, views, _ = rendered
+    mask = np.asarray(Image.open(Path(views[1]["folder"]) / "mask.png").convert("RGB"))
+    model = recipe.build(json.loads((FIX / "house.json").read_text()))
+    w = next(o for o in model.openings if o["id"] == "W3")
+
+    def pixel(side, z):  # a point on the outer face of the wall
+        n = (-w["dir"][1], w["dir"][0])
+        out = -0.125 if model.street_side == "down" else 0.125
+        mx, my = (w["mid"][0] + w["dir"][0] * side + n[0] * out, w["mid"][1] + w["dir"][1] * side + n[1] * out)
+        x, y, _ = cameras.project(cams[1], (mx, my, z))
+        return tuple(mask[int(round((1 - y) / 2 * mask.shape[0])), int(round((x + 1) / 2 * mask.shape[1]))])
+
+    assert pixel(0.0, w["z1"] - 0.2) == MASK_COLOURS["glass"]          # just under the crown
+    assert pixel(0.45, w["z1"] - 0.1) == MASK_COLOURS["wall"]          # beside the crown: the spandrel
+    assert pixel(0.45, w["z0"] + 0.5) == MASK_COLOURS["glass"]         # lower down the same column is open

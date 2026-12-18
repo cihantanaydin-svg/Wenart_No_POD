@@ -11,6 +11,10 @@ GREY = {"wall": 0.80, "floor": 0.55, "ceiling": 0.85, "roof": 0.45, "glass": 0.5
         "balcony": 0.70, "railing": 0.35, "stair": 0.65, "ground": 0.35}
 
 
+def _z(spec, v):
+    return spec if isinstance(spec, (int, float)) else spec[0] + spec[1] * v.x + spec[2] * v.y
+
+
 def _prism(p, verts, faces):
     if p.get("mesh"):
         base = len(verts)
@@ -18,11 +22,11 @@ def _prism(p, verts, faces):
         faces += [[base + i for i in f] for f in p["mesh"]["faces"]]
         return
     rings = [p["ext"]] + p.get("holes", [])
-    z0, z1 = p["z0"], p["z1"]
+    z0, z1 = p.get("z0_plane") or p["z0"], p.get("z1_plane") or p["z1"]   # a number, or a plane (c0, cx, cy)
     flat = [Vector((x, y, 0.0)) for r in rings for x, y in r]
     base = len(verts)
     n = len(flat)
-    verts += [(v.x, v.y, z1) for v in flat] + [(v.x, v.y, z0) for v in flat]  # top copy, bottom copy
+    verts += [(v.x, v.y, _z(z1, v)) for v in flat] + [(v.x, v.y, _z(z0, v)) for v in flat]  # top copy, bottom copy
     for a, b, c in geometry.tessellate_polygon([[Vector((x, y, 0.0)) for x, y in r] for r in rings]):
         ccw = (flat[b] - flat[a]).cross(flat[c] - flat[a]).z > 0
         t = [base + a, base + b, base + c]

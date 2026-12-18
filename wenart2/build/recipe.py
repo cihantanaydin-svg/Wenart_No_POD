@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from shapely import affinity
+from shapely import affinity, constrained_delaunay_triangles
 from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
@@ -28,6 +28,8 @@ STEP_RISE = 0.18
 BARREL_SEGMENTS = 8
 END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends
 ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
+ARC_SEGMENTS = 10     # straight pieces per half of an arch's curve; a round opening gets twice this per half
+BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
 
 
 @dataclass
@@ -90,7 +92,8 @@ def build(brief: dict) -> Model:
     gl = site.get("ground_level") or 0.0
     m = Model(ground_z=gl, street_side=site.get("street_side"), origin=(ox, oy))
     out = m.prisms
-    fps = []
+    fps, carry = [], []
+    zmax = storeys[-1]["level"] + storeys[-1]["height"] - SLAB   # a tall panel stops at the top storey's ceiling
     for i, s in enumerate(storeys):
         p = plan_of(s)
         level = s["level"]
@@ -106,13 +109,22 @@ def build(brief: dict) -> Model:
         for r in p.get("rooms") or []:
             m.rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "flat": r.get("flat"),
                             "storey": name, "polygon": ring(r["outline"], s), "z": level, "height": zt - level})
+        cuts = []
+        for o in p.get("openings") or []:
+            c, ps, rec = _opening(o, Pof(s), level, zt, zmax, name, s["height"])
+            cuts.append(c)
+            out.extend(ps)
+            m.openings.append(rec)
+        # a panel that runs up from a storey below also cuts this storey's walls and its slab edge
+        edge_cuts = [c["rect"] for c in carry if c["z0"] <= level - SLAB + 1e-6 and c["z1"] >= level - 1e-6]
+        carry_rects = unary_union(edge_cuts) if edge_cuts else None
         slab = fp  # floor slab, with a hole where the storey below has its stairs, inside the walls only
         if i > 0:
             enclosed = fp.intersection(room_union.buffer(SHELL, join_style=2)) if room_union is not None else fp
             holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []]
             if holes:
                 slab = fp.difference(unary_union(holes).intersection(enclosed))
-        _slab(out, "floor", slab, fp, level - SLAB, level, name)
+        _slab(out, "floor", slab, fp, level - SLAB, level, name, carry_rects)
         if nxt is None:
             _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name)
         else:  # what the storey above does not cover is a terrace roof
@@ -120,13 +132,8 @@ def build(brief: dict) -> Model:
             exposed = fp.difference(up.buffer(0.01)) if up is not None else fp
             if exposed.area > 0.5:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
-        cuts = []
-        for o in p.get("openings") or []:
-            c, ps, rec = _opening(o, Pof(s), level, zt, name)
-            cuts.append(c)
-            out.extend(ps)
-            m.openings.append(rec)
-        _walls(out, walls, cuts, level, zt, name)
+        _walls(out, walls, cuts + carry, level, zt, name)
+        carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
             rise = (nxt - level) if nxt is not None else s["height"]
             _stair(out, ring(st["outline"], s), st.get("up"), level, rise, name, k)
@@ -165,10 +172,44 @@ def _add(out, cls, geom, z0, z1, storey, id_, inferred=False):
                         "inferred": inferred})
 
 
-def _slab(out, cls, geom, fp, z0, z1, storey):
-    """A slab a hair inside the walls, plus a wall-class edge ring, so the outside reads as one wall face."""
-    _add(out, cls, geom.buffer(-0.02, join_style=2), z0, z1, storey, f"{storey}:{cls}")
-    _add(out, "wall", fp.difference(fp.buffer(-0.02, join_style=2)), z0, z1, storey, f"{storey}:{cls}_edge")
+def _zv(spec, x, y):
+    """A level is a number, or a plane (c0, cx, cy): z = c0 + cx * x + cy * y."""
+    return spec if isinstance(spec, (int, float)) else spec[0] + spec[1] * x + spec[2] * y
+
+
+def z_at(p, x, y):
+    """(bottom, top) of a prism at a plan point; prisms with a sloping bottom or top carry `z0_plane` / `z1_plane`."""
+    return _zv(p.get("z0_plane", p["z0"]), x, y), _zv(p.get("z1_plane", p["z1"]), x, y)
+
+
+def _add_sloped(out, cls, geom, zb, zt, storey, id_, inferred=False):
+    """Like _add, with the bottom (zb) and/or the top (zt) a plane; z0 / z1 are the lowest and highest point."""
+    if geom is None or geom.is_empty:
+        return
+    for g in (geom.geoms if hasattr(geom, "geoms") else [geom]):
+        if not isinstance(g, Polygon) or g.area < 1e-4:
+            continue
+        v = list(g.exterior.coords)
+        lows, highs = [_zv(zb, x, y) for x, y in v], [_zv(zt, x, y) for x, y in v]
+        if max(h - l for l, h in zip(lows, highs)) < 1e-3:
+            continue
+        d = {"cls": cls, "polygon": orient(g), "z0": min(lows), "z1": max(highs), "storey": storey, "id": id_,
+             "inferred": inferred}
+        if not isinstance(zb, (int, float)):
+            d["z0_plane"] = list(zb)
+        if not isinstance(zt, (int, float)):
+            d["z1_plane"] = list(zt)
+        out.append(d)
+
+
+def _slab(out, cls, geom, fp, z0, z1, storey, cut=None):
+    """A slab a hair inside the walls, plus a wall-class edge ring, so the outside reads as one wall face.
+    `cut` (a geometry) is left open: a glass panel running through the storeys."""
+    inner, edge = geom.buffer(-0.02, join_style=2), fp.difference(fp.buffer(-0.02, join_style=2))
+    if cut is not None:
+        inner, edge = inner.difference(cut), edge.difference(cut)
+    _add(out, cls, inner, z0, z1, storey, f"{storey}:{cls}")
+    _add(out, "wall", edge, z0, z1, storey, f"{storey}:{cls}_edge")
 
 
 def _rect(mid, d, half_len, half_depth):
@@ -177,7 +218,42 @@ def _rect(mid, d, half_len, half_depth):
                     for a, b in ((-half_len, -half_depth), (half_len, -half_depth), (half_len, half_depth), (-half_len, half_depth))])
 
 
-def _opening(o, P, level, zt, storey):
+def _arc(w, ztop, rise, pointed):
+    """The curved top of an arch as a polyline (s, z), left to right: s across the opening from its centre, z absolute.
+    Round / segmental arch: one circle through the two springing points and the crown. Pointed: two circles whose
+    centres lie on the springing line, meeting at the crown."""
+    r = max(rise, 1e-3)
+    zs, half, n = ztop - r, w / 2, ARC_SEGMENTS
+    if pointed:
+        k = (r * r - half * half) / w                    # centre of the left arc is at s = +k
+        R = half + k
+        a0, a1 = math.pi, math.atan2(r, -k)
+        left = [(k + R * math.cos(a0 + (a1 - a0) * j / n), zs + R * math.sin(a0 + (a1 - a0) * j / n)) for j in range(n + 1)]
+        left[0], left[-1] = (-half, zs), (0.0, ztop)
+        return left + [(-s, z) for s, z in reversed(left[:-1])]
+    R = (r * r + half * half) / (2 * r)
+    th = math.asin(min(half / R, 1.0)) if r <= half else math.pi - math.asin(min(half / R, 1.0))
+    pts = [(R * math.sin(-th + 2 * th * j / (2 * n)), ztop - R + R * math.cos(-th + 2 * th * j / (2 * n))) for j in range(2 * n + 1)]
+    pts[0], pts[-1] = (-half, zs), (half, zs)
+    return pts
+
+
+def _profile(shape, w, z0, z1, rise):
+    """(lower edge, upper edge) of the opening in the wall's plane: polylines (s, z), left to right."""
+    half = w / 2
+    if shape == "round":
+        zc, n = (z0 + z1) / 2, 2 * ARC_SEGMENTS
+        ang = [math.pi * j / n for j in range(n + 1)]
+        return ([(-half * math.cos(a), zc - half * math.sin(a)) for a in ang],
+                [(-half * math.cos(a), zc + half * math.sin(a)) for a in ang])
+    h = z1 - z0
+    if rise is None:
+        rise = 0.6 * w if shape == "pointed_arch" else half
+    rise = min(rise, h, half) if shape == "arch" else min(rise, h)
+    return [(-half, z0), (half, z0)], _arc(w, z1, rise, shape == "pointed_arch")
+
+
+def _opening(o, P, level, zt, zmax, storey, height):
     a, b = P(o["at"][0]), P(o["at"][1])
     mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
     L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
@@ -185,47 +261,107 @@ def _opening(o, P, level, zt, storey):
     kind, w = o["kind"], float(o["width"])
     dsill, dh = DEFAULTS[kind]
     inferred = o.get("height") is None or o.get("sill") is None
-    sill = o["sill"] if o.get("sill") is not None else dsill
     h = o["height"] if o.get("height") is not None else dh
+    sill = o["sill"] if o.get("sill") is not None else dsill
+    if o.get("sill") is None and sill + h > zt - level:   # the default sill would put the head above the ceiling
+        sill = max(0.0, zt - level - h)
+    span = sill + h > height + 1e-6                        # a panel through several storeys
     z0 = level + sill
-    z1 = min(z0 + h, zt)
-    cut = (_rect(mid, d, w / 2, CUT_HALF_DEPTH), z0, z1)
+    z1 = min(z0 + h, zmax if span else zt)
+    shape = o.get("shape") or "rect"
+    cut = {"rect": _rect(mid, d, w / 2, CUT_HALF_DEPTH), "z0": z0, "z1": z1, "fill": [], "span": span}
     fw, parts, oid = FRAME_W, [], f"{storey}:{o['id']}"
+    if shape == "rect":
+        def add(cls, mid_, hl, hd, za, zb):
+            _add(parts, cls, _rect(mid_, d, hl, hd), za, zb, storey, oid, inferred)
 
-    def add(cls, mid_, hl, hd, za, zb):
-        _add(parts, cls, _rect(mid_, d, hl, hd), za, zb, storey, oid, inferred)
-
-    add("frame", mid, w / 2, FRAME_HALF_DEPTH, z1 - fw, z1)  # head
-    for sgn in (-1, 1):  # jambs
-        jm = (mid[0] + d[0] * sgn * (w / 2 - fw / 2), mid[1] + d[1] * sgn * (w / 2 - fw / 2))
-        add("frame", jm, fw / 2, FRAME_HALF_DEPTH, z0, z1)
-    if kind == "window":
-        add("frame", mid, w / 2, FRAME_HALF_DEPTH, z0, z0 + fw)  # sill bar
-    if kind == "door":
-        add("door", mid, w / 2 - fw, LEAF_HALF_DEPTH, z0, z1 - fw)
+        add("frame", mid, w / 2, FRAME_HALF_DEPTH, z1 - fw, z1)  # head
+        for sgn in (-1, 1):  # jambs
+            jm = (mid[0] + d[0] * sgn * (w / 2 - fw / 2), mid[1] + d[1] * sgn * (w / 2 - fw / 2))
+            add("frame", jm, fw / 2, FRAME_HALF_DEPTH, z0, z1)
+        if kind == "window":
+            add("frame", mid, w / 2, FRAME_HALF_DEPTH, z0, z0 + fw)  # sill bar
+        if kind == "door":
+            add("door", mid, w / 2 - fw, LEAF_HALF_DEPTH, z0, z1 - fw)
+        else:
+            add("glass", mid, w / 2 - fw, GLASS_HALF_DEPTH, z0 + (fw if kind == "window" else 0.0), z1 - fw)
     else:
-        add("glass", mid, w / 2 - fw, GLASS_HALF_DEPTH, z0 + (fw if kind == "window" else 0.0), z1 - fw)
-    rec = {"id": o["id"], "kind": kind, "storey": storey, "mid": mid, "width": w, "z0": z0, "z1": z1,
-           "rooms": o.get("rooms") or [], "inferred": inferred, "dir": d}
+        lo, hi = _profile(shape, w, z0, z1, o.get("arch_rise"))
+        cut["z0"], cut["z1"] = min(z for _, z in lo), max(z for _, z in hi)
+        zlo, zhi = cut["z0"], cut["z1"]
+        # wall left standing in the cut box: above the upper edge, and below the lower edge (round openings)
+        for edge, top in ((hi, True), (lo, False)):
+            for (sa, za), (sb, zb) in zip(edge, edge[1:]):
+                if (zhi - za if top else za - zlo) < 1e-3 and (zhi - zb if top else zb - zlo) < 1e-3:
+                    continue
+                pl = _plane(sa, za, sb, zb, mid, d)
+                strip = _rect((mid[0] + d[0] * (sa + sb) / 2, mid[1] + d[1] * (sa + sb) / 2), d, (sb - sa) / 2, CUT_HALF_DEPTH)
+                cut["fill"].append((strip, pl, zhi) if top else (strip, zlo, pl))
+        outer = Polygon(lo + hi[::-1]).buffer(0)
+        keep = outer if kind == "window" else unary_union([outer, box(-w, zlo - 1, w, zlo)])  # doors have no sill bar
+        inner = keep.buffer(-fw, join_style=2).intersection(box(-w, zlo, w, zhi + 1))
+        for cls, g, hd in (("frame", outer.difference(inner), FRAME_HALF_DEPTH),
+                           ("door" if kind == "door" else "glass", inner, LEAF_HALF_DEPTH if kind == "door" else GLASS_HALF_DEPTH)):
+            for q in (g.geoms if hasattr(g, "geoms") else [g]):
+                if isinstance(q, Polygon) and q.area > 1e-4:
+                    msh = _extrude(q, mid, d, hd)
+                    zs = [v[2] for v in msh["verts"]]
+                    parts.append({"cls": cls, "polygon": None, "z0": min(zs), "z1": max(zs), "storey": storey, "id": oid,
+                                  "inferred": inferred, "mesh": msh})
+    rec = {"id": o["id"], "kind": kind, "storey": storey, "mid": mid, "width": w, "z0": cut["z0"], "z1": cut["z1"],
+           "rooms": o.get("rooms") or [], "inferred": inferred, "dir": d, "shape": shape, "span": span}
     return cut, parts, rec
+
+
+def _plane(sa, za, sb, zb, mid, d):
+    """The plane z = za + m (t - sa), t the distance along d from mid, as (c0, cx, cy)."""
+    m = (zb - za) / (sb - sa)
+    return (za - m * sa - m * (mid[0] * d[0] + mid[1] * d[1]), m * d[0], m * d[1])
+
+
+def _extrude(poly, mid, d, half_depth):
+    """A polygon in the wall's plane (s along d, z up; holes allowed) pushed ±half_depth along the wall normal, as a
+    closed mesh with outward faces."""
+    n = (-d[1], d[0])
+    poly = orient(poly)
+    verts, faces, at = [], [], {}
+    rings = [poly.exterior] + list(poly.interiors)
+    for r in rings:
+        for s_, z_ in list(r.coords)[:-1]:
+            at[(round(s_, 9), round(z_, 9))] = len(verts)
+            for t in (-half_depth, half_depth):
+                verts.append([mid[0] + d[0] * s_ + n[0] * t, mid[1] + d[1] * s_ + n[1] * t, z_])
+    for tri in constrained_delaunay_triangles(poly).geoms:
+        k = [at[(round(x, 9), round(y, 9))] for x, y in orient(tri).exterior.coords[:-1]]
+        faces.append(list(k))                       # back (-n), counter-clockwise in (s, z)
+        faces.append([i + 1 for i in reversed(k)])          # front (+n)
+    for r in rings:
+        ks = [at[(round(s_, 9), round(z_, 9))] for s_, z_ in list(r.coords)[:-1]]
+        for i, j in zip(ks, ks[1:] + ks[:1]):
+            faces.append([i, i + 1, j + 1, j])
+    return {"verts": verts, "faces": faces}
 
 
 def _walls(out, walls, cuts, level, zt, storey):
     if walls.is_empty:
         return
-    zs = sorted({level, zt} | {min(max(z, level), zt) for c in cuts for z in (c[1], c[2])})
+    zs = sorted({level, zt} | {min(max(z, level), zt) for c in cuts for z in (c["z0"], c["z1"])})
     bands = []
     for a, b in zip(zs, zs[1:]):
         if b - a < 1e-4:
             continue
-        key = tuple(i for i, c in enumerate(cuts) if c[1] <= a + 1e-6 and c[2] >= b - 1e-6)
+        key = tuple(i for i, c in enumerate(cuts) if c["z0"] <= a + 1e-6 and c["z1"] >= b - 1e-6)
         if bands and bands[-1][2] == key:
             bands[-1][1] = b
         else:
             bands.append([a, b, key])
     for a, b, key in bands:
-        g = walls.difference(unary_union([cuts[i][0] for i in key])) if key else walls
+        g = walls.difference(unary_union([cuts[i]["rect"] for i in key])) if key else walls
         _add(out, "wall", g, a, b, storey, f"{storey}:walls")
+    for c in cuts:  # what an arched or round opening leaves standing around its curve
+        if level - 1e-6 <= c["z0"] and c["z1"] <= zt + 1e-6:
+            for strip, zb, zu in c["fill"]:
+                _add_sloped(out, "wall", walls.intersection(strip), zb, zu, storey, f"{storey}:walls")
 
 
 def _stair(out, poly, up, level, rise_total, storey, k):
@@ -251,9 +387,26 @@ def _balcony(out, poly, fp, b, level, storey, k, below=None):
     # no floor where the storey below is itself solid (a terrace over a lower flat): it would overlap its roof slab
     floor = poly.difference(fp)
     _add(out, "balcony", floor if below is None else floor.difference(below.buffer(0.01)), level - 0.15, level, storey, f"{storey}:balcony{k}")
-    if b.get("railing", "solid") != "none":
-        rail = poly.difference(poly.buffer(-0.06)).difference(fp.buffer(0.02))
-        _add(out, "railing", rail, level, level + 1.05, storey, f"{storey}:railing{k}")
+    kind = b.get("railing") or "solid"
+    if kind == "none":
+        return
+    top = level + (b.get("railing_height") or 1.0)
+    away = fp.buffer(0.02)                                           # the building's wall side has no railing
+    rid = f"{storey}:railing{k}"
+    if kind == "solid":
+        _add(out, "railing", poly.difference(poly.buffer(-0.06)).difference(away), level, top, storey, rid)
+        return
+    _add(out, "railing", poly.difference(poly.buffer(-0.05)).difference(away), top - RAIL_H, top, storey, rid)  # top rail
+    if kind == "glass":
+        _add(out, "glass", poly.difference(poly.buffer(-0.02)).difference(away), level, top - RAIL_H, storey, rid)
+    else:  # bars: one every BAR_GAP along the edge, the end ones at the corners of each run
+        line = poly.buffer(-0.03).exterior.difference(fp.buffer(0.06))
+        for run in (line.geoms if hasattr(line, "geoms") else [line]):
+            n = max(1, round(run.length / BAR_GAP))
+            for i in range(n + 1):
+                q = run.interpolate(run.length * i / n)
+                _add(out, "railing", box(q.x - BAR_SIZE / 2, q.y - BAR_SIZE / 2, q.x + BAR_SIZE / 2, q.y + BAR_SIZE / 2),
+                     level, top - RAIL_H, storey, rid)
 
 
 def _roof(out, roof, fp, zb, storey, below=None):
@@ -354,7 +507,7 @@ def to_json(prs: list[dict]) -> list[dict]:
     """Plain lists for Blender (which has no shapely)."""
     res = []
     for p in prs:
-        d = {k: p[k] for k in ("cls", "z0", "z1", "storey", "id", "inferred")}
+        d = {k: p[k] for k in ("cls", "z0", "z1", "storey", "id", "inferred", "z0_plane", "z1_plane") if k in p}
         if p.get("polygon") is not None:
             d["ext"] = [list(c) for c in p["polygon"].exterior.coords][:-1]
             d["holes"] = [[list(c) for c in r.coords][:-1] for r in p["polygon"].interiors]
