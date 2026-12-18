@@ -23,7 +23,9 @@ Write this JSON:
   the two ends of the opening on the centre line of its wall. `rooms` are the ids on its two sides, "out" for
   outside. `width` from the tag or the dimension, else measured. `height` and `sill` from the tag or a note (a tag
   like 120/140 is width/height in cm), else null: do not guess them. `tag` as drawn.
-- `stairs`: the outline of the flights and landings; `up` is the direction of the first flight going up.
+- `stairs`: the outline of the flights and landings; `up` is the direction of the first flight going up. When a stair
+  does not climb one whole storey from this floor (outside steps from the ground up to the floor, steps to a raised
+  part), also write `base` and `top`: the levels in metres of its foot and its head, as the level marks give them.
 - `balconies`: balconies and terraces with their outlines; `railing` when the drawing shows which kind.
 - `anchor`: the crossing of the two `anchor_axes` on this sheet, named as drawn ("3/C"), `at` in this sheet's
   drawing units: the x of the up axis and the y of the across axis (from the axis bubbles' texts in `<id>.json`).
