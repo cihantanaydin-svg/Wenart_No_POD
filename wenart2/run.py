@@ -277,12 +277,14 @@ def paint_todo(p: Project, force: bool = False) -> tuple[list[str], list[str]]:
     return ext, inn
 
 
-def s_paint(p: Project, pod_file: Path) -> None:
+def s_paint(p: Project, pod_file: Path, exteriors_only: bool = False) -> None:
     ext, inn = paint_todo(p, force=p.rec("paint").get("state") == "redo")
     base = [p.build, "--brief", p.brief_file, "--pod", pod_file]
     if ext:
         ok(call("paint", base + ["--style", EXT_STYLE, "--model", "zimage", "--seeds", 3, "--refine", "--lines", "lines_drawn",
                                  "--check", p.check, "--ingest", p.ingest, "--tag", EXT_TAG, "--only", *ext]), "paint exteriors")
+    if exteriors_only:
+        return
     if inn:
         ok(call("paint", base + ["--style", INT_STYLE, "--model", "qwen", "--seeds", 1, "--input", "clay",
                                  "--words", p.read / "room_words.json", "--tag", INT_TAG, "--only", *inn]), "paint interiors")
@@ -445,6 +447,12 @@ def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minu
                         "--max-usd", max_usd, "--min-vram", min_vram]), "pod up")
                 started = True                                  # this run's own pod: from here `down` always runs
                 ok(pod(["deploy"]), "pod deploy")
+            for p in todo if len(todo) > 1 else []:             # every exterior first: the server swaps its model once, not once a project
+                if p.rec("paint").get("state") != "redo":       # a forced repaint is left to the stage itself
+                    try:
+                        s_paint(p, pod_file, exteriors_only=True)
+                    except RuntimeError as e:
+                        print(f"{p.name}: exteriors: {e} (the paint stage tries again)")
             for p in todo:
                 t1 = time.time()
                 if execute(p, "paint", s_paint, pod_file) == "failed":

@@ -287,6 +287,8 @@ def test_two_projects_share_one_pod(tmp_path, make, monkeypatch):
     assert len([e for e in f.kinds("rooms")]) == 2 and all(f.events.index(e) < i_up for e in f.kinds("rooms"))
     paints = [i for i, e in enumerate(f.events) if e[0] == "paint"]
     assert len(paints) == 4 and all(i_up < i < i_down for i in paints)
+    tags = [f.events[i][f.events[i].index("--tag") + 1] for i in paints]
+    assert tags == [run.EXT_TAG, run.EXT_TAG, run.INT_TAG, run.INT_TAG]         # every exterior first: the server swaps its model once
     assert not (tmp_path / "out" / "pod.json").exists()
     for n in ("p1", "p2"):
         assert (tmp_path / f"results/run/{n}/{n}_exterior.png").is_file() and (tmp_path / f"results/run/{n}/{n}_interior_r_r1.png").is_file()
