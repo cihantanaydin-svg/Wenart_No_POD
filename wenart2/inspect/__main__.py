@@ -1,5 +1,7 @@
 """python -m wenart2.inspect elevations <build dir> <check dir> <ingest dir> --out <dir>
-Per elevation sheet: the sheet's linework, the built model seen from that side, both overlaid, and elevations.json."""
+Per elevation sheet: the sheet's linework, the built model seen from that side, both overlaid, and elevations.json.
+python -m wenart2.inspect drawn <build dir> <check dir> <ingest dir>
+Per exterior view: drawn.png and lines_drawn.png (the elevations' own lines in perspective on the model), and drawn.json."""
 import argparse
 import sys
 
@@ -14,7 +16,18 @@ def main(argv=None):
     e.add_argument("check_dir")
     e.add_argument("ingest_dir")
     e.add_argument("--out", required=True)
+    d = sub.add_parser("drawn", help="the elevations' linework in perspective, per exterior view")
+    d.add_argument("build_dir")
+    d.add_argument("check_dir")
+    d.add_argument("ingest_dir")
     a = ap.parse_args(argv)
+    if a.cmd == "drawn":
+        from wenart2.inspect import drawn
+        res = drawn.run(a.build_dir, a.check_dir, a.ingest_dir)
+        for vid, v in res["views"].items():
+            used = ", ".join(f"{s} {r['side']}" for s, r in v["sheets"].items() if r["faces_camera"]) or "none"
+            print(f"{vid}: sheets {used}; drawn {v['drawn']}, dropped {v['dropped']}; occlusion {v['occlusion']}")
+        return 0
     res = elevation.run(a.build_dir, a.check_dir, a.ingest_dir, a.out)
     for sid, r in res["sheets"].items():
         o, s = r["openings"], r["silhouette"]
