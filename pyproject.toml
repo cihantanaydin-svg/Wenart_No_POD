@@ -4,6 +4,9 @@ version = "0.1.0"
 description = "WenArt v2: Turkish permit drawings (DWG) to client renders"
 requires-python = ">=3.11"
 
+[project.optional-dependencies]
+ai = ["anthropic"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
