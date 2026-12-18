@@ -1,0 +1,224 @@
+"""Snap room outlines and opening ends onto the DWG's drawn segments. Geometry only, no reading rules.
+
+An edge of a room outline moves onto a drawn line that is nearly parallel to it, overlaps it and lies within
+TOL_M. Lines that lie close together are told apart by the room's `area_text` (the choice that brings the room's
+area closest), without one by the candidate nearest the room's inside. New corners are the intersections of the
+snapped edges. Opening ends move to the nearest segment end along their wall line.
+"""
+import math
+from pathlib import Path
+
+import numpy as np
+from shapely.geometry import Polygon
+
+TOL_M = 0.30        # how far a corner or edge may move
+ANGLE_DEG = 6.0     # "nearly parallel"
+GAP_M = 0.005       # lines closer than this are one line
+MIN_SUPPORT = 0.25  # a line must cover this share of the edge
+KEEP_SUPPORT = 0.5  # and at least this share of the best line's cover
+COS = math.cos(math.radians(ANGLE_DEG))
+
+
+class Sheet:
+    def __init__(self, ingest_dir, sheet):
+        z = np.load(Path(ingest_dir) / f"{sheet}.segments.npz")
+        self.seg = z["seg"]
+        self.ent = z["seg_ent"]
+        self.handle = z["ent_handle"]
+
+    def near(self, x0, y0, x1, y1):
+        s = self.seg
+        m = (np.maximum(s[:, 0], s[:, 2]) >= x0) & (np.minimum(s[:, 0], s[:, 2]) <= x1) \
+            & (np.maximum(s[:, 1], s[:, 3]) >= y0) & (np.minimum(s[:, 1], s[:, 3]) <= y1)
+        ids = np.nonzero(m)[0]
+        return ids, s[ids]
+
+
+def signed_area(pts):
+    p = np.asarray(pts, float)
+    return 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))
+
+
+def edge_candidates(sheet, ids, S, a, b, n, tol, gap):
+    """Lines near edge a->b, nearest the inside (offset along the inward normal n) first."""
+    d = b - a
+    L = float(np.hypot(*d))
+    d = d / L
+    sd = S[:, 2:] - S[:, :2]
+    sl = np.hypot(sd[:, 0], sd[:, 1])
+    cosang = np.abs(sd @ d) / np.where(sl > 0, sl, 1)
+    p, q = S[:, :2] - a, S[:, 2:] - a
+    tp, tq, sp, sq = p @ d, q @ d, p @ n, q @ n
+    lo, hi = np.maximum(np.minimum(tp, tq), 0), np.minimum(np.maximum(tp, tq), L)
+    ov = hi - lo
+    dt = tq - tp
+    w = sp + (sq - sp) * ((lo + hi) / 2 - tp) / np.where(np.abs(dt) > 1e-12, dt, 1)
+    m = (sl > 0) & (cosang >= COS) & (ov > 0) & (np.abs(w) <= tol)
+    k = np.nonzero(m)[0]
+    if not len(k):
+        return []
+    k = k[np.argsort(w[k])]
+    cuts = np.nonzero(np.diff(w[k]) > gap)[0] + 1
+    out = []
+    for g in np.split(k, cuts):
+        rep = g[np.argmax(ov[g])]
+        top = g[np.argsort(-ov[g])][:4]
+        out.append({"offset": float(np.average(w[g], weights=ov[g])), "support": float(ov[g].sum()),
+                    "p": S[rep, :2].copy(), "d": sd[rep] / sl[rep],
+                    "handles": [str(sheet.handle[sheet.ent[ids[i]]]) for i in top]})
+    best = max(c["support"] for c in out)
+    out = [c for c in out if c["support"] >= MIN_SUPPORT * L and c["support"] >= KEEP_SUPPORT * best]
+    return sorted(out, key=lambda c: -c["offset"])
+
+
+def _corner(l1, l2, v, tol, snapped):
+    (p1, d1), (p2, d2) = l1, l2
+    cr = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(cr) < 1e-3:                       # one straight run: slide the vertex onto the snapped line(s)
+        proj = [p + d * ((v - p) @ d) for (p, d), s in zip((l1, l2), snapped) if s]
+        return np.mean(proj, axis=0) if proj else v
+    t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / cr
+    x = p1 + t * d1
+    return x if np.hypot(*(x - v)) <= 3 * tol else v
+
+
+def _vertices(pts, lines, snapped, tol):
+    n = len(pts)
+    return np.array([_corner(lines[i - 1], lines[i], pts[i], tol, (snapped[i - 1], snapped[i])) for i in range(n)])
+
+
+def snap_ring(sheet, ring, area_text, unit_m):
+    """Returns (new ring, per edge info). `area_text` in m2 or None."""
+    pts = np.asarray(ring, float)
+    n = len(pts)
+    tol = TOL_M / unit_m
+    ccw = signed_area(pts) > 0
+    x0, y0 = pts.min(0) - tol
+    x1, y1 = pts.max(0) + tol
+    ids, S = sheet.near(x0, y0, x1, y1)
+    read = []
+    cands = []
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        d = b - a
+        L = float(np.hypot(*d))
+        if L == 0:
+            read.append((a, np.array([1.0, 0.0])))
+            cands.append([])
+            continue
+        d = d / L
+        read.append((a, d))
+        nrm = np.array([-d[1], d[0]]) if ccw else np.array([d[1], -d[0]])
+        cands.append(edge_candidates(sheet, ids, S, a, b, nrm, tol, GAP_M / unit_m) if len(S) else [])
+    choice = [0 if c else None for c in cands]
+
+    def build(ch):
+        lines = [(cands[i][ch[i]]["p"], cands[i][ch[i]]["d"]) if ch[i] is not None else read[i] for i in range(n)]
+        return _vertices(pts, lines, [c is not None for c in ch], tol)
+
+    def miss(ch):
+        v = build(ch)
+        poly = Polygon(v)
+        if not poly.is_valid or poly.area == 0:
+            return math.inf
+        return abs(poly.area * unit_m ** 2 - area_text) / area_text
+
+    if area_text and any(len(c) > 1 for c in cands):
+        best = miss(choice)
+        for _ in range(6):
+            changed = False
+            for i in range(n):
+                for j in range(len(cands[i])):
+                    if j != choice[i]:
+                        trial = choice[:i] + [j] + choice[i + 1:]
+                        m = miss(trial)
+                        if m < best - 1e-9:
+                            best, choice, changed = m, trial, True
+            if not changed:
+                break
+    new = build(choice)
+    info = [{"snapped": c is not None, "n_lines": len(cands[i]),
+             "offset_m": round(cands[i][c]["offset"] * unit_m, 4) if c is not None else None,
+             "handles": cands[i][c]["handles"] if c is not None else []} for i, c in enumerate(choice)]
+    return new.tolist(), info
+
+
+def snap_opening(sheet, at, unit_m):
+    """Moves both ends to the nearest segment ends along the wall line. Returns (new at, [handle or None] x 2)."""
+    a, b = np.asarray(at[0], float), np.asarray(at[1], float)
+    tol = TOL_M / unit_m
+    L = float(np.hypot(*(b - a)))
+    if L == 0:
+        return [list(a), list(b)], [None, None]
+    d = (b - a) / L
+    nrm = np.array([-d[1], d[0]])
+    lo, hi = np.minimum(a, b) - tol, np.maximum(a, b) + tol
+    ids, S = sheet.near(lo[0], lo[1], hi[0], hi[1])
+    if not len(S):
+        return [list(a), list(b)], [None, None]
+    sd = S[:, 2:] - S[:, :2]
+    sl = np.hypot(sd[:, 0], sd[:, 1])
+    par = (sl > 0) & (np.abs(sd @ d) / np.where(sl > 0, sl, 1) >= COS)
+    E = np.concatenate([S[par, :2], S[par, 2:]])
+    eid = np.concatenate([ids[par]] * 2)
+    along, lat = (E - a) @ d, (E - a) @ nrm
+    ok = np.abs(lat) <= tol
+    res, handles = [], []
+    for t in (0.0, L):
+        m = ok & (np.abs(along - t) <= tol)
+        if not m.any():
+            res.append(t)
+            handles.append(None)
+            continue
+        k = np.nonzero(m)[0]
+        j = k[np.argmin(np.abs(along[k] - t) + 1e-6 * np.abs(lat[k]))]
+        res.append(float(along[j]))
+        handles.append(str(sheet.handle[sheet.ent[eid[j]]]))
+    if res[1] - res[0] < 0.5 * L:            # both ends fell on one jamb: leave as read
+        return [list(a), list(b)], [None, None]
+    return [(a + d * res[0]).tolist(), (a + d * res[1]).tolist()], handles
+
+
+def _add_handles(item, handles, sheet_id):
+    ev = item.setdefault("ev", {})
+    ev.setdefault("sheet", sheet_id)
+    have = ev.setdefault("handles", [])
+    have.extend(h for h in dict.fromkeys(handles) if h and h not in have)
+
+
+def snap(brief, ingest_dir):
+    """Snaps the brief in place. Returns a report: per room the edge infos, and what found no line."""
+    unit_m = brief["unit_m"]
+    rep = {"rooms": [], "openings": [], "unsnapped": []}
+    sheets = {}
+    for si, st in enumerate(brief.get("storeys", [])):
+        sid = st.get("sheet")
+        if not sid or st.get("like") or not (st.get("rooms") or st.get("openings")):
+            continue
+        if sid not in sheets:
+            f = Path(ingest_dir) / f"{sid}.segments.npz"
+            sheets[sid] = Sheet(ingest_dir, sid) if f.exists() else None
+        sh = sheets[sid]
+        for ri, room in enumerate(st.get("rooms", [])):
+            path = f"storeys[{si}].rooms[{ri}]"
+            n = len(room["outline"])
+            if sh is None:
+                rep["unsnapped"].append({"path": path, "reason": f"no segments file for {sid}"})
+                rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * n})
+                continue
+            new, info = snap_ring(sh, room["outline"], room.get("area_text"), unit_m)
+            room["outline"] = new
+            _add_handles(room, [h for e in info for h in e["handles"]], sid)
+            rep["rooms"].append({"path": path, "edges": info})
+            rep["unsnapped"] += [{"path": f"{path}.outline[{i}]", "reason": "no line within 0.30 m"} for i, e in enumerate(info) if not e["snapped"]]
+        for oi, op in enumerate(st.get("openings", [])):
+            path = f"storeys[{si}].openings[{oi}]"
+            if sh is None:
+                rep["unsnapped"].append({"path": path, "reason": f"no segments file for {sid}"})
+                continue
+            new, hs = snap_opening(sh, op["at"], unit_m)
+            op["at"] = new
+            _add_handles(op, hs, sid)
+            rep["openings"].append({"path": path, "ends_snapped": [h is not None for h in hs]})
+            rep["unsnapped"] += [{"path": f"{path}.at[{i}]", "reason": "no segment end near"} for i, h in enumerate(hs) if h is None]
+    return rep
