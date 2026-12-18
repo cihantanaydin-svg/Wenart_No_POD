@@ -26,6 +26,8 @@ FRAME_W, FRAME_HALF_DEPTH, GLASS_HALF_DEPTH, LEAF_HALF_DEPTH = 0.05, 0.07, 0.01,
 DEFAULTS = {"door": (0.0, 2.10), "window": (0.90, 1.40), "glazed_door": (0.0, 2.20)}  # (sill, height)
 STEP_RISE = 0.18
 BARREL_SEGMENTS = 8
+END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends
+ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
 
 
 @dataclass
@@ -104,11 +106,12 @@ def build(brief: dict) -> Model:
         for r in p.get("rooms") or []:
             m.rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "flat": r.get("flat"),
                             "storey": name, "polygon": ring(r["outline"], s), "z": level, "height": zt - level})
-        slab = fp  # floor slab, with a hole where the storey below has its stairs
+        slab = fp  # floor slab, with a hole where the storey below has its stairs, inside the walls only
         if i > 0:
+            enclosed = fp.intersection(room_union.buffer(SHELL, join_style=2)) if room_union is not None else fp
             holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []]
             if holes:
-                slab = fp.difference(unary_union(holes))
+                slab = fp.difference(unary_union(holes).intersection(enclosed))
         _slab(out, "floor", slab, fp, level - SLAB, level, name)
         if nxt is None:
             _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name)
@@ -128,12 +131,13 @@ def build(brief: dict) -> Model:
             rise = (nxt - level) if nxt is not None else s["height"]
             _stair(out, ring(st["outline"], s), st.get("up"), level, rise, name, k)
         for k, b in enumerate(p.get("balconies") or []):
-            _balcony(out, ring(b["outline"], s), fp, b, level, name, k)
+            _balcony(out, ring(b["outline"], s), fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None)
 
     top = m.storeys[-1]
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
     m.top_z = top["level"] + top["height"]
-    _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"])
+    below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
+    _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below)
     ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
     low = [f for lv, f in fps if lv <= gl + 0.05]
     if low:
@@ -243,14 +247,16 @@ def _stair(out, poly, up, level, rise_total, storey, k):
              storey, f"{storey}:stair{k}")
 
 
-def _balcony(out, poly, fp, b, level, storey, k):
-    _add(out, "balcony", poly.difference(fp), level - 0.15, level, storey, f"{storey}:balcony{k}")
+def _balcony(out, poly, fp, b, level, storey, k, below=None):
+    # no floor where the storey below is itself solid (a terrace over a lower flat): it would overlap its roof slab
+    floor = poly.difference(fp)
+    _add(out, "balcony", floor if below is None else floor.difference(below.buffer(0.01)), level - 0.15, level, storey, f"{storey}:balcony{k}")
     if b.get("railing", "solid") != "none":
         rail = poly.difference(poly.buffer(-0.06)).difference(fp.buffer(0.02))
         _add(out, "railing", rail, level, level + 1.05, storey, f"{storey}:railing{k}")
 
 
-def _roof(out, roof, fp, zb, storey):
+def _roof(out, roof, fp, zb, storey, below=None):
     inferred = roof is None or roof.get("pitch") is None
     roof = roof or {"form": "flat"}
     form = roof.get("form", "flat")
@@ -277,8 +283,17 @@ def _roof(out, roof, fp, zb, storey):
     c = mrr.centroid
     ov = roof["overhang"] if roof.get("overhang") is not None else 0.5
     pitch = roof["pitch"] if roof.get("pitch") is not None else (10.0 if form == "shed" else 30.0)
-    la = max(abs((q[0] - c.x) * a[0] + (q[1] - c.y) * a[1]) for q in cs) + ov
-    wb = max(abs((q[0] - c.x) * b[0] + (q[1] - c.y) * b[1]) for q in cs) + ov
+    la0 = max(abs((q[0] - c.x) * a[0] + (q[1] - c.y) * a[1]) for q in cs)
+    wb0 = max(abs((q[0] - c.x) * b[0] + (q[1] - c.y) * b[1]) for q in cs)
+    # gable, shed and barrel: the overhang is the eaves (across the ridge); the ridge ends project a little
+    la = la0 + (ov if form == "hip" else min(ov, END_OVERHANG))
+    wb = wb0 + ov
+    if below is not None:  # never past the storey below, grown by ROOF_REACH
+        ext = []
+        for ax in (a, b):
+            d = [(q[0] - c.x) * ax[0] + (q[1] - c.y) * ax[1] for q in below.buffer(ROOF_REACH, join_style=2).exterior.coords]
+            ext.append(min(max(d), -min(d)))
+        la, wb = max(min(la, ext[0]), la0), max(min(wb, ext[1]), wb0)
     t = math.tan(math.radians(pitch))
     f = 0.2  # fascia height
 

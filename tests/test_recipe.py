@@ -142,3 +142,61 @@ def test_roof_forms(brief, form):
                 edges[(f[i], f[(i + 1) % len(f)])] += 1
         assert all(edges[(a, b2)] == 1 and edges[(b2, a)] == 1 for a, b2 in edges)
         assert len(mesh["faces"]) >= 8 + 2 + 2                   # arc segments + fascia + two end walls
+
+
+def block(brief, outlines, roof, rooms=None):
+    """The fixture house cut down to plain blocks: one outline (cm) per storey, no openings."""
+    b = copy.deepcopy(brief)
+    b["storeys"] = b["storeys"][:1] * len(outlines)
+    b["storeys"] = [copy.deepcopy(s) for s in b["storeys"]]
+    for k, (s, o) in enumerate(zip(b["storeys"], outlines)):
+        s.update({"name": f"S{k}", "level": 3.0 * k, "outline": o, "rooms": (rooms or {}).get(k, []), "openings": []})
+    b["roof"] = {**b["roof"], "parapet": None, **roof}
+    return b
+
+
+def rect(x0, y0, x1, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def roof_bounds(m):
+    r = next(p for p in m.prisms if p["id"].startswith("roof:") and p.get("mesh"))
+    v = r["mesh"]["verts"]
+    return min(q[0] for q in v), max(q[0] for q in v), min(q[1] for q in v), max(q[1] for q in v)
+
+
+@pytest.mark.parametrize("form", ["barrel", "gable", "shed"])
+def test_ridge_axis_decides_and_the_ridge_ends_project_little(brief, form):
+    b = block(brief, [rect(0, 0, 600, 1000)], {"form": form, "ridge": "y", "overhang": 3.0, "rise": 1.0})
+    x0, x1, y0, y1 = roof_bounds(recipe.build(b))
+    assert x1 - x0 == pytest.approx(12.0, abs=1e-6)             # the eaves overhang across the ridge
+    assert y1 - y0 == pytest.approx(10.8, abs=1e-6)             # the ends project min(overhang, 0.40)
+    b = block(brief, [rect(0, 0, 600, 1000)], {"form": form, "ridge": "x", "overhang": 3.0, "rise": 1.0})
+    x0, x1, y0, y1 = roof_bounds(recipe.build(b))               # the brief's axis wins over the longer side
+    assert (x1 - x0, y1 - y0) == pytest.approx((6.8, 16.0), abs=1e-6)
+
+
+def test_hip_keeps_the_overhang_all_round(brief):
+    b = block(brief, [rect(0, 0, 600, 1000)], {"form": "hip", "ridge": "y", "overhang": 1.0})
+    x0, x1, y0, y1 = roof_bounds(recipe.build(b))
+    assert (x1 - x0, y1 - y0) == pytest.approx((8.0, 12.0), abs=1e-6)
+
+
+def test_roof_stays_within_the_storey_below_grown_by_60cm(brief):
+    b = block(brief, [rect(0, 0, 800, 1000), rect(100, 0, 700, 1000)],
+              {"form": "barrel", "ridge": "y", "overhang": 3.0, "rise": 1.0})
+    x0, x1, y0, y1 = roof_bounds(recipe.build(b))
+    assert x1 - x0 == pytest.approx(8.0 + 2 * 0.6, abs=1e-6)    # 9.2, not 12
+    assert y1 - y0 == pytest.approx(10.8, abs=1e-6)
+
+
+def test_terrace_slab_has_no_hole_over_a_lower_stair(brief):
+    stair = {"outline": rect(700, 100, 900, 500), "up": [0, 1]}
+    room = {"id": "r", "name": "r", "type": "bedroom", "outline": rect(25, 25, 475, 775), "ev": {"sheet": "S1"},
+            "conf": 0.9, "by": "model"}
+    for at, holes in ((rect(700, 100, 900, 500), 0), (rect(100, 100, 300, 500), 1)):  # on the terrace, under the rooms
+        b = block(brief, [rect(0, 0, 1000, 800), rect(0, 0, 1000, 800)], {"form": "flat"}, {1: [room]})
+        b["storeys"][0]["stairs"] = [{**stair, "outline": at}]
+        m = recipe.build(b)
+        floor = next(p for p in m.prisms if p["id"] == "S1:floor")
+        assert len(floor["polygon"].interiors) == holes
