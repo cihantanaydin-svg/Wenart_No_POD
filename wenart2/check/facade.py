@@ -1,0 +1,271 @@
+"""Match the plans' facade openings with the elevations' openings.
+
+The plans say where an opening is; an elevation says what it looks like (shape, height, sill) and how many there are per
+storey. Per elevation side: take the plan openings that stand in the outline's edges facing that side, measure their
+position along the facade, fit direction and offset of the elevation's x axis on all storeys together, pair by position and
+width, copy shape, arch rise, height and sill onto the plan openings, and list what is left over on either side.
+Geometry and the drawing's own numbers only. `apply(brief)` changes the brief in place and returns (report, mismatches).
+"""
+import math
+
+import numpy as np
+
+from wenart2.check import compare as cmp
+from wenart2.check import merge as mrg
+
+POS_TOL_M = 0.60      # an opening's centre along the facade, plan against elevation
+WIDTH_TOL = 0.25      # their widths, of the larger one
+ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
+CROP_M = 1.0
+STREET = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
+
+
+def side_normal(word, site):
+    """The outward normal of a facade in sheet coordinates (x right, y up), or (None, why)."""
+    w = str(word).strip().lower()
+    th = math.radians(site.get("north") or 0.0)
+    n = (math.sin(th), math.cos(th))                       # north: `north` degrees clockwise from sheet up
+    e = (math.cos(th), -math.sin(th))
+    compass = {"north": n, "east": e, "south": (-n[0], -n[1]), "west": (-e[0], -e[1])}
+    if w in compass:
+        return compass[w], None if site.get("north") is not None else "site.north is empty; 0 degrees assumed"
+    if w in ("front", "back", "left", "right"):
+        u = STREET.get(str(site.get("street_side") or "").lower())
+        if u is None:
+            return None, f"side {word!r} needs site.street_side"
+        f = {"front": u, "back": (-u[0], -u[1]), "left": (u[1], -u[0]), "right": (-u[1], u[0])}   # left/right as seen from the street
+        return f[w], None
+    return None, f"side {word!r} is not north/south/east/west/front/back/left/right"
+
+
+def _sources(storeys):
+    """storey index -> index of the storey whose plan it uses (itself, or the `like` chain's end)."""
+    by = {mrg.norm(s["name"]): i for i, s in enumerate(storeys)}
+    out = []
+    for i, s in enumerate(storeys):
+        j, seen = i, {i}
+        while storeys[j].get("like") and mrg.norm(storeys[j]["like"]) in by and by[mrg.norm(storeys[j]["like"])] not in seen:
+            j = by[mrg.norm(storeys[j]["like"])]
+            seen.add(j)
+        out.append(j)
+    return out
+
+
+def _edges(outline):
+    """[(a, b, outward unit normal)] of a ring."""
+    p = np.asarray(outline, float)
+    q = np.roll(p, -1, axis=0)
+    ccw = float(np.sum(p[:, 0] * q[:, 1] - q[:, 0] * p[:, 1])) > 0
+    out = []
+    for a, b in zip(p, q):
+        d = b - a
+        L = float(np.hypot(*d))
+        if L > 0:
+            out.append((a, b, np.array([d[1], -d[0]] if ccw else [-d[1], d[0]]) / L))
+    return out
+
+
+def _dist_to_segment(pt, a, b):
+    d = b - a
+    t = np.clip(np.dot(pt - a, d) / np.dot(d, d), 0.0, 1.0)
+    return float(np.hypot(*(pt - (a + t * d))))
+
+
+def _width_ok(w1, w2):
+    return abs(w1 - w2) <= WIDTH_TOL * max(w1, w2, 1e-9)
+
+
+def _greedy(plan, elev, s, c):
+    """One-to-one pairs [(i, j, diff)] of plan items and elevation items under the map pos_e = s * pos_p + c."""
+    cand = sorted((abs(s * p["pos"] + c - e["pos"]), i, j) for i, p in enumerate(plan) for j, e in enumerate(elev)
+                  if abs(s * p["pos"] + c - e["pos"]) <= POS_TOL_M and _width_ok(p["w"], e["w"]))
+    ui, uj, out = set(), set(), []
+    for d, i, j in cand:
+        if i not in ui and j not in uj:
+            ui.add(i)
+            uj.add(j)
+            out.append((i, j, d))
+    return out
+
+
+def fit(plan_by, elev_by):
+    """Direction s (+1 or -1) and offset c (m) of the elevation's x axis against the plan positions, on all storeys together.
+    plan_by, elev_by: {storey index: [item]}. Returns (s, c, number of pairs)."""
+    def score(s, c):
+        n, tot = 0, 0.0
+        for si, ps in plan_by.items():
+            pairs = _greedy(ps, elev_by.get(si, []), s, c)
+            n += len(pairs)
+            tot += sum(d for _, _, d in pairs)
+        return n, -tot
+
+    cands = {(s, round(e["pos"] - s * p["pos"], 2)) for s in (1, -1) for si, ps in plan_by.items() for p in ps
+             for e in elev_by.get(si, []) if _width_ok(p["w"], e["w"])}
+    if not cands:
+        return 1, 0.0, 0
+    s, c = max(cands, key=lambda k: score(*k))
+    pairs = [(plan_by[si][i], elev_by[si][j]) for si in plan_by for i, j, _ in _greedy(plan_by[si], elev_by.get(si, []), s, c)]
+    if pairs:
+        c2 = float(np.median([e["pos"] - s * p["pos"] for p, e in pairs]))
+        if score(s, c2) >= score(s, c):
+            c = c2
+    return s, c, score(s, c)[0]
+
+
+def _crop_elevation(brief, sheet, st, o):
+    unit_m = brief["unit_m"]
+    sh = next((x for x in brief.get("sheets", []) if x["id"] == sheet), None)
+    g = CROP_M / unit_m
+    x0, x1 = o["x"] - o["width"] / 2 / unit_m - g, o["x"] + o["width"] / 2 / unit_m + g
+    if sh is None or sh.get("zero_y") is None or st is None:
+        return [x0, sh["region"][1] if sh else 0.0, x1, sh["region"][3] if sh else 0.0]
+    lo = st["level"] + (o.get("sill") or 0.0)
+    hi = lo + (o.get("height") or st["height"])
+    return [x0, sh["zero_y"] + lo / unit_m - g, x1, sh["zero_y"] + hi / unit_m + g]
+
+
+def _fill(op, e, sheet, spans):
+    """Copy shape, arch rise, height and sill of the elevation opening `e` onto the plan opening `op`."""
+    shape = e.get("shape") or "rect"
+    changed = []
+    if shape != "rect" or spans > 1:
+        new = {"shape": shape if shape != "rect" else None, "arch_rise": e.get("arch_rise"), "height": e.get("height"), "sill": e.get("sill")}
+        if shape == "rect" and "shape" in op:
+            new["shape"] = "rect"
+        for k, v in new.items():
+            if v is not None and op.get(k) != v:
+                op[k] = v
+                changed.append(k)
+    else:
+        for k in ("height", "sill"):
+            if op.get(k) is None and e.get(k) is not None:
+                op[k] = e[k]
+                changed.append(k)
+    if changed:
+        ev = op.setdefault("ev", {})
+        ev["text"] = (ev.get("text", "") + " | " if ev.get("text") else "") + f"facade {sheet}: {', '.join(changed)} from the elevation"
+        ev["handles"] = list(ev.get("handles", [])) + [h for h in e.get("handles", []) if h not in ev.get("handles", [])]
+        op["by"] = "code"
+    return changed
+
+
+def apply(brief):
+    sides = (brief.get("facade") or {}).get("sides") or []
+    report = {"sides": {}, "removed": [], "notes": []}
+    mism = []
+    if not sides:
+        return report, mism
+    storeys = brief.get("storeys", [])
+    unit_m = brief["unit_m"]
+    site = brief.get("site") or {}
+    src = _sources(storeys)
+    users = {}
+    for i, j in enumerate(src):
+        users.setdefault(j, []).append(i)
+    idx = {mrg.norm(s["name"]): i for i, s in enumerate(storeys)}
+    to_delete = {}                      # source storey index -> {id(op): op} candidates
+    for side in sides:
+        name = side["side"]
+        n, why = side_normal(name, site)
+        if why:
+            report["notes"].append(f"{side['sheet']}: {why}")
+        if n is None:
+            continue
+        # edges of every source storey facing this side, and the direction along the facade
+        facing, tsum = {}, np.zeros(2)
+        t0 = np.array([-n[1], n[0]])
+        for si in sorted(set(src)):
+            ring = storeys[si].get("outline") or []
+            if len(ring) < 3:
+                continue
+            es = _edges(ring)
+            facing[si] = (es, [k for k, (a, b, en) in enumerate(es) if np.dot(en, n) >= abs(en[0] * n[1] - en[1] * n[0])])
+            for k in facing[si][1]:
+                d = es[k][1] - es[k][0]
+                tsum += d if np.dot(d, t0) >= 0 else -d
+        t = tsum / np.hypot(*tsum) if np.hypot(*tsum) > 0 else t0
+        plan_by, elev_by = {}, {}
+        for si, st in enumerate(storeys):
+            s0 = src[si]
+            if s0 not in facing:
+                continue
+            es, mine = facing[s0]
+            anc = np.asarray((storeys[s0].get("anchor") or {}).get("at", (0.0, 0.0)), float)
+            items = []
+            for op in storeys[s0].get("openings", []):
+                mid = np.mean(np.asarray(op["at"], float), axis=0)
+                k = min(range(len(es)), key=lambda k: _dist_to_segment(mid, es[k][0], es[k][1]))
+                dist = _dist_to_segment(mid, es[k][0], es[k][1]) * unit_m
+                if k in mine and ("out" in (op.get("rooms") or []) or dist <= ON_OUTLINE_M):
+                    items.append({"op": op, "pos": float(np.dot(mid - anc, t)) * unit_m, "w": op["width"]})
+            plan_by[si] = items
+        unknown = []
+        for j, o in enumerate(side["openings"]):
+            si = idx.get(mrg.norm(o["storey"]))
+            e = {"j": j, "o": o, "pos": o["x"] * unit_m, "w": o["width"], "si": si}
+            if si is None:
+                unknown.append(e)
+            else:
+                elev_by.setdefault(si, []).append(e)
+        s, c, nfit = fit(plan_by, elev_by)
+        info = {"sheet": side["sheet"], "direction": s, "offset_m": round(c, 3), "fit_pairs": nfit, "storeys": {}}
+        report["sides"][name] = info
+        gone = {}                       # storey index -> {id(op)} excluded because a taller panel below replaces them
+        for si, st in enumerate(storeys):
+            if si not in plan_by and si not in elev_by:
+                continue
+            ps = [p for p in plan_by.get(si, []) if id(p["op"]) not in gone.get(si, set())]
+            es_ = elev_by.get(si, [])
+            pairs = _greedy(ps, es_, s, c)
+            row = {"plan": len(plan_by.get(si, [])), "elevation": len(es_), "matched": len(pairs), "removed": len(plan_by.get(si, [])) - len(ps)}
+            mi, mj = {i for i, _, _ in pairs}, {j for _, j, _ in pairs}
+            row["unmatched_plan"] = [{"id": p["op"]["id"], "pos_m": round(p["pos"], 2), "width": p["w"]} for i, p in enumerate(ps) if i not in mi]
+            row["unmatched_elevation"] = [{"index": e["j"], "kind": e["o"]["kind"], "x": e["o"]["x"], "width": e["w"]} for j, e in enumerate(es_) if j not in mj]
+            info["storeys"][st["name"]] = row
+            for i, j, _ in pairs:
+                op, ei = ps[i]["op"], es_[j]
+                e = ei["o"]
+                spans = e.get("spans") or 1
+                if spans > 1:                           # the panel replaces the plan openings above it
+                    top = set(range(si + 1, min(si + spans, len(storeys))))
+                    for k in sorted(top):
+                        for q in plan_by.get(k, []):
+                            if (q["op"] is not op and abs(s * q["pos"] + c - ei["pos"]) <= POS_TOL_M and _width_ok(q["w"], ei["w"])
+                                    and all(u in top for u in users[src[k]])):   # a shared (`like`) plan goes only when all its storeys are covered
+                                for u in users[src[k]]:
+                                    gone.setdefault(u, set()).add(id(q["op"]))
+                                to_delete.setdefault(src[k], {})[id(q["op"])] = (q["op"], storeys[k]["name"], name, e["x"])
+                _fill(op, e, side["sheet"], spans)
+            for p in (ps[i] for i in range(len(ps)) if i not in mi):
+                a = p["op"]["at"]
+                mism.append({"_op": p["op"], "kind": "facade", "where": "plan", "side": name, "sheet": storeys[src[si]].get("sheet"),
+                             "storey": st["name"], "opening": p["op"]["id"], "note": "plan opening with no opening in the elevation",
+                             "crop": cmp._crop(a, unit_m)})
+            for j, e in enumerate(es_):
+                if j not in mj:
+                    mism.append({"path": f"facade.sides[{sides.index(side)}].openings[{e['j']}]", "kind": "facade", "where": "elevation", "side": name,
+                                 "sheet": side["sheet"], "storey": st["name"], "opening": e["j"],
+                                 "note": "elevation opening with no opening in the plan", "crop": _crop_elevation(brief, side["sheet"], st, e["o"])})
+        for e in unknown:
+            row = info["storeys"].setdefault(e["o"]["storey"], {"plan": 0, "elevation": 0, "matched": 0, "removed": 0, "unmatched_plan": [], "unmatched_elevation": []})
+            row["elevation"] += 1
+            row["unmatched_elevation"].append({"index": e["j"], "kind": e["o"]["kind"], "x": e["o"]["x"], "width": e["w"]})
+            mism.append({"path": f"facade.sides[{sides.index(side)}].openings[{e['j']}]", "kind": "facade", "where": "elevation", "side": name,
+                         "sheet": side["sheet"], "storey": e["o"]["storey"], "opening": e["j"],
+                         "note": "elevation opening on a storey the brief does not have", "crop": _crop_elevation(brief, side["sheet"], None, e["o"])})
+    for s0, ops in to_delete.items():
+        storeys[s0]["openings"] = [o for o in storeys[s0]["openings"] if id(o) not in ops]
+        report["removed"] += [{"storey": sname, "opening": op["id"], "side": side, "panel_x": x}
+                              for op, sname, side, x in ops.values()]
+    where = {id(o): (si, k) for si in set(src) for k, o in enumerate(storeys[si].get("openings", []))}
+    for m in mism:
+        op = m.pop("_op", None)
+        if op is not None:
+            m["path"] = "storeys[%d].openings[%d]" % where[id(op)]
+    return report, mism
+
+
+def totals(report):
+    rows = [r for s in report["sides"].values() for r in s["storeys"].values()]
+    return {"facade_plan": sum(r["plan"] for r in rows), "facade_elevation": sum(r["elevation"] for r in rows),
+            "facade_matched": sum(r["matched"] for r in rows)}
