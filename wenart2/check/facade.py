@@ -20,6 +20,8 @@ POS_TOL_M = 0.60      # an opening's centre along the facade, plan against eleva
 WIDTH_TOL = 0.25      # their widths, of the larger one
 ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
 CROP_M = 1.0
+BETTER_PAIRS, BETTER_RATIO = 2, 1.5   # another plan direction beats the named one only with this many more pairs AND this times as many
+AXES = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
 STREET = {"up": (0.0, 1.0), "down": (0.0, -1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
 
 
@@ -159,6 +161,80 @@ def _same_look(a, b):
     return all(a.get(k) is None or b.get(k) is None or abs(a[k] - b[k]) <= SAME_M for k in ("height", "sill"))
 
 
+def _collect(brief, side, n, src, idx):
+    """For one elevation and one outward normal `n`: (plan items per storey on the walls facing n, elevation items per storey, unknown-storey items)."""
+    storeys, unit_m = brief.get("storeys", []), brief["unit_m"]
+    facing, tsum = {}, np.zeros(2)       # edges of every source storey facing n, and the direction along the facade
+    t0 = np.array([-n[1], n[0]])
+    for si in sorted(set(src)):
+        ring = storeys[si].get("outline") or []
+        if len(ring) < 3:
+            continue
+        es = _edges(ring)
+        facing[si] = (es, [k for k, (a, b, en) in enumerate(es) if np.dot(en, n) >= abs(en[0] * n[1] - en[1] * n[0])])
+        for k in facing[si][1]:
+            d = es[k][1] - es[k][0]
+            tsum += d if np.dot(d, t0) >= 0 else -d
+    t = tsum / np.hypot(*tsum) if np.hypot(*tsum) > 0 else t0
+    plan_by, elev_by, unknown = {}, {}, []
+    for si, st in enumerate(storeys):
+        s0 = src[si]
+        if s0 not in facing:
+            continue
+        es, mine = facing[s0]
+        anc = np.asarray((storeys[s0].get("anchor") or {}).get("at", (0.0, 0.0)), float)
+        items = []
+        for op in storeys[s0].get("openings", []):
+            mid = np.mean(np.asarray(op["at"], float), axis=0)
+            k = min(range(len(es)), key=lambda k: _dist_to_segment(mid, es[k][0], es[k][1]))
+            dist = _dist_to_segment(mid, es[k][0], es[k][1]) * unit_m
+            if k in mine and ("out" in (op.get("rooms") or []) or dist <= ON_OUTLINE_M):
+                items.append({"op": op, "pos": float(np.dot(mid - anc, t)) * unit_m, "w": op["width"]})
+        plan_by[si] = items
+    for j, o in enumerate(side["openings"]):
+        si = idx.get(mrg.norm(o["storey"]))
+        e = {"j": j, "o": o, "pos": o["x"] * unit_m, "w": o["width"], "si": si}
+        if si is None:
+            unknown.append(e)
+        else:
+            elev_by.setdefault(si, []).append(e)
+    return plan_by, elev_by, unknown
+
+
+def _choose_walls(brief, sides, src, idx, report):
+    """id(side) -> (outward normal, plan side label, pairs on the named wall). Each elevation is fitted against the four plan directions; the named
+    one wins unless another fits clearly better; two elevations never take the same direction."""
+    site = brief.get("site") or {}
+    want = {}                            # id(side) -> (preferred label, {label: (normal, pairs)}, named label)
+    for side in sides:
+        n, why = side_normal(side["side"], site)
+        if why:
+            report["notes"].append(f"{side['sheet']}: {why}")
+        if n is None:
+            continue
+        named = min(AXES, key=lambda k: -(AXES[k][0] * n[0] + AXES[k][1] * n[1]))      # the axis nearest to the named normal
+        cands = {k: (np.array(v), None) for k, v in AXES.items()}
+        cands[named] = (np.array(n), None)                                              # the named wall keeps its own turned normal
+        for k, (v, _) in list(cands.items()):
+            plan_by, elev_by, _u = _collect(brief, side, v, src, idx)
+            cands[k] = (v, fit(plan_by, elev_by)[2])
+        best = max(cands, key=lambda k: (cands[k][1], k == named))
+        pref = best if (best != named and cands[best][1] >= cands[named][1] + BETTER_PAIRS
+                        and cands[best][1] >= BETTER_RATIO * cands[named][1]) else named
+        want[id(side)] = (pref, cands, named)
+    chosen, taken = {}, set()
+    for side in sorted((s_ for s_ in sides if id(s_) in want), key=lambda s_: -want[id(s_)][1][want[id(s_)][0]][1]):
+        pref, cands, named = want[id(side)]
+        order = [pref, named] + sorted(cands, key=lambda k: -cands[k][1])
+        label = next((k for k in order if k not in taken), named)
+        taken.add(label)
+        chosen[id(side)] = (cands[label][0], label, cands[named][1])
+        if label != named:
+            report["notes"].append(f"{side['sheet']} {side['side']!r}: fits the plan's {label} side ({cands[label][1]} pairs) better than the named side "
+                                   f"({cands[named][1]})")
+    return chosen
+
+
 def apply(brief):
     sides = (brief.get("facade") or {}).get("sides") or []
     report = {"sides": {}, "removed": [], "notes": []}
@@ -167,59 +243,22 @@ def apply(brief):
         return report, mism
     storeys = brief.get("storeys", [])
     unit_m = brief["unit_m"]
-    site = brief.get("site") or {}
     src = _sources(storeys)
     users = {}
     for i, j in enumerate(src):
         users.setdefault(j, []).append(i)
     idx = {mrg.norm(s["name"]): i for i, s in enumerate(storeys)}
+    chosen = _choose_walls(brief, sides, src, idx, report)
     to_delete = {}                      # source storey index -> {id(op): op} candidates
     filled = {}                         # id(plan opening) -> (storey index, elevation opening) that filled it
     for side in sides:
         name = side["side"]
-        n, why = side_normal(name, site)
-        if why:
-            report["notes"].append(f"{side['sheet']}: {why}")
-        if n is None:
+        if id(side) not in chosen:
             continue
-        # edges of every source storey facing this side, and the direction along the facade
-        facing, tsum = {}, np.zeros(2)
-        t0 = np.array([-n[1], n[0]])
-        for si in sorted(set(src)):
-            ring = storeys[si].get("outline") or []
-            if len(ring) < 3:
-                continue
-            es = _edges(ring)
-            facing[si] = (es, [k for k, (a, b, en) in enumerate(es) if np.dot(en, n) >= abs(en[0] * n[1] - en[1] * n[0])])
-            for k in facing[si][1]:
-                d = es[k][1] - es[k][0]
-                tsum += d if np.dot(d, t0) >= 0 else -d
-        t = tsum / np.hypot(*tsum) if np.hypot(*tsum) > 0 else t0
-        plan_by, elev_by = {}, {}
-        for si, st in enumerate(storeys):
-            s0 = src[si]
-            if s0 not in facing:
-                continue
-            es, mine = facing[s0]
-            anc = np.asarray((storeys[s0].get("anchor") or {}).get("at", (0.0, 0.0)), float)
-            items = []
-            for op in storeys[s0].get("openings", []):
-                mid = np.mean(np.asarray(op["at"], float), axis=0)
-                k = min(range(len(es)), key=lambda k: _dist_to_segment(mid, es[k][0], es[k][1]))
-                dist = _dist_to_segment(mid, es[k][0], es[k][1]) * unit_m
-                if k in mine and ("out" in (op.get("rooms") or []) or dist <= ON_OUTLINE_M):
-                    items.append({"op": op, "pos": float(np.dot(mid - anc, t)) * unit_m, "w": op["width"]})
-            plan_by[si] = items
-        unknown = []
-        for j, o in enumerate(side["openings"]):
-            si = idx.get(mrg.norm(o["storey"]))
-            e = {"j": j, "o": o, "pos": o["x"] * unit_m, "w": o["width"], "si": si}
-            if si is None:
-                unknown.append(e)
-            else:
-                elev_by.setdefault(si, []).append(e)
+        n, label, named_pairs = chosen[id(side)]
+        plan_by, elev_by, unknown = _collect(brief, side, n, src, idx)
         s, c, nfit = fit(plan_by, elev_by)
-        info = {"sheet": side["sheet"], "direction": s, "offset_m": round(c, 3), "fit_pairs": nfit, "storeys": {}}
+        info = {"sheet": side["sheet"], "plan_side": label, "named_side_pairs": named_pairs, "direction": s, "offset_m": round(c, 3), "fit_pairs": nfit, "storeys": {}}
         report["sides"][name] = info
         gone = {}                       # storey index -> {id(op)} excluded because a taller panel below replaces them
         for si, st in enumerate(storeys):
