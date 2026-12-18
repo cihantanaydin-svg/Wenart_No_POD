@@ -42,6 +42,7 @@ PHOTO_OUT = "architecture photograph, natural colours, sharp focus"
 ELEVATIONS = ("The other images are the architect's elevations of the fronts in view: keep the building of the first image "
               "exactly (shape, openings, camera) and give its facades what they show")
 ONLY_DRAWN = "only the windows, doors and balconies that are drawn; plain walls stay plain"
+ONLY_FRONTS = "only what the fronts' words and the lines show: no other windows, doors, balconies or ornament"
 ROOFS = {"flat": "a flat roof", "terrace": "a roof terrace with a parapet", "gable": "a gable roof", "hip": "a hip roof",
          "shed": "a single-pitch roof", "mansard": "a mansard roof", "barrel": "a barrel-vaulted roof"}
 RAILINGS = {"solid": "solid parapets", "glass": "glass railings", "bars": "metal bar railings", "balusters": "turned-baluster railings"}
@@ -112,7 +113,9 @@ def _room(model: Model, cam: dict) -> dict | None:
     return (pick or rooms or [None])[0]
 
 
-def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None) -> str:
+def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, words: str | None = None) -> str:
+    """``words``: the reader's own words about what this camera sees in the plan (read/prompt_room.md); they take the place
+    of the room type's stock furniture."""
     model = model or make_model(brief)
     room = _room(model, cam)
     storey = cam.get("storey") or (room or {}).get("storey")
@@ -128,6 +131,8 @@ def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None
     doors = [o for o in mine if o["kind"] == "door" and _in_frame(cam, o) and room is not None
              and room["polygon"].distance(Point(o["mid"])) <= 0.6]
     parts = [f"{what[0].upper()}{what[1:]} with {stuff}"]
+    if words and words.strip():
+        parts = [f"{what[0].upper()}{what[1:]}, furnished as the plan draws it", words.strip()]
     if glass:
         parts.append("Real glazed windows with daylight coming in: " + _list(_phrases(cam, glass, balconies)))
     if doors:
@@ -240,9 +245,9 @@ def exterior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None
                     images: bool = False) -> str:
     model = model or make_model(brief)
     head = _storeys_phrase(model, brief) + " " + _site(brief) + ", " + _view(cam, model)
-    tail = [style, LIGHT_OUT, PHOTO_OUT, ONLY_DRAWN]
-    said = [ELEVATIONS] if images and fronts else []
     front = _front_parts(fronts)
+    tail = [style, LIGHT_OUT, PHOTO_OUT, ONLY_FRONTS if front else ONLY_DRAWN]
+    said = [ELEVATIONS] if images and fronts else []
     if front:
         used = sum(words(t) for t in [head, *said, *tail] if t)
         front = _trim_fronts(front, MAX_WORDS - used)
@@ -281,7 +286,7 @@ def fit(parts: list[str], tail: list[str]) -> str:
 
 
 def view_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, fronts: list[dict] | None = None,
-                images: bool = False) -> str:
+                images: bool = False, words: str | None = None) -> str:
     if cam.get("kind") == "interior":
-        return interior_prompt(brief, cam, style, model)
+        return interior_prompt(brief, cam, style, model, words)
     return exterior_prompt(brief, cam, style, model, fronts, images)

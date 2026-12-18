@@ -207,10 +207,11 @@ def test_front_words_survive_the_cap_and_the_generic_phrases_go_first(house):
     assert prompts.words(text) <= prompts.MAX_WORDS
     assert f"Front 1: {LONG}." in text and f"Front 2: {LONG}." in text                         # both fronts whole
     assert "gable roof" not in text                                                            # the generic phrases go from the back
-    assert "Late sun" in text and "Only the windows" in text                                   # the style and the tail stay
+    assert "Late sun" in text and "Only what the fronts' words and the lines show" in text     # the style and the tail stay
+    assert "plain walls stay plain" not in text and "plain walls stay plain" in plain          # that phrase would fight the fronts' words
     long2 = [{"sheet": "a", "details": LONG + " " + LONG}, {"sheet": "b", "details": LONG + " " + LONG}]   # too long even alone
     cut = prompts.view_prompt(b, CORNER_CAM, "late sun", None, long2, images=True)
-    assert prompts.words(cut) <= prompts.MAX_WORDS and "Late sun" in cut and "Only the windows" in cut
+    assert prompts.words(cut) <= prompts.MAX_WORDS and "Late sun" in cut and "Only what the fronts' words" in cut
     assert "Front 1: word0" in cut and "Front 2: word0" in cut     # the back of the second front goes first, not the whole
 
 
@@ -219,3 +220,12 @@ def test_fronts_do_not_touch_interiors(house):
     cam = cameras.interior_cameras(model, "salon")[0]
     fr = [{"sheet": "a", "details": "Two columns."}]
     assert prompts.view_prompt(house, cam, "s", model, fr, images=True) == prompts.view_prompt(house, cam, "s", model)
+
+
+def test_the_readers_room_words_take_the_place_of_the_stock_furniture(house):
+    cam = cameras.interior_cameras(prompts.make_model(house), "salon")[0]
+    stock = prompts.view_prompt(house, cam, "warm")
+    said = prompts.view_prompt(house, cam, "warm", words="A three-seat sofa on the left wall, a round table ahead.")
+    assert "furnished as the plan draws it" in said and "A three-seat sofa on the left wall, a round table ahead." in said
+    assert "furnished as the plan draws it" not in stock and stock != said
+    assert prompts.view_prompt(house, cam, "warm", words="  ") == stock                        # empty words: the stock prompt

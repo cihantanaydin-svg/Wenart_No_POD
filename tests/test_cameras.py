@@ -269,3 +269,19 @@ def test_front_camera_per_street_side_stands_on_the_outward_normal():
     assert [c["id"] for c in cameras.exterior_cameras(m, None, ["down"])][3:] == ["ext_front"]
     m.street_side = "left"   # no streets: the model's street_side
     assert cameras.exterior_cameras(m)[3]["position"][0] < -9
+
+
+def test_no_interior_camera_stands_on_a_stair(model):
+    import copy
+    r = next(x for x in model.rooms if x["id"] == "salon")
+    first = cameras.interior_cameras(model, "salon")[0]
+    m = copy.copy(model)
+    x, y = first["position"][:2]                               # a flight of stairs right where the best camera stood
+    m.prisms = list(model.prisms) + [{"cls": "stair", "z0": r["z"], "z1": r["z"] + 1.0,
+                                      "ext": [[x - 0.6, y - 0.6], [x + 0.6, y - 0.6], [x + 0.6, y + 0.6], [x - 0.6, y + 0.6]], "holes": []}]
+    steps = box(x - 0.6, y - 0.6, x + 0.6, y + 0.6)
+    cams = cameras.interior_cameras(m, "salon")
+    assert cams and all(not steps.contains(Point(c["position"][:2])) for c in cams)
+    above = copy.copy(model)                                   # a stair of another storey does not matter
+    above.prisms = list(model.prisms) + [{**m.prisms[-1], "z0": r["z"] + r["height"] + 0.5, "z1": r["z"] + r["height"] + 1.5}]
+    assert cameras.interior_cameras(above, "salon")[0]["position"] == first["position"]

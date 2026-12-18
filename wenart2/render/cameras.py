@@ -108,6 +108,8 @@ def sees_window(cam: dict, room: dict, windows: list[dict], margin: float = 0.92
     return seen
 
 
+STAIR_CLEAR = 0.3     # m: a camera keeps this far from the steps of a stair in its room
+
 def _candidates(g):
     """Points inset INSET from each corner and each wall middle of the room polygon (less if the room is narrow)."""
     for d in (INSET, 0.3, 0.15):
@@ -220,7 +222,10 @@ def interior_cameras(model: Model, spec: str, res=None) -> list[dict]:
 
     corners = list(g.exterior.coords)[:-1]
     scored = []
-    for c in _candidates(g):
+    steps = [Polygon(q["ext"]).buffer(STAIR_CLEAR) for q in getattr(model, "prisms", [])   # no camera on or in a flight of stairs
+             if q.get("cls") == "stair" and q.get("ext") and q["z1"] > room["z"] and q["z0"] < room["z"] + room["height"]]
+    spots = [c for c in _candidates(g) if not any(st.contains(Point(c)) for st in steps)]
+    for c in spots or _candidates(g):
         far = max(corners, key=lambda q: math.dist(q, c))
         for t in [centre.coords[0], far] + [o["mid"] for o in glazing]:
             if math.dist(t, c) < 0.3:

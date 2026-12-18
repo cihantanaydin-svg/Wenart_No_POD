@@ -130,6 +130,8 @@ def main(argv=None) -> int:
                     help="edit models: a reference image for that view only (repeatable)")
     ap.add_argument("--check", default=None, help="the check folder (check.json): exterior prompts name the fronts in view; needs --ingest")
     ap.add_argument("--ingest", default=None, help="the ingest folder: the elevation pictures of the fronts in view; needs --check")
+    ap.add_argument("--words", default=None, metavar="FILE", help="the reader's words per interior view (read/room_words.json): "
+                    "they take the place of the stock furniture in that view's prompt")
     ap.add_argument("--input", default="lines", help="edit models: the guide image: lines (default), clay, or render:<tag> "
                     "(views/<id>/render_<tag>.png, an earlier render of the same view that the edit model works over)")
     ap.add_argument("--lines", default="lines", metavar="NAME",
@@ -159,6 +161,7 @@ def main(argv=None) -> int:
     model = make_model(brief)
     check = json.loads((Path(a.check) / "check.json").read_text(encoding="utf-8")) if a.check else None
     centre = model.footprint.centroid.coords[0] if check and model.footprint is not None else None
+    said = (json.loads(Path(a.words).read_text(encoding="utf-8")).get("views") or {}) if a.words else {}
     todo = []
     for cam in cams:
         guide = build / "views" / cam["id"]
@@ -173,7 +176,7 @@ def main(argv=None) -> int:
                 fronts, files = [f for f, _ in shown], files + [path for _, path in shown]
             todo.append((guide, view_prompt(brief, cam, a.style, model, fronts, images=a.model in EDIT_MODELS and bool(fronts)), files))
         else:
-            todo.append((guide, view_prompt(brief, cam, a.style, model), files))
+            todo.append((guide, view_prompt(brief, cam, a.style, model, words=(said.get(cam["id"]) or {}).get("words")), files))
     if a.dry_run:
         for guide, prompt, files in todo:
             print(f"{guide.name}: {prompt}" + "".join(f"\n  ref: {f}" for f in files) + "\n")

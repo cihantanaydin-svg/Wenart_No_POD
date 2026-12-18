@@ -140,7 +140,7 @@ def _crop_elevation(brief, sheet, st, o):
 def _fill(op, e, sheet, spans):
     """Copy shape, arch rise, height and sill of the elevation opening `e` onto the plan opening `op`."""
     shape = e.get("shape") or "rect"
-    changed = []
+    changed, was = [], []
     if shape != "rect" or spans > 1:
         new = {"shape": shape if shape != "rect" else None, "arch_rise": e.get("arch_rise"), "height": e.get("height"), "sill": e.get("sill")}
         if shape == "rect" and "shape" in op:
@@ -149,14 +149,16 @@ def _fill(op, e, sheet, spans):
             if v is not None and op.get(k) != v:
                 op[k] = v
                 changed.append(k)
-    else:
+    else:                                   # the elevation draws the height and the sill; a plan's size tag that says otherwise gives way
         for k in ("height", "sill"):
-            if op.get(k) is None and e.get(k) is not None:
+            if e.get(k) is not None and (op.get(k) is None or abs(op[k] - e[k]) > SAME_M):
+                if op.get(k) is not None:
+                    was.append(f"{k} {op[k]:g}")
                 op[k] = e[k]
                 changed.append(k)
     if changed:
         ev = op.setdefault("ev", {})
-        ev["text"] = (ev.get("text", "") + " | " if ev.get("text") else "") + f"facade {sheet}: {', '.join(changed)} from the elevation"
+        ev["text"] = (ev.get("text", "") + " | " if ev.get("text") else "") + f"facade {sheet}: {', '.join(changed)} from the elevation" + (f" (the plan said {', '.join(was)})" if was else "")
         ev["handles"] = list(ev.get("handles", [])) + [h for h in e.get("handles", []) if h not in ev.get("handles", [])]
         op["by"] = "code"
     return changed
