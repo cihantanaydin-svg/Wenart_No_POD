@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw
 from wenart2.check import compare as cmp
 from wenart2.check import facade as fac
 from wenart2.check import merge as mrg
+from wenart2.check.sheetfiles import brief_region, sheet_files, sheet_json
 from wenart2.ingest import render
 from wenart2.ingest import run as ing
 
@@ -64,14 +65,8 @@ def _union(boxes):
 def _data_sheet(ingest_dir, sid, region):
     """The ingest sheet to draw from: `sid`, or when it has no files (a sheet the reader split off a bigger one) the
     sheet whose region holds the middle of `region`."""
-    if (Path(ingest_dir) / f"{sid}.json").exists():
-        return sid
-    cx, cy = (region[0] + region[2]) / 2, (region[1] + region[3]) / 2
-    for s in (_load(Path(ingest_dir) / "index.json", {}) or {}).get("sheets", []):
-        r = s.get("region")
-        if r and r[0] <= cx <= r[2] and r[1] <= cy <= r[3] and (Path(ingest_dir) / f"{s['id']}.json").exists():
-            return s["id"]
-    return sid
+    f = sheet_files(ingest_dir, sid, region)
+    return f.base if f else sid
 
 
 def _picture(ingest_dir, sid, region, shapes, dest):
@@ -135,9 +130,9 @@ def _evidence(m, data):
     return []
 
 
-def _sheet_data(ingest_dir, sid, cache):
+def _sheet_data(ingest_dir, sid, cache, region=None):
     if sid not in cache:
-        cache[sid] = _load(Path(ingest_dir) / f"{sid}.json", {"texts": [], "dimensions": []})
+        cache[sid] = sheet_json(ingest_dir, sid, region, {"texts": [], "dimensions": []})
     return cache[sid]
 
 
@@ -147,7 +142,7 @@ def _one(brief, key, ms, ingest_dir, cache):
     g = MARGIN_M / unit_m
     typ, storey, ident = key
     m0 = ms[0]
-    data = _sheet_data(ingest_dir, m0["sheet"], cache)
+    data = _sheet_data(ingest_dir, m0["sheet"], cache, brief_region(brief, m0["sheet"]))
     pk = {"type": typ, "storey": storey, "sheet": m0["sheet"], "unit_m": unit_m, "mismatches": [_row(m, data) for m in ms]}
     pics = []
     if typ in ("room", "opening"):

@@ -17,11 +17,12 @@ A sheet the reader named that is no ingest sheet has its own segments file (inde
 """
 import json
 import math
-import re
 from pathlib import Path
 
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
+
+from wenart2.check.sheetfiles import brief_region, sheet_files
 
 TOL_M = 0.30        # how far a corner may move
 NEAR_M = 0.15       # how far an edge may move from where it was read
@@ -292,17 +293,11 @@ def _add_handles(item, handles, sheet_id):
     have.extend(h for h in dict.fromkeys(handles) if h and h not in have)
 
 
-def _sheet_of(ingest_dir, sid):
-    """The segments of sheet `sid`: its derived sheet's, else the ingest sheet's, else its parent's when the reader split an
-    old folder (s03c -> s03); None without any."""
-    index = Path(ingest_dir) / "index.json"
-    for d in (json.loads(index.read_text(encoding="utf-8")).get("derived", []) if index.is_file() else []):
-        if d["id"] == sid and (Path(ingest_dir) / d["files"]["segments"]).exists():
-            return Sheet(ingest_dir, sid, d["files"]["segments"])
-    for name in (sid, re.sub(r"(?<=\d)[a-z]+$", "", sid)):
-        if (Path(ingest_dir) / f"{name}.segments.npz").exists():
-            return Sheet(ingest_dir, name)
-    return None
+def _sheet_of(ingest_dir, sid, region=None):
+    """The segments of sheet `sid`, from the files `sheetfiles.sheet_files` names (the same sheet the other checks read);
+    None without any."""
+    f = sheet_files(ingest_dir, sid, region)
+    return Sheet(ingest_dir, f.id, f.segments.name) if f and f.segments.is_file() else None
 
 
 def settled_items(read_dir):
@@ -325,7 +320,7 @@ def snap(brief, ingest_dir, read_dir=None):
         if not sid or st.get("like") or not (st.get("rooms") or st.get("openings")):
             continue
         if sid not in sheets:
-            sheets[sid] = _sheet_of(ingest_dir, sid)
+            sheets[sid] = _sheet_of(ingest_dir, sid, brief_region(brief, sid))
         sh = sheets[sid]
         rooms = st.get("rooms", [])
         out = []                                  # per room: (new ring, edge info) as the area text chose, or None when not snapped

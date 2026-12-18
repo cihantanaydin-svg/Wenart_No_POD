@@ -8,6 +8,8 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
+from wenart2.check.sheetfiles import brief_region, sheet_json
+
 AREA_TOL = 0.05       # room area against its area text
 DIM_TOL = 0.03        # dimension against the edge length
 OPENING_TOL = 0.05    # opening width against its tag
@@ -43,10 +45,9 @@ def _parallel(d1, d2):
     return c <= math.sin(math.radians(PARALLEL_DEG))
 
 
-def _sheet_json(ingest_dir, sid, cache):
+def _sheet_json(ingest_dir, sid, cache, region=None):
     if sid not in cache:
-        f = Path(ingest_dir) / f"{sid}.json"
-        cache[sid] = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"texts": [], "dimensions": []}
+        cache[sid] = sheet_json(ingest_dir, sid, region, {"texts": [], "dimensions": []})
     return cache[sid]
 
 
@@ -54,7 +55,7 @@ def _storey_dims(brief, si, st, ingest_dir, cache, out):
     """Dimensions and number texts against the edges of this storey's rooms."""
     unit_m = brief["unit_m"]
     sid = st.get("sheet")
-    data = _sheet_json(ingest_dir, sid, cache)
+    data = _sheet_json(ingest_dir, sid, cache, brief_region(brief, sid))
     edges = []        # (room index, edge index, a, b)
     polys = []
     for ri, room in enumerate(st.get("rooms", [])):

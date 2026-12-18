@@ -200,3 +200,28 @@ def test_check_writes_anchors_and_the_fallback_line(tmp_path):
     brief = json.loads((tmp_path / "out" / "brief.json").read_text())
     assert [s["anchor"]["name"] for s in brief["storeys"][:2]] == ["3/C", "3/C"]
     assert "3/C" in json.loads((tmp_path / "out" / "check.json").read_text())["align"][0]
+
+
+def test_strays_and_derived_sheets_are_no_ingest_sheets_for_the_axis_labels(tmp_path):
+    """strays.json (its region covers all of model space) and the derived jsons must not win the overlap and hide the labels."""
+    b = two_plan_brief()
+    write_ingest(tmp_path, [("a", [-100, -100, 1100, 900], labels(0)), ("b", [DX - 100, -100, DX + 1100, 900], labels(DX)),
+                            ("strays", [-5000, -5000, 9000, 5000], [txt("S1", "ZEMIN KAT PLANI", 400, -300)]),
+                            ("a_r", [-100, -100, 1100, 900], [])])
+    (tmp_path / "index.json").write_text(json.dumps({"sheets": [], "derived": [
+        {"id": "a", "region": [-100, -100, 1100, 900], "files": {"png": "a_r.png", "json": "a_r.json", "segments": "a_r.segments.npz", "tiles": "a_r_tiles"}}]}))
+    assert [d["id"] for d in align._ingest_sheets(tmp_path)] == ["a", "b"]
+    align.align(b, tmp_path)
+    assert [s["anchor"]["at"] for s in b["storeys"][:2]] == [[200, 300], [200 + DX, 300]]
+
+
+def test_a_reader_sheet_takes_its_own_derived_texts(tmp_path):
+    """The reader's sheet p1 is a derived sheet (several pieces joined): its own labels are the ones that count."""
+    b = two_plan_brief()
+    write_ingest(tmp_path, [("p1", [-100, -100, 1100, 900], []), ("p1_r", [-100, -100, 1100, 900], labels(0)),
+                            ("p2", [DX - 100, -100, DX + 1100, 900], labels(DX))])
+    (tmp_path / "p1_r.segments.npz").write_bytes(b"")
+    (tmp_path / "index.json").write_text(json.dumps({"sheets": [], "derived": [
+        {"id": "p1", "region": [-100, -100, 1100, 900], "files": {"png": "p1_r.png", "json": "p1_r.json", "segments": "p1_r.segments.npz", "tiles": "p1_r_tiles"}}]}))
+    align.align(b, tmp_path)
+    assert b["storeys"][0]["anchor"]["at"] == [200, 300] and b["storeys"][0]["anchor"]["ev"]["sheet"] == "p1"
