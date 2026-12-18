@@ -20,6 +20,7 @@ KLEIN = {
     "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
     "allow_patterns": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "transformer/*", "vae/*"],
     "min_diffusers": "0.37.0",     # Flux2KleinPipeline is in the v0.37.0 tag, not in v0.36.0; the pod pins 0.40.0
+    "download_gb": 16,
 }
 # Qwen-Image-Edit-2511 (20B, Apache-2.0): an edit model like klein, for the bake-off. Checked on 2026-12-18 (docs/research.md).
 # Download 57.7 GB (bf16: transformer 40.9, Qwen2.5-VL text encoder 16.6, VAE 0.25). Pipeline QwenImageEditPlusPipeline:
@@ -30,6 +31,7 @@ QWEN = {
     "allow_patterns": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "processor/*",
                        "transformer/*", "vae/*"],
     "pipeline": "QwenImageEditPlusPipeline",
+    "download_gb": 58,
     "min_diffusers": "0.36.0",
     "gated": False,
     "resident_min_gib": 64.0,      # bf16 weights 57.7 GB: on a smaller card the model CPU offload is used
@@ -44,6 +46,7 @@ FLUX2_DEV = {
     "revision": "e8af80c9dd820ab07ee4171d024f03e5c4b3024b",
     "allow_patterns": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "transformer/*", "vae/*"],
     "pipeline": "Flux2Pipeline",
+    "download_gb": 113,
     "min_diffusers": "0.36.0",
     "gated": True,
     "resident_min_gib": 1e9,       # never resident

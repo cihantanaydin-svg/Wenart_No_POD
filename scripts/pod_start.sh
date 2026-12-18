@@ -14,6 +14,19 @@ VENV=$ROOT/venv
 # between pods: the Hugging Face cache lives on the network volume under /workspace/v2/ (never anywhere else on the
 # volume). Without a volume (a test box) it falls back to the container disk. The venv and the notes stay on the disk.
 if [ -d /workspace ] && [ -w /workspace ]; then export HF_HOME=/workspace/v2/hf; else export HF_HOME=$ROOT/hf; fi
+# The volume is shared with v1 and is the user's: v2 never fills it. KEEP_FREE_GB stay free after every download; when
+# even Z-Image (40 GB) does not fit under that rule, the cache goes back to the container disk.
+export WENART2_KEEP_FREE_GB=60
+if [ "$HF_HOME" = /workspace/v2/hf ]; then
+  mkdir -p "$HF_HOME"
+  FREE_GB=$(df -BG --output=avail "$HF_HOME" | tail -1 | tr -dc '0-9')
+  HAVE_GB=$(du -s -BG "$HF_HOME" 2>/dev/null | cut -f1 | tr -dc '0-9')
+  echo "[pod_start] volume: ${FREE_GB} GB free, ${HAVE_GB:-0} GB already in $HF_HOME"
+  if [ "${HAVE_GB:-0}" -lt 30 ] && [ "$FREE_GB" -lt $((40 + WENART2_KEEP_FREE_GB)) ]; then
+    echo "[pod_start] not enough room on the volume for Z-Image: the cache stays on the container disk"
+    export HF_HOME=$ROOT/hf
+  fi
+fi
 # RunPod leaves the literal template when the secret does not exist: that is no token.
 case "${HF_TOKEN:-}" in ""|"{{"*) unset HF_TOKEN ;; esac
 export HF_XET_HIGH_PERFORMANCE=1
@@ -124,6 +137,13 @@ for name in os.environ["WENART2_JOBS"].split():
     spec, note = SPEC[name], Path(os.environ[f"WENART2_{name.upper()}_NOTE"])
     if spec.get("gated") and not os.environ.get("HF_TOKEN"):
         continue                                       # only a cached copy can serve it; the server says so
+    import shutil
+    free = shutil.disk_usage(os.environ["HF_HOME"]).free / 1e9
+    need = spec.get("download_gb", 0) + float(os.environ.get("WENART2_KEEP_FREE_GB", "60"))
+    if not (Path(os.environ["HF_HOME"]) / "hub" / ("models--" + spec["repo"].replace("/", "--"))).is_dir() and free < need:
+        note.write_text(f"{name} is not downloaded: {free:.0f} GB free, {need:.0f} GB needed (its size and the room kept free)\n", encoding="utf-8")
+        print(f"[pod_start]   {name}: not enough room ({free:.0f} GB free)")
+        continue
     note.write_text(f"{name} is downloading in the background\n", encoding="utf-8")
     try:
         path = Path(snapshot_download(spec["repo"], revision=spec["revision"], allow_patterns=spec["allow_patterns"]))
