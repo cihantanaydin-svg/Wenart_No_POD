@@ -87,6 +87,54 @@ Read on the official pages themselves (all **official**), for the paint bake-off
 - Not stated by any official page: how well it keeps drawn geometry (no ControlNet; the guide image is only a
   reference), and whether more than one style photo helps. Only a GPU run can show that.
 
+## Qwen-Image-Edit-2511 and FLUX.2 [dev]: confirmed on 2026-12-18
+
+Read on the official pages and the pipeline source of diffusers v0.40.0 (all **official**), for the paint bake-off:
+
+- Qwen-Image-Edit-2511: repo `Qwen/Qwen-Image-Edit-2511`, Apache-2.0, not gated, 20 B. Pinned revision
+  `6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9` (last modified 2025-12-23): https://huggingface.co/Qwen/Qwen-Image-Edit-2511
+  (revision and file sizes from https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511/tree/main?recursive=1).
+  Download 57.7 GB in bf16: transformer 40.86, Qwen2.5-VL text encoder 16.58, VAE 0.25 (`processor/` and `tokenizer/` are small).
+  The card names no VRAM figure (nor does https://github.com/QwenLM/Qwen-Image); that the transformer alone is 40.9 GB is
+  from the file sizes, so a 48 GB card needs `enable_model_cpu_offload()` (our choice, not the card's) and an 80 GB card holds it all.
+- Qwen pipeline class `QwenImageEditPlusPipeline` (`model_index.json`, `_diffusers_version` 0.36.0.dev0). The file is absent in
+  diffusers v0.35.2 and present in v0.36.0, so 0.36.0 is the lowest version; the pod's 0.40.0 has it
+  (https://github.com/huggingface/diffusers/blob/v0.40.0/src/diffusers/pipelines/qwenimage/pipeline_qwenimage_edit_plus.py).
+  The card says "pip install git+https://github.com/huggingface/diffusers" (no version). Imports only `transformers`
+  classes Qwen2_5_VLForConditionalGeneration, Qwen2Tokenizer, Qwen2VLProcessor (not run here with transformers 5.18.0).
+- Qwen call (card): `pipe(image=[img1, img2], prompt=..., generator=..., true_cfg_scale=4.0, negative_prompt=" ",
+  num_inference_steps=40, guidance_scale=1.0, num_images_per_prompt=1)`. `image` is a PIL image or a list; each is resized to
+  about 1 megapixel for the VAE (and 384 x 384 for the text encoder); `height`/`width` default to 1 megapixel at the aspect of the
+  LAST image, are floored to multiples of 16, so the server always passes them. `true_cfg_scale` above 1 plus a
+  `negative_prompt` runs a second pass per step; `guidance_scale` is ignored for this model (a warning), so we omit it.
+  Source default: 50 steps, `true_cfg_scale` 4.0. Images supported: the 2511 card shows two and names no limit; the 2509 card
+  says "Optimal performance is currently achieved with 1 to 3 input images" (https://huggingface.co/Qwen/Qwen-Image-Edit-2509),
+  so the server takes at most 3 for qwen. Only batch size 1 is supported.
+- FLUX.2 [dev]: repo `black-forest-labs/FLUX.2-dev`, 32 B, gated ("auto": the licence is accepted on the page, then HF_TOKEN
+  works), **FLUX Non-Commercial licence: for the comparison only**. Pinned revision `e8af80c9dd820ab07ee4171d024f03e5c4b3024b`
+  (last modified 2026-11-19; from https://huggingface.co/api/models/black-forest-labs/FLUX.2-dev, which lists files without a
+  token; the card itself needs a login and was not read). Files: transformer 64.45 GB (7 shards), Mistral3 text encoder 48.02 GB
+  (10 shards), VAE 0.34 GB; the repo root also holds `flux2-dev.safetensors` (64.45 GB) and `ae.safetensors` again, left out:
+  download 112.8 GB. Licence text: https://github.com/black-forest-labs/flux2 (README, "FLUX.2 [dev] ... Non-Commercial License").
+- FLUX.2 pipeline class `Flux2Pipeline`; also absent in v0.35.2 and present in v0.36.0, so 0.36.0 is the lowest; 0.40.0 has it
+  (https://github.com/huggingface/diffusers/blob/v0.40.0/src/diffusers/pipelines/flux2/pipeline_flux2.py). Call:
+  `pipe(image=[PIL, ...], prompt=..., height=, width=, num_inference_steps=, guidance_scale=, generator=)`; source defaults 50 steps,
+  guidance 4.0; the blog and https://github.com/black-forest-labs/flux2/blob/main/docs/flux2_dev_hf.md say "28 steps can be a good
+  trade-off" (guidance 4; the multi-image example uses 2.5). Each input image is shrunk to at most 1024 x 1024 pixels of area.
+  Images supported: "up to 10 images ... each additional image will require more VRAM" (https://huggingface.co/blog/flux-2);
+  the server takes at most 4 (ours).
+- FLUX.2 [dev] VRAM, stated: "without any kind of offloading, the inference takes more than 80GB VRAM"; with
+  `enable_model_cpu_offload()` "~62GB" on an H100 (https://huggingface.co/blog/flux-2); BFL: "needs considerable amount of VRAM
+  (H100-equivalent GPU)", 4-bit gets ~18-20 GB, and "for 40-48G VRAM GPUs, (8-bit) quantization instead of 4-bit can be a good
+  trade-off" (https://github.com/black-forest-labs/flux2/blob/main/docs/flux2_dev_hf.md). So `enable_model_cpu_offload()` is the way
+  for an 80 GB card, NOT for 48 GB: the bf16 transformer alone is 64 GB. A 48 GB card would need a 4-bit copy
+  (`diffusers/FLUX.2-dev-bnb-4bit`, 33.9 GB, not gated, revision `c30ad107542e63f222f864a8de510204394fb18a`) and `bitsandbytes`, which the pod does not pin. Not done.
+- Pins: `diffusers==0.40.0` and `transformers==5.18.0` need no change (both pipelines are in 0.36.0 and later). Not run: no
+  GPU, torch or diffusers here; the pipeline classes were read in source, and only a pod run shows that they load with
+  transformers 5.18.0.
+- Host RAM: `from_pretrained` first reads all weights into CPU RAM (58 GB for Qwen, 113 GB for FLUX.2 dev). The server therefore drops
+  these two pipelines when another model is asked for and loads them again from disk. The pod's RAM is not known here.
+
 ## What matters
 
 - Bake-off candidates among open models: (a) Z-Image-Turbo + Fun ControlNet Union 2.1 (real depth, canny and scribble

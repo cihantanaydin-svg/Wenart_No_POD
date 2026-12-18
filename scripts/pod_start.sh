@@ -10,7 +10,12 @@ trap 'echo "[pod_start] ERROR at line $LINENO" >&2' ERR
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT=/opt/wenart2
 VENV=$ROOT/venv
-export HF_HOME=$ROOT/hf
+# The model files (Z-Image 40 GB, klein 16, Qwen 58, FLUX.2 dev 113) do not fit the pod's 80 GB disk and are worth keeping
+# between pods: the Hugging Face cache lives on the network volume under /workspace/v2/ (never anywhere else on the
+# volume). Without a volume (a test box) it falls back to the container disk. The venv and the notes stay on the disk.
+if [ -d /workspace ] && [ -w /workspace ]; then export HF_HOME=/workspace/v2/hf; else export HF_HOME=$ROOT/hf; fi
+# RunPod leaves the literal template when the secret does not exist: that is no token.
+case "${HF_TOKEN:-}" in ""|"{{"*) unset HF_TOKEN ;; esac
 export HF_XET_HIGH_PERFORMANCE=1
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 export PYTHONPATH=$REPO${PYTHONPATH:+:$PYTHONPATH}
@@ -57,7 +62,7 @@ print(f"[pod_start]   {torch.cuda.get_device_name(0)}, torch {torch.__version__}
 PY
 
 # 4. The models by pinned revision (wenart2/paint/models.py) into HF_HOME. local_snapshot looks in the cache first.
-step "4/6 models into $HF_HOME (about 40 GB the first time)"
+step "4/6 Z-Image and its ControlNet into $HF_HOME (about 40 GB the first time)"
 HF_HUB_OFFLINE=0 "$VENV/bin/python" - <<'PY'
 from wenart2.hfcache import local_snapshot
 from wenart2.paint import models as M
@@ -69,30 +74,40 @@ if missing:
 print(f"[pod_start]   {M.BASE['repo']}@{M.BASE['revision'][:12]} and {M.CONTROLNET['repo']}@{M.CONTROLNET['revision'][:12]} ready")
 PY
 
-# 5. FLUX.2 klein 4B (about 16 GB): the same venv, when the pinned diffusers has Flux2KleinPipeline (0.37.0 and later;
-#    the pin is 0.40.0). Else no download, and a note that GET /ready shows under notes.klein.
-step "5/6 FLUX.2 klein 4B: does the pinned diffusers have it"
-export WENART2_KLEIN_NOTE=$ROOT/klein_note.txt
-rm -f "$WENART2_KLEIN_NOTE"
-KLEIN_OK=
-if "$VENV/bin/python" -c 'from diffusers import Flux2KleinPipeline' 2>/dev/null; then
-  KLEIN_OK=1
-else
-  echo "klein is off: the pinned diffusers has no Flux2KleinPipeline (needs 0.37.0 or later)" > "$WENART2_KLEIN_NOTE"
-  step "klein: $(cat "$WENART2_KLEIN_NOTE")"
-fi
+# 5. The edit models (klein 4B about 16 GB, Qwen-Image-Edit-2511 58 GB, FLUX.2 dev 113 GB): the same venv, each only when the
+#    pinned diffusers has its pipeline class (versions in wenart2/paint/models.py). Else no download, and a note that
+#    GET /ready shows under notes.<model>. FLUX.2 dev is gated: it is downloaded only when HF_TOKEN is set (a cached
+#    copy is used without it; otherwise the server answers "not available: gated, needs HF_TOKEN or a cached copy").
+step "5/6 edit models: which pipelines does the pinned diffusers have"
+export WENART2_KLEIN_NOTE=$ROOT/klein_note.txt WENART2_QWEN_NOTE=$ROOT/qwen_note.txt WENART2_FLUX2DEV_NOTE=$ROOT/flux2dev_note.txt
+rm -f "$WENART2_KLEIN_NOTE" "$WENART2_QWEN_NOTE" "$WENART2_FLUX2DEV_NOTE"
+JOBS=
+for spec in klein:Flux2KleinPipeline:0.37.0 qwen:QwenImageEditPlusPipeline:0.36.0 flux2dev:Flux2Pipeline:0.36.0; do
+  IFS=: read -r name cls minv <<< "$spec"
+  if "$VENV/bin/python" -c "from diffusers import $cls" 2>/dev/null; then
+    JOBS="$JOBS $name"
+  else
+    echo "$name is off: the pinned diffusers has no $cls (needs $minv or later)" > "$ROOT/${name}_note.txt"
+    step "$name: $(cat "$ROOT/${name}_note.txt")"
+  fi
+done
+if [ -z "${HF_TOKEN:-}" ]; then step "no HF_TOKEN: FLUX.2 dev is not downloaded (a cached copy would still be used)"; fi
+export WENART2_JOBS="${JOBS# }"
 
-# 6. The server: Z-Image loads in a thread, GET /ready says when. Offline from here on. Klein's snapshot is fetched in
-#    the background once the server answers and Z-Image is loaded, so Z-Image is ready first (and online for that job).
-if [ -n "$KLEIN_OK" ]; then
-  step "klein download starts in the background once Z-Image is loaded"
+# 6. The server: Z-Image loads in a thread, GET /ready says when. Offline from here on. The edit models' snapshots are
+#    fetched one after the other in the background once the server answers and Z-Image is loaded, so Z-Image is ready
+#    first (this job is the only one online). Each model has a note ("downloading in the background") until its files are
+#    complete; a failed download leaves its error in the note and the next model goes on. The token is never printed.
+if [ -n "$WENART2_JOBS" ]; then
+  step "downloads of: $WENART2_JOBS start in the background once Z-Image is loaded"
   (
-    HF_HUB_OFFLINE=0 "$VENV/bin/python" - <<'PY' || echo "[pod_start] klein download did not finish (see $WENART2_KLEIN_NOTE)"
+    HF_HUB_OFFLINE=0 "$VENV/bin/python" - <<'PY' || echo "[pod_start] a model download did not finish (see the notes in GET /ready)"
 import json, os, time, urllib.request
 from pathlib import Path
-from wenart2.hfcache import local_snapshot
+from huggingface_hub import snapshot_download
 from wenart2.paint import models as M
-note = Path(os.environ["WENART2_KLEIN_NOTE"])
+from wenart2.paint.edit import snapshot_complete
+SPEC = {"klein": M.KLEIN, "qwen": M.QWEN, "flux2dev": M.FLUX2_DEV}
 req = urllib.request.Request("http://127.0.0.1:8001/ready")
 if os.environ.get("WENART2_PAINT_TOKEN"):
     req.add_header("Authorization", "Bearer " + os.environ["WENART2_PAINT_TOKEN"])
@@ -105,13 +120,20 @@ for _ in range(480):                                   # up to 2 hours
     except OSError:
         pass
     time.sleep(15)
-try:
-    path = local_snapshot(M.KLEIN["repo"], M.KLEIN["revision"], M.KLEIN["allow_patterns"])
-    assert (path / "model_index.json").is_file()
-    print(f"[pod_start]   {M.KLEIN['repo']}@{M.KLEIN['revision'][:12]} ready")
-except Exception as exc:  # noqa: BLE001
-    note.write_text(f"klein download failed: {type(exc).__name__}: {exc}\n", encoding="utf-8")
-    raise
+for name in os.environ["WENART2_JOBS"].split():
+    spec, note = SPEC[name], Path(os.environ[f"WENART2_{name.upper()}_NOTE"])
+    if spec.get("gated") and not os.environ.get("HF_TOKEN"):
+        continue                                       # only a cached copy can serve it; the server says so
+    note.write_text(f"{name} is downloading in the background\n", encoding="utf-8")
+    try:
+        path = Path(snapshot_download(spec["repo"], revision=spec["revision"], allow_patterns=spec["allow_patterns"]))
+        assert (path / "model_index.json").is_file()
+        assert name == "klein" or snapshot_complete(path), "some files are missing"
+        note.unlink(missing_ok=True)
+        print(f"[pod_start]   {spec['repo']}@{spec['revision'][:12]} ready")
+    except Exception as exc:  # noqa: BLE001
+        note.write_text(f"{name} download failed: {type(exc).__name__}: {exc}\n", encoding="utf-8")
+        print(f"[pod_start]   {name} download failed: {type(exc).__name__}")
 PY
   ) &
 fi

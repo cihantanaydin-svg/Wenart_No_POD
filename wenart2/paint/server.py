@@ -1,16 +1,22 @@
 """The paint server (runs on the GPU pod; scripts/pod_start.sh starts it). Standard library HTTP, 127.0.0.1:8001.
 
   GET  /ready  -> {"loaded", "gpu", "vram_gb", "error", "active", "models": {name: {"downloaded", "loaded", "error"}},
-                   "notes": {name: text}}   ("loaded" is Z-Image, as before; "active" is the model on the GPU)
+                   "notes": {name: text}}   ("loaded" is Z-Image, as before; "active" is the model on the GPU; a model
+                   that cannot be served has its reason in "error", for example "not available: gated, needs HF_TOKEN
+                   or a cached copy")
   POST /paint  JSON {model, prompt, control_png, steps, seed, width, height, ...} (the PNGs base64) -> PNG bytes, the
                meta as JSON in the header X-Meta. model "zimage" (default) also takes init_png, strength,
-               control_scale (steps default 8). model "klein" takes ref_pngs (a list of style references) and
-               guidance (steps default 4, guidance 1.0); control_png is its guide image.
-  A bad request gets 400 {"error"}; the models still loading 503; a wrong token 401; a paint that fails 500.
+               control_scale (steps default 8). The edit models "klein", "qwen" and "flux2dev" take ref_pngs (a list
+               of style references) and guidance; control_png is their guide image; steps and guidance default to
+               models.EDIT (klein 4 / 1.0, qwen 40 / 4.0, flux2dev 28 / 4.0).
+  A bad request gets 400 {"error"}; the models still loading 503; a model that is not available (not downloaded,
+  gated without a token, GPU too small) 503 {"error": "not available: ..."}; a wrong token 401; a failed paint 500.
 
-Z-Image loads in a thread at start; klein on its first request. One model sits on the GPU: the other is parked on the
-CPU first. If the file in WENART2_KLEIN_NOTE exists, its text is shown under notes.klein. If the environment has WENART2_PAINT_TOKEN, every request needs
-``Authorization: Bearer <token>``. ``--fake`` serves a backend without torch (tests, a CPU check of the wiring).
+Z-Image loads in a thread at start; the others on their first request. One model sits on the GPU: the other is parked
+first (klein and Z-Image on the CPU; qwen and flux2dev are dropped, they are too big to wait in RAM). If the file in
+WENART2_KLEIN_NOTE / WENART2_QWEN_NOTE / WENART2_FLUX2DEV_NOTE exists, its text is shown under notes.<model>. If the
+environment has WENART2_PAINT_TOKEN, every request needs ``Authorization: Bearer <token>``. ``--fake`` serves backends
+without torch (tests, a CPU check of the wiring).
 """
 from __future__ import annotations
 
@@ -28,11 +34,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from wenart2.paint.klein import MAX_IMAGES as MAX_KLEIN_IMAGES
+from wenart2.paint import models as M
+from wenart2.paint.edit import ModelUnavailable
 
 MAX_BODY = 256 * 2 ** 20
 MAX_SIDE = 2560
-MODELS = ("zimage", "klein")
+MODELS = ("zimage", *M.EDIT_MODELS)
 
 
 class FakeBackend:
@@ -76,6 +83,32 @@ class FakeKleinBackend(FakeBackend):
                        axis=0)
         return mean.astype(np.uint8), {"backend": "fake-klein", "images": len(images), "width": width,
                                        "height": height, "steps": steps, "guidance": guidance, "seed": seed}
+
+
+class FakeEditBackend(FakeKleinBackend):
+    """No torch: like FakeKleinBackend for qwen and flux2dev; ``reason`` makes the model unavailable."""
+    drops_on_park = True
+
+    def __init__(self, name: str, reason: str | None = None):
+        super().__init__()
+        self.name, self.reason = name, reason
+
+    def unavailable(self):
+        return self.reason
+
+    def downloaded(self) -> bool:
+        return self.reason is None
+
+    def load(self) -> None:
+        if self.reason:
+            raise ModelUnavailable(self.reason)
+        super().load()
+
+    def paint(self, images, prompt, *, steps=None, guidance=None, seed=0, width, height):
+        steps = M.EDIT[self.name]["steps"] if steps is None else steps
+        guidance = M.EDIT[self.name]["guidance"] if guidance is None else guidance
+        img, meta = super().paint(images, prompt, steps=steps, guidance=guidance, seed=seed, width=width, height=height)
+        return img, {**meta, "backend": f"fake-{self.name}"}
 
 
 class BadRequest(ValueError):
@@ -124,19 +157,20 @@ def parse_request(body: bytes) -> dict:
     control = _png("control_png", req.get("control_png"), required=True)
     common = {"model": model, "prompt": prompt, "width": width, "height": height,
               "seed": _number(req, "seed", 0, int, 0, 2 ** 63 - 1)}
-    if model == "klein":
+    if model in M.EDIT_MODELS:
+        edit = M.EDIT[model]
         for key in ("init_png", "strength", "control_scale"):
             if req.get(key) is not None:
-                raise BadRequest(f"{key} is not used by model klein")
+                raise BadRequest(f"{key} is not used by model {model}")
         refs = req.get("ref_pngs") or []
-        if not isinstance(refs, list) or len(refs) + 1 > MAX_KLEIN_IMAGES:
-            raise BadRequest(f"ref_pngs must be a list of at most {MAX_KLEIN_IMAGES - 1} base64 PNGs")
+        if not isinstance(refs, list) or len(refs) + 1 > edit["max_images"]:
+            raise BadRequest(f"ref_pngs must be a list of at most {edit['max_images'] - 1} base64 PNGs")
         images = [control] + [_png(f"ref_pngs[{i}]", r, required=True) for i, r in enumerate(refs)]
-        return {**common, "images": images, "steps": _number(req, "steps", 4, int, 1, 50),
-                "guidance": _number(req, "guidance", 1.0, float, 0.0, 20.0)}
+        return {**common, "images": images, "steps": _number(req, "steps", edit["steps"], int, 1, 50),
+                "guidance": _number(req, "guidance", edit["guidance"], float, 0.0, 20.0)}
     for key in ("ref_pngs", "guidance"):
         if req.get(key):
-            raise BadRequest(f"{key} is only used by model klein")
+            raise BadRequest(f"{key} is only used by the edit models ({', '.join(M.EDIT_MODELS)})")
     return {**common, "control": control, "init": _png("init_png", req.get("init_png")),
             "strength": _number(req, "strength", 1.0, float, 0.01, 1.0),
             "control_scale": _number(req, "control_scale", 0.9, float, 0.0, 2.0),
@@ -146,10 +180,11 @@ def parse_request(body: bytes) -> dict:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, backend, token=None, klein=None, klein_note_file=None):
+    def __init__(self, addr, backend, token=None, klein=None, klein_note_file=None, extra=None, note_files=None):
+        """``extra``: more edit backends by name (qwen, flux2dev); ``note_files``: model name -> note file."""
         super().__init__(addr, Handler)
-        self.backends = {"zimage": backend, **({"klein": klein} if klein is not None else {})}
-        self.token, self.klein_note_file = token, klein_note_file
+        self.backends = {"zimage": backend, **({"klein": klein} if klein is not None else {}), **(extra or {})}
+        self.token, self.klein_note_file, self.note_files = token, klein_note_file, dict(note_files or {})
         self.loaded, self.error = False, None     # Z-Image, loaded in a thread at start
         self.on_gpu = None                        # the model on the GPU now
         self.seen = set()                         # models loaded at least once (the rest are parked on the CPU)
@@ -182,8 +217,14 @@ class Server(ThreadingHTTPServer):
         be = self.backends[name]
         if self.on_gpu == name:
             return be
+        reason = None if name in self.seen else getattr(be, "unavailable", lambda: None)()
+        if reason:                                # before the model on the GPU is parked: it keeps working
+            raise ModelUnavailable(reason)
         if self.on_gpu is not None:
-            self.backends[self.on_gpu].park()
+            old = self.backends[self.on_gpu]
+            old.park()
+            if getattr(old, "drops_on_park", False):
+                self.seen.discard(self.on_gpu)    # out of memory: loaded again when it is asked for
             self.on_gpu = None
         try:
             if name in self.seen:
@@ -191,6 +232,9 @@ class Server(ThreadingHTTPServer):
             else:
                 be.load()
                 self.seen.add(name)
+        except ModelUnavailable as exc:
+            self.errors[name] = str(exc)
+            raise
         except Exception as exc:  # noqa: BLE001 - /ready shows it
             self.errors[name] = f"{type(exc).__name__}: {exc}"
             raise
@@ -206,15 +250,24 @@ class Server(ThreadingHTTPServer):
             except Exception:  # noqa: BLE001 - /ready must answer
                 downloaded = None
             err = self.error if name == "zimage" else self.errors.get(name)
+            if err is None and name not in self.seen:
+                try:
+                    err = getattr(be, "unavailable", lambda: None)()
+                except Exception:  # noqa: BLE001 - /ready must answer
+                    err = None
             out[name] = {"downloaded": downloaded, "loaded": name in self.seen, "error": err}
         return out
 
     def notes(self) -> dict:
-        try:
-            text = Path(self.klein_note_file).read_text(encoding="utf-8").strip() if self.klein_note_file else ""
-        except OSError:
-            text = ""
-        return {"klein": text} if text else {}
+        out = {}
+        for name, path in {"klein": self.klein_note_file, **self.note_files}.items():
+            try:
+                text = Path(path).read_text(encoding="utf-8").strip() if path else ""
+            except OSError:
+                text = ""
+            if text:
+                out[name] = text
+        return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -280,10 +333,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with s.gpu_lock:
                 be = s.activate(name)
-                if name == "klein":
+                if name in M.EDIT_MODELS:
                     img, meta = be.paint(args.pop("images"), prompt, **args)
                 else:
                     img, meta = be.paint(args.pop("control"), prompt, **args)
+        except ModelUnavailable as exc:           # the other models keep working
+            return self._json(503, {"error": str(exc)})
         except ValueError as exc:                 # e.g. a strength that leaves no denoising step
             return self._json(400, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
@@ -301,12 +356,17 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     if a.fake:
         backend, klein = FakeBackend(), FakeKleinBackend()
+        extra = {"qwen": FakeEditBackend("qwen"), "flux2dev": FakeEditBackend("flux2dev")}
     else:
+        from wenart2.paint.flux2dev import Flux2DevBackend
         from wenart2.paint.klein import KleinBackend
+        from wenart2.paint.qwen import QwenBackend
         from wenart2.paint.zimage import ZImageBackend
         backend, klein = ZImageBackend(), KleinBackend()
+        extra = {"qwen": QwenBackend(), "flux2dev": Flux2DevBackend()}
+    notes = {"qwen": os.environ.get("WENART2_QWEN_NOTE"), "flux2dev": os.environ.get("WENART2_FLUX2DEV_NOTE")}
     server = Server((a.host, a.port), backend, os.environ.get("WENART2_PAINT_TOKEN") or None, klein,
-                    os.environ.get("WENART2_KLEIN_NOTE"))
+                    os.environ.get("WENART2_KLEIN_NOTE"), extra, notes)
     server.start_loading()
     print(f"[paint] listening on {a.host}:{server.server_address[1]}, loading the models in a thread", flush=True)
     server.serve_forever()
