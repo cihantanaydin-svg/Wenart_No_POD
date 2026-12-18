@@ -126,6 +126,35 @@ def _storey_dims(brief, si, st, ingest_dir, cache, out):
             report(k, drawn, tx["handle"], [pt], "text")
 
 
+def item_key(m):
+    """The item a mismatch is about, as [type, storey, id]; the reader answers once per item."""
+    k = m["kind"]
+    if k in ("dimension", "area"):
+        return ["room", m["storey"], m["room"]]
+    if k == "opening_width":
+        return ["opening", m["storey"], m["opening"]]
+    if k == "storey_height":
+        return ["storey", m["storey"], ""]
+    return ["facade", m["storey"], m["side"]]
+
+
+def settle(mism, read_dir):
+    """Split the mismatches by `<read dir>/second_look.json`: those whose item the reader last answered "kept" or
+    "drawing_disagrees" are settled (with the verdict), the rest stay open. A later answer replaces an earlier one."""
+    f = Path(read_dir) / "second_look.json"
+    last = {}
+    for v in (json.loads(f.read_text(encoding="utf-8")) if f.exists() else []):
+        last[tuple(v["key"])] = v
+    open_, settled = [], []
+    for m in mism:
+        v = last.get(tuple(item_key(m)))
+        if v and v["verdict"] in ("kept", "drawing_disagrees"):
+            settled.append({**m, "verdict": v["verdict"], "reason": v.get("reason"), "answer": v["id"]})
+        else:
+            open_.append(m)
+    return open_, settled
+
+
 def compare(brief, ingest_dir):
     unit_m = brief["unit_m"]
     rooms, mism, cache = [], [], {}

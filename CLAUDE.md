@@ -56,6 +56,8 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2.ingest golden/<p>/<file>.dwg --out out/<p>/ingest        # sheets, PNGs, tiles, index
     # readers (subagents): prompts in wenart2/read/, outputs out/<p>/read/set.json, plan_<sheet>.json, vertical.json
     python3 -m wenart2.check out/<p>/ingest out/<p>/read --out out/<p>/check     # brief.json, check.json, mismatches.json
+    python3 -m wenart2.check packets out/<p>/ingest out/<p>/check --out out/<p>/second   # readers answer <id>.answer.json (prompt_second_look.md)
+    python3 -m wenart2.check apply out/<p>/read out/<p>/second                          # then run check again
     python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --exterior --interior "<storey>/<room id>"
     python3 scripts/pod.py up --purpose "..." --max-minutes 120 --max-usd 5 --min-vram 32 && python3 scripts/pod.py deploy
     python3 -m wenart2.paint --guide out/<p>/build/views/<view> --prompt "..." --control lines --control-scale 1.0 --out r.png
