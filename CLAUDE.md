@@ -51,6 +51,22 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
 - Blind judging: images named A and B in random order; two judges, both orders each; a side wins with 3 of 4
   votes, anything else is a tie. The orchestrator never judges a pair.
 
+## How to run one project by hand (until `python -m wenart2 run` exists)
+
+    python3 -m wenart2.ingest golden/<p>/<file>.dwg --out out/<p>/ingest        # sheets, PNGs, tiles, index
+    # readers (subagents): prompts in wenart2/read/, outputs out/<p>/read/set.json, plan_<sheet>.json, vertical.json
+    python3 -m wenart2.check out/<p>/ingest out/<p>/read --out out/<p>/check     # brief.json, check.json, mismatches.json
+    python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --exterior --interior "<storey>/<room id>"
+    python3 scripts/pod.py up --purpose "..." --max-minutes 120 --max-usd 5 --min-vram 32 && python3 scripts/pod.py deploy
+    python3 -m wenart2.paint --guide out/<p>/build/views/<view> --prompt "..." --control lines --control-scale 1.0 --out r.png
+    python3 scripts/pod.py down                                                   # always; it writes the COSTS.md row
+    python3 -m wenart2.sheet --title "..." --out results/<step>/<name>.png "drawing=..." "guide=..." "v2=..." "v1=..."
+
+Found in Step 1: line control at scale 1.0 holds geometry and lets the model furnish; depth control and starting
+from clay do not help; name the windows in the prompt or a rectangle on a wall may become a picture. The reader
+writes its JSON to one file (tools Read, Write). Plans of one set are stacked on a shared axis crossing (`anchor`).
+This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
+
 ## Where things are
 
 `golden/<project>/` the golden set (DWG, truth, v1 renders) · `out/` run outputs (git-ignored) ·
