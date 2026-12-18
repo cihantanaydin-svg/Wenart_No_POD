@@ -1,6 +1,7 @@
 """The inspector's reading of extras (read/extras.json, in elevation coordinates) as plan solids (brief["extras"]).
-An item stands on the wall the elevation shows: its along range comes from the sheet x, its front face is the wall's depth plus `out`,
-its back is `back` (or a plain guess), and its outline is turned into the plan frame recipe.build maps with zero shift."""
+An item stands on the wall the elevation shows: its along range comes from the sheet x. Its depth comes from `depth` (its x range on
+a neighbouring elevation: both faces are then measured, no wall needed) or else from the wall's depth plus `out` and `back` (or a
+plain guess). Its outline is turned into the plan frame recipe.build maps with zero shift."""
 from __future__ import annotations
 
 import json
@@ -19,6 +20,28 @@ def _footprint(model, z0):
     return next((s["footprint"] for s in reversed(fps) if s["level"] <= z0 + 1e-6), fps[0]["footprint"]) if fps else None
 
 
+def _depth_range(brief, report, it, m, model):
+    """(near, far, None) the world depths, along m.n, of the item's `depth` x range on a neighbouring elevation, or (None, None, why)."""
+    d = it.get("depth")
+    if not d:
+        return None, None, None
+    ds = d.get("sheet") if isinstance(d, dict) else None
+    sh = next((s for s in brief.get("sheets", []) if s["id"] == ds), None)
+    listed = any(x.get("sheet") == ds for x in (brief.get("facade") or {}).get("sides", []))
+    why = f"{it.get('id')}: depth sheet {ds} is not a fitted elevation with a zero level"
+    if ds not in (report.get("sides") or {}) or sh is None or sh.get("zero_y") is None or not listed or len(d.get("x") or []) != 2:
+        return None, None, why
+    md = SideMap(brief, {"facade": report}, ds, model.origin)
+    if abs(float(md.t @ m.n)) < 0.7:
+        return None, None, f"{it.get('id')}: depth sheet {ds} is not a neighbouring side of {it.get('sheet')}"
+    al = md.sheet_to_side(np.array([float(x) for x in d["x"]]), md.zero_y)[0]
+    wx, wy = md.side_to_world_xy(al, np.zeros_like(al))
+    d0, d1 = sorted(float(v) for v in m.depth(wx, wy))
+    if d1 - d0 < 0.05:
+        return None, None, f"{it.get('id')}: depth range on {ds} is empty"
+    return d0, d1, None
+
+
 def _one(brief, report, it, model):
     sheet = it.get("sheet")
     info = (report.get("sides") or {}).get(sheet)
@@ -32,16 +55,21 @@ def _one(brief, report, it, model):
     a0, a1 = sorted(float(m.sheet_to_side(x, sh["zero_y"])[0]) for x in it["x"])
     pts = np.array(fp.exterior.coords)[:-1]
     along = np.array([float(m.world_to_side(x, y, 0)[0]) for x, y in pts])
-    depth = m.depth(pts[:, 0], pts[:, 1])
-    inside = (along >= a0) & (along <= a1)
-    dw = float((depth[inside] if inside.any() else depth).max())
-    out = float(it.get("out") or 0.0)
-    df, kind = dw + out, it["kind"]
-    back = it.get("back")
-    if back is None:
-        c = fp.centroid
-        back = {"box": out if out > 0 else BOX_BACK, "lean_to": out if out > 0 else LEAN_BACK,
-                "gable": max(GABLE_MIN, df - float(m.depth(c.x, c.y)))}[kind]
+    kind = it["kind"]
+    d0, d1, note = _depth_range(brief, report, it, m, model)
+    if d0 is not None:
+        df, back = d1, d1 - d0
+    else:
+        dep = m.depth(pts[:, 0], pts[:, 1])
+        inside = (along >= a0) & (along <= a1)
+        dw = float((dep[inside] if inside.any() else dep).max())
+        out = float(it.get("out") or 0.0)
+        df = dw + out
+        back = it.get("back")
+        if back is None:
+            c = fp.centroid
+            back = {"box": out if out > 0 else BOX_BACK, "lean_to": out if out > 0 else LEAN_BACK,
+                    "gable": max(GABLE_MIN, df - float(m.depth(c.x, c.y)))}[kind]
     corner = lambda al, d: np.array([float(v) for v in m.side_to_world_xy(al, d)])  # noqa: E731
     to_plan = lambda p: [round(float(v), 3) for v in (p + np.array(model.origin)) / m.unit_m]  # noqa: E731
     ring = [corner(a0, df), corner(a1, df), corner(a1, df - back), corner(a0, df - back)]
@@ -62,7 +90,7 @@ def _one(brief, report, it, model):
         if it.get(k) is not None:
             r[k] = it[k]
     r["by"] = it.get("by") or "model"
-    return r, None
+    return r, note
 
 
 def convert(brief, check_facade_report, read_dir):
@@ -80,6 +108,6 @@ def convert(brief, check_facade_report, read_dir):
         r, note = _one(brief, check_facade_report, it, model)
         if r:
             out.append(r)
-        else:
+        if note:
             notes.append(note)
     return out, notes
