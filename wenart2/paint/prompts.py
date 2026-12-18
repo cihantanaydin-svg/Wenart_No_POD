@@ -39,7 +39,9 @@ ONLY_DRAWN = "only the windows, doors and balconies that are drawn; plain walls 
 ROOFS = {"flat": "a flat roof", "terrace": "a roof terrace with a parapet", "gable": "a gable roof", "hip": "a hip roof",
          "shed": "a single-pitch roof", "mansard": "a mansard roof", "barrel": "a barrel-vaulted roof"}
 RAILINGS = {"solid": "solid parapets", "glass": "glass railings", "bars": "metal bar railings"}
-SHAPES = (("arch", "arched windows"), ("round", "small round windows"), ("pointed_arch", "a tall pointed-arch glass panel"))
+SHAPES = (("arch", "arched windows"), ("round", "small round windows"), ("pointed_arch", "pointed-arch windows"),
+          ("tall_pointed_arch", "a tall pointed-arch glass panel"))
+TALL_M = 4.0      # an opening this high (or one that spans storeys) is a tall panel, not a window
 NUMBER = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
 WIDE, SMALL = 1.8, 0.8   # m: a window at least this wide is "wide", under SMALL is "small"
 AT_GRADE = 0.6           # m: the lowest storey is a street-level storey when its floor is this close to the ground
@@ -185,9 +187,14 @@ def _shop(model: Model, brief: dict) -> bool:
 
 def _shapes(model: Model, brief: dict) -> list[str]:
     names = {s["name"] for s in _above(model)}
-    found = {o.get("shape") for s in _plans(brief) if s["name"] in names for o in s.get("openings") or [] if "out" in (o.get("rooms") or [])}
+
+    def shape(o):
+        tall = (o.get("spans") or 1) > 1 or (o.get("height") or 0) >= TALL_M
+        return "tall_pointed_arch" if o.get("shape") == "pointed_arch" and tall else o.get("shape")
+
+    found = {shape(o) for s in _plans(brief) if s["name"] in names for o in s.get("openings") or [] if "out" in (o.get("rooms") or [])}
     for side in (brief.get("facade") or {}).get("sides") or []:
-        found |= {o.get("shape") for o in side["openings"] if o["storey"] in names}
+        found |= {shape(o) for o in side["openings"] if o["storey"] in names}
     return [text for key, text in SHAPES if key in found]
 
 
