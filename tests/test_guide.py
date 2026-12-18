@@ -87,7 +87,9 @@ def test_exterior_lines_have_no_band_at_the_horizon(rendered):
     from PIL import Image
     _, views, _ = rendered
     lines = np.asarray(Image.open(Path(views[1]["folder"]) / "lines.png").convert("L"))
-    dark = (lines < 128).mean(axis=1) > 0.3  # rows that are mostly black: a band, not the house's outline
+    # rows with a long black run: the horizon line beside the building (the building now fills most of the width,
+    # so the horizon covers well under a third of a row); a band would be many such rows in a run
+    dark = (lines < 128).mean(axis=1) > 0.12
     run = best = 0
     for d in dark:
         run = run + 1 if d else 0
