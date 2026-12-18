@@ -11,8 +11,13 @@
         The reader writes `<id>.answer.json` = {"id", "verdict": corrected | kept | drawing_disagrees, "item", "reason"}
         for each packet. `corrected` items go back into the plan_<sheet>.json or vertical.json they came from;
         every verdict is appended to `<read dir>/second_look.json`, which the next check reads (compare.settle).
+        In a facade answer an entry without `index` (elevation) or with an `id` not on the plan (plan) is added; an
+        entry `{"index": n, "delete": true}` or `{"id": "...", "delete": true}` is removed. Indices mean the positions
+        the packet showed: replacements first, then deletions from the highest index down, then additions at the end.
+        An answer file already applied (same bytes, noted in second_look.json) is skipped, so a second run changes nothing.
 """
 import argparse
+import hashlib
 import json
 import re
 import unicodedata
@@ -271,16 +276,56 @@ def _plan_file(read_dir, storey, sheet):
     return None, None
 
 
-def _put_plan(read_dir, part, storey, sheet, item):
+def _put_plan(read_dir, part, storey, sheet, item, add=False, delete=False):
+    """Replace the item with the same id in the storey's plan file; `delete` removes it, `add` appends it when it is not there."""
     f, p = _plan_file(read_dir, storey, sheet)
     if p is None:
         return f"no plan file for storey {storey!r}"
-    for k, old in enumerate(p.get(part, [])):
+    rows = p.setdefault(part, [])
+    for k, old in enumerate(rows):
         if old.get("id") == item.get("id"):
-            p[part][k] = item
+            if delete:
+                del rows[k]
+            else:
+                rows[k] = item
             _dump(f, p)
             return None
+    if add and not delete:
+        rows.append(item)
+        _dump(f, p)
+        return None
     return f"{part} id {item.get('id')!r} is not in {f.name}"
+
+
+def _put_elevation(side, entries):
+    """Replacements by index, then deletions from the highest index down, then additions. Returns notes."""
+    notes, rows = [], side["openings"] if side else []
+    n = len(rows)
+    ok = lambda i: isinstance(i, int) and 0 <= i < n
+    for e in entries:
+        i = e.get("index")
+        if i is not None and not e.get("delete"):
+            if ok(i):
+                rows[i] = {k: x for k, x in e.items() if k not in ("index", "delete")}
+            else:
+                notes.append(f"elevation opening {i} not in vertical.json")
+    dels = sorted({e["index"] for e in entries if e.get("delete") and e.get("index") is not None}, reverse=True)
+    for i in dels:
+        if ok(i):
+            del rows[i]
+        else:
+            notes.append(f"elevation opening {i} not in vertical.json")
+    for e in entries:
+        if e.get("index") is None:
+            if e.get("delete"):
+                notes.append("elevation delete without an index")
+            elif side is None or not e.get("storey"):
+                notes.append("elevation opening to add has no storey" if side is not None else "no side in vertical.json to add to")
+            else:
+                new = {k: x for k, x in e.items() if k != "delete"}
+                if new not in rows:                          # an answer half applied before is not added twice
+                    rows.append(new)
+    return notes
 
 
 def _apply_one(read_dir, packet, a):
@@ -301,15 +346,12 @@ def _apply_one(read_dir, packet, a):
         row.update({k: x for k, x in item.items() if k != "name"})
     else:
         side = next((s for s in (v.get("facade") or {}).get("sides", []) if s.get("side") == t["side"]), None)
-        for e in item.get("elevation_openings", []):
-            idx = e.get("index")
-            if side is None or idx is None or idx >= len(side["openings"]):
-                notes.append(f"elevation opening {idx} not in vertical.json")
-            else:
-                side["openings"][idx] = {k: x for k, x in e.items() if k != "index"}
+        notes += _put_elevation(side, [e for e in item.get("elevation_openings", []) if isinstance(e, dict)])
         for op in item.get("plan_openings", []):
-            where = t["plan"].get(op.get("id"))
-            n = _put_plan(read_dir, "openings", where["storey"], where["sheet"], op) if where else f"plan opening {op.get('id')!r} was not in the packet"
+            if not isinstance(op, dict):
+                continue
+            where = t["plan"].get(op.get("id")) or {"storey": t["storey"], "sheet": next(iter(t["plan"].values()), {}).get("sheet")}
+            n = _put_plan(read_dir, "openings", where["storey"], where["sheet"], op, add=True, delete=bool(op.get("delete")))
             if n:
                 notes.append(n)
     _dump(vf, v)
@@ -326,11 +368,15 @@ def apply(read_dir, answers_dir, packets_dir=None):
         if pk is None or a.get("verdict") not in VERDICTS:
             results.append({"id": a.get("id") if isinstance(a, dict) else f.name, "verdict": None, "note": "no packet or unknown verdict; skipped"})
             continue
+        digest = hashlib.sha1(f.read_bytes()).hexdigest()[:12]
+        if any(x.get("id") == a["id"] and x.get("answer") == digest for x in log):      # this very answer was applied before
+            results.append({"id": a["id"], "verdict": a["verdict"], "note": None, "already": True})
+            continue
         note = _apply_one(read, pk, a) if a["verdict"] == "corrected" else None
         t = pk["targets"][0]
         key = [{"rooms": "room", "openings": "opening"}.get(t["part"], t["part"]), t["storey"], t.get("id") or t.get("side") or ""]
         if not note:
-            log.append({"id": a["id"], "key": key, "verdict": a["verdict"], "reason": a.get("reason")})
+            log.append({"id": a["id"], "key": key, "verdict": a["verdict"], "reason": a.get("reason"), "answer": digest})
         results.append({"id": a["id"], "verdict": a["verdict"], "note": note})
     _dump(read / "second_look.json", log)
     return results
@@ -355,5 +401,5 @@ def main(argv):
         return 0
     res = apply(a.read, a.answers, a.packets)
     for r in res:
-        print(f"{r['id']}: {r['verdict']}" + (f" ({r['note']})" if r["note"] else ""))
+        print(f"{r['id']}: {r['verdict']}" + (f" ({r['note']})" if r["note"] else " (already applied, skipped)" if r.get("already") else ""))
     return 0 if all(not r["note"] for r in res) else 1

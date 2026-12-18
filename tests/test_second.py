@@ -148,3 +148,68 @@ def test_command_line(tmp_path, capsys):
     assert "3 packets" in capsys.readouterr().out
     answer(tmp_path / "pk", "s01_opening_ZEMIN-KAT_o1", "kept")
     assert check_main.main(["apply", str(tmp_path / "read"), str(tmp_path / "pk")]) == 0
+
+
+# ---------------------------------------------------------------- add and delete in a facade answer
+
+def facade_dirs(tmp):
+    """A read folder with a vertical.json (south side, three openings) and a plan file with two openings, and one facade packet."""
+    read, pk = tmp / "read", tmp / "pk"
+    read.mkdir()
+    pk.mkdir()
+    op = lambda x: {"storey": "ZEMİN KAT", "kind": "window", "x": x, "width": 1.0, "height": 1.2, "sill": 0.9, "shape": "rect"}
+    (read / "vertical.json").write_text(json.dumps({"storeys": [], "facade": {"sides": [{"side": "south", "sheet": "s04", "openings": [op(10), op(20), op(30)]}]}}))
+    (read / "plan_s01.json").write_text(json.dumps({"sheet": "s01", "storey": "ZEMİN KAT", "rooms": [],
+                                                    "openings": [{"id": "w1", "at": [[0, 0], [1, 0]]}, {"id": "w2", "at": [[2, 0], [3, 0]]}]}))
+    packet = {"id": "s04_facade_ZEMIN-KAT_south", "sheet": "s04", "storey": "ZEMİN KAT",
+              "targets": [{"part": "facade", "side": "south", "storey": "ZEMİN KAT", "plan": {"w1": {"storey": "ZEMİN KAT", "sheet": "s01"}}}]}
+    (pk / "s04_facade_ZEMIN-KAT_south.json").write_text(json.dumps(packet))
+    return read, pk, packet["id"]
+
+
+def xs(read):
+    return [o["x"] for o in json.loads((read / "vertical.json").read_text())["facade"]["sides"][0]["openings"]]
+
+
+def test_facade_answer_adds_an_elevation_opening_and_twice_adds_once(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    new = {"storey": "ZEMİN KAT", "kind": "door", "x": 40, "width": 1.0}
+    answer(pk, pid, "corrected", {"elevation_openings": [new]})
+    assert second.apply(read, pk) == [{"id": pid, "verdict": "corrected", "note": None}]
+    assert xs(read) == [10, 20, 30, 40]
+    res = second.apply(read, pk)                                    # the same answer again: skipped
+    assert res == [{"id": pid, "verdict": "corrected", "note": None, "already": True}] and xs(read) == [10, 20, 30, 40]
+    assert len(json.loads((read / "second_look.json").read_text())) == 1
+    # an answer half applied before (no log row) does not add the same opening again either
+    (read / "second_look.json").unlink()
+    second.apply(read, pk)
+    assert xs(read) == [10, 20, 30, 40]
+
+
+def test_add_without_a_storey_is_refused(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    answer(pk, pid, "corrected", {"elevation_openings": [{"kind": "door", "x": 40, "width": 1.0}]})
+    res = second.apply(read, pk)
+    assert "no storey" in res[0]["note"] and xs(read) == [10, 20, 30]
+
+
+def test_delete_with_a_replacement_in_the_same_answer_uses_the_packets_indices(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    ops = [{"index": 0, "delete": True}, {"index": 2, "storey": "ZEMİN KAT", "kind": "window", "x": 33, "width": 1.2},
+           {"index": 1, "delete": True}, {"storey": "ZEMİN KAT", "kind": "window", "x": 50, "width": 1.0}]
+    answer(pk, pid, "corrected", {"elevation_openings": ops})
+    assert second.apply(read, pk)[0]["note"] is None
+    assert xs(read) == [33, 50]                                     # #2 replaced by index 2, then #0 and #1 deleted, then the new one
+    answer(pk, pid, "corrected", {"elevation_openings": [{"index": 5, "delete": True}]})
+    assert "elevation opening 5" in second.apply(read, pk)[0]["note"] and xs(read) == [33, 50]
+
+
+def test_plan_openings_are_added_and_deleted(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    answer(pk, pid, "corrected", {"plan_openings": [{"id": "w3", "at": [[4, 0], [5, 0]]}, {"id": "w2", "delete": True},
+                                                    {"id": "w1", "at": [[0, 0], [1.2, 0]]}]})
+    assert second.apply(read, pk)[0]["note"] is None
+    ops = json.loads((read / "plan_s01.json").read_text())["openings"]
+    assert [o["id"] for o in ops] == ["w1", "w3"] and ops[0]["at"] == [[0, 0], [1.2, 0]]
+    answer(pk, pid, "corrected", {"plan_openings": [{"id": "gone", "delete": True}]})
+    assert "not in plan_s01.json" in second.apply(read, pk)[0]["note"]

@@ -31,6 +31,9 @@ For each packet write `<id>.answer.json` next to it:
 - storey: `{"level": ..., "height": ...}` in metres, from the level marks and the sections.
 - facade: `{"elevation_openings": [ {"index": <as in the packet>, "storey", "kind", "x", "width", ...} ],
   "plan_openings": [ <plan openings, same ids as in the packet> ]}`. Send only the entries you change.
+  To add an opening the brief lacks: an elevation entry without `index` (it must name its `storey`), or a plan entry
+  with a new `id`. To remove a misreading: `{"index": n, "delete": true}` or `{"id": "...", "delete": true}`.
+  `index` always means the position the packet showed. Say in `reason` why each added or deleted entry is needed.
 
 Rules: change only what the picture and the drawn numbers support. A mismatch is not proof that you were wrong:
 code measures your outline against the wall lines and dimensions, and a dimension can belong to something else.
