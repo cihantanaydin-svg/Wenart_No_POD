@@ -59,6 +59,34 @@ All rows are third party (search snippets); no vendor page could be opened. No p
 | BoxBrownie | DWG, vector PDF or image | 3D renders | a human service | from about $350 per render | about 2 weeks | https://www.boxbrownie.com/renders |
 | Finch, getfloorplan | nothing found | | | | | |
 
+## FLUX.2 klein 4B: confirmed on 2026-12-18
+
+Read on the official pages themselves (all **official**), for the paint bake-off against Z-Image-Turbo:
+
+- Repo `black-forest-labs/FLUX.2-klein-4B`, not gated. Pinned revision `e7b7dc27f91deacad38e78976d1f2b499d76a294`
+  (last modified 2026-02-24): https://huggingface.co/black-forest-labs/FLUX.2-klein-4B
+  (revision from https://huggingface.co/api/models/black-forest-labs/FLUX.2-klein-4B).
+- Licence Apache-2.0 (card header, card text "Fully open under Apache 2.0", and `LICENSE.md` in the repo). The 9B
+  sibling is non-commercial; the 4B is not. The card encourages inference filters for NSFW and protected content.
+- Pipeline class `Flux2KleinPipeline` (`model_index.json`; text encoder Qwen3, `is_distilled: true`). It is in
+  diffusers tag v0.37.0 and absent in v0.36.0, so 0.37.0 is the lowest version; the pod's pin 0.40.0 has it
+  (exported in `__init__.py`): https://github.com/huggingface/diffusers/blob/v0.40.0/src/diffusers/pipelines/flux2/pipeline_flux2_klein.py,
+  docs https://huggingface.co/docs/diffusers/api/pipelines/flux2. The card's own line is "pip install git+https://github.com/huggingface/diffusers.git" (no version named).
+- Input images: `pipe(image=<PIL image or a list of PIL images>, prompt=...)`. The card shows only a text-to-image
+  call; the multi-image form is from the pipeline source above (docstring and code). Each input is shrunk to at most
+  1024 x 1024 pixels of area and must be at least 64 px on a side with an aspect ratio of at most 8
+  (`Flux2ImageProcessor.check_image_input`). With no height/width the output takes the size of the (last) input.
+  The pages state no limit on the number of images; the source loops over any list.
+- Steps and guidance: the card example uses `num_inference_steps=4`, `guidance_scale=1.0`. For the distilled
+  checkpoint `guidance_scale` is ignored (the source logs a warning above 1.0); the pipeline default (50, 4.0) is for the base models.
+- Resolution: the card example is 1024 x 1024 ("1024 by default for the best results" in the source); height and
+  width are rounded to multiples of 16 (the source warns otherwise). No hard maximum is stated on either page.
+- VRAM: "fits in ~13GB VRAM", RTX 3090/4070 and above (card). The card example uses `enable_model_cpu_offload()`.
+  Files: transformer 7.75 GB, text encoder 8.04 GB, VAE 0.17 GB; the repo also holds a 7.75 GB single-file copy of the
+  transformer (`flux-2-klein-4b.safetensors`) that diffusers does not need.
+- Not stated by any official page: how well it keeps drawn geometry (no ControlNet; the guide image is only a
+  reference), and whether more than one style photo helps. Only a GPU run can show that.
+
 ## What matters
 
 - Bake-off candidates among open models: (a) Z-Image-Turbo + Fun ControlNet Union 2.1 (real depth, canny and scribble
