@@ -78,6 +78,13 @@ gives each its own picture, texts and segments. A set without axes stacks on a s
 stair core). Area texts are often wrong or round: the second look settles them as `drawing_disagrees` with the
 dimension chains, and the scoreboard counts those beside the misses. Elevation titles can contradict the north arrow:
 the check picks the wall by fit. Readers skip a mirrored flat's openings unless told; the second look adds them.
+Found in Step 3: a reader who sees its brief drawn over the sheet (`check overlay`, pass 5) finds what is missing.
+Exteriors: an edit model (klein) with the clay picture, the elevation sheets the camera faces as reference images and
+the reader's own words about each front paints the facade features the 3D model lacks; judges accept those and no
+plain render. The words matter more than the reference picture: name only what the reader saw. Interiors: judges
+took Qwen-Image-Edit over klein over Z-Image; Qwen is ten times slower and times out behind the pod proxy with
+references. The kept number ranks the models the other way round from the judges: do not pick a model by it.
+The RunPod volume's quota is full: v2 keeps models on the pod's own disk and writes nothing to the volume.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
