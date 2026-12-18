@@ -12,7 +12,8 @@ is the facade wall's outer face); and the snapped room is never further from its
 After a storey's rooms are snapped, a room whose overlap with another room grew, or one of whose edges now lies closer than
 CLOSE_M to an edge of another room where it did not before, goes back to its nearest-line snap (the area text no longer
 chooses); if it still overlaps more than as read, back to as read. So an area text never pulls an edge through a wall.
-A sheet the reader split into parts (s03b, s03c) has no segments file of its own: its parent's (s03) serves.
+A sheet the reader named that is no ingest sheet has its own segments file (index.json `derived`, made by
+`wenart2.ingest resheet`); an old folder without one uses the segments of the ingest sheet it is a part of (s03c -> s03).
 """
 import json
 import math
@@ -37,8 +38,8 @@ COS = math.cos(math.radians(ANGLE_DEG))
 
 
 class Sheet:
-    def __init__(self, ingest_dir, sheet):
-        z = np.load(Path(ingest_dir) / f"{sheet}.segments.npz")
+    def __init__(self, ingest_dir, sheet, file=None):
+        z = np.load(Path(ingest_dir) / (file or f"{sheet}.segments.npz"))
         self.seg = z["seg"]
         self.ent = z["seg_ent"]
         self.handle = z["ent_handle"]
@@ -292,7 +293,12 @@ def _add_handles(item, handles, sheet_id):
 
 
 def _sheet_of(ingest_dir, sid):
-    """The segments of sheet `sid`, or of its parent when the reader split it (s03c -> s03); None without any."""
+    """The segments of sheet `sid`: its derived sheet's, else the ingest sheet's, else its parent's when the reader split an
+    old folder (s03c -> s03); None without any."""
+    index = Path(ingest_dir) / "index.json"
+    for d in (json.loads(index.read_text(encoding="utf-8")).get("derived", []) if index.is_file() else []):
+        if d["id"] == sid and (Path(ingest_dir) / d["files"]["segments"]).exists():
+            return Sheet(ingest_dir, sid, d["files"]["segments"])
     for name in (sid, re.sub(r"(?<=\d)[a-z]+$", "", sid)):
         if (Path(ingest_dir) / f"{name}.segments.npz").exists():
             return Sheet(ingest_dir, name)
