@@ -169,6 +169,21 @@ def test_job_file_names_existing_absolute_paths(tmp_path, built):
     assert str(sil["silhouette"]["model_covers_drawing"]) in text and "JSON object and nothing else" in text
 
 
+def test_job_command_writes_the_given_answer_path(tmp_path, built):
+    root = write_project(tmp_path, built, drawn_box(0.0, 10.0))
+    ingest = root / "ingest"
+    (ingest / "e1.json").write_text("{}")
+    Image.new("RGB", (4, 4)).save(ingest / "e1.png")
+    (ingest / "e1_tiles").mkdir()
+    insp = tmp_path / "inspect"
+    el.run(root / "build", root / "check", ingest, insp)
+    job, answer = tmp_path / "read" / "jobs" / "extras.md", tmp_path / "read" / "extras.json"
+    assert cli.main(["job", str(root / "check"), str(ingest), str(insp), "--out", str(job), "--answer", str(answer)]) == 0
+    assert f"saves it as {answer.resolve()}." in job.read_text()
+    assert cli.main(["job", str(root / "check"), str(ingest), str(insp), "--out", str(job)]) == 0       # default: beside the job file
+    assert f"saves it as {(job.parent / 'extras.json').resolve()}." in job.read_text()
+
+
 def test_gate_leaves_an_extra_inside_the_outline_to_the_judges(tmp_path, built, monkeypatch):
     monkeypatch.setattr(recipe, "build", fake_build)
     root, read = project(tmp_path, built, drawn_box(0.0, 10.5), [extra("inside", 3.0, 5.0, z1=2.0)])   # in front of the wall, within its outline

@@ -34,7 +34,7 @@ class Fake:
 
     def __init__(self, root, sides=False, packets=(1, 0)):
         self.root, self.sides, self.packets = Path(root), sides, list(packets)
-        self.events, self.paint_error = [], None
+        self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
         self.events.append(e)
@@ -99,7 +99,7 @@ class Fake:
         if argv[0] == "elevations":
             put(Path(argv[argv.index("--out") + 1]) / "elevations.json")
         elif argv[0] == "job":
-            put(Path(argv[argv.index("--out") + 1]), "extras job")
+            put(Path(argv[argv.index("--out") + 1]), "extras job, answer: " + (str(Path(argv[argv.index("--answer") + 1]).resolve()) if "--answer" in argv else "?"))
         elif argv[0] == "drawn":
             for c in json.loads((Path(argv[1]) / "cameras.json").read_text()):
                 if c["kind"] == "exterior":
@@ -120,7 +120,7 @@ class Fake:
             put(pod_json)
         elif argv[0] == "down":
             pod_json.unlink(missing_ok=True)
-        return 0
+        return 1 if argv[0] in self.fail else 0
 
     def write_job(self, brief_path, build, ingest, read, out):
         self.log("rooms", str(brief_path))
@@ -133,8 +133,12 @@ class Fake:
     def ai(self, job, role):
         self.log("AI", role, Path(job).name)
         read = Path(job).parent.parent
-        if job.name in ("extras.md", "room_words.md"):
-            put(read / job.name.replace(".md", ".json"))
+        if job.name == "room_words.md":
+            cams = json.loads((read.parent / "build" / "cameras.json").read_text())
+            put(read / "room_words.json", json.dumps({"views": {c["id"]: {"words": "x"} for c in cams if c["kind"] == "interior"}}))
+            return
+        if job.name == "extras.md":
+            put(read / "extras.json")
             return
         for row in json.loads((read / "jobs" / "jobs.json").read_text())["jobs"]:
             if row["file"] == str(job):
@@ -150,6 +154,7 @@ def make(tmp_path, monkeypatch):
             put(tmp_path / "golden" / n / f"{n}.dwg", "dwg")
         monkeypatch.setattr(run, "call", f.call)
         monkeypatch.setattr(run, "pod", f.pod)
+        monkeypatch.setattr(run, "POD_SCRIPT", tmp_path / "scripts" / "pod.py")        # the repository's out/pod.json is tmp_path/out/pod.json
         monkeypatch.setattr(rooms, "write_job", f.write_job)
         monkeypatch.setattr(run, "AI", None)
         if sides:                                          # the real sheets stage needs real elevations: a stand-in writes the files
@@ -344,3 +349,96 @@ def test_the_sheets_of_a_project_without_elevations(tmp_path, make):
     run.s_sheets(p)
     assert sorted(f.name for f in p.results.iterdir()) == ["p1_exterior.png", "p1_interior_r_r1.png"]
     assert run.PROOF["sheets"](p)
+
+
+# ---------------------------------------------------------------- the four review items
+
+def readers_only(f, monkeypatch):
+    monkeypatch.setattr(run, "AI", lambda job, role: f.ai(job, role) if role != "inspector" else None)
+
+
+def test_the_extras_job_names_the_answer_the_stage_waits_for(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    assert go(tmp_path, "p1", until="extras") == run.EXIT_WAITING
+    p = run.Project(tmp_path, "p1")
+    job = next(e for e in f.calls("inspect", "job"))
+    assert job[job.index("--answer") + 1] == str(p.read / "extras.json")
+    assert str((p.read / "extras.json").resolve()) in (p.read / "jobs" / "extras.md").read_text()
+    put(p.read / "extras.json")                                                   # the answer where the job says
+    assert go(tmp_path, "p1", until="extras") == 0
+    assert run.Project(tmp_path, "p1").stages["extras"]["state"] == "done"
+    assert len(f.calls("inspect", "job")) == 1
+
+
+def test_an_extras_job_with_another_answer_path_is_written_again(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    p = run.Project(tmp_path, "p1")
+    put(p.read / "jobs" / "extras.md", "the answer goes to /elsewhere/extras.json")
+    go(tmp_path, "p1", until="extras")
+    assert len(f.calls("inspect", "job")) == 1 and str((p.read / "extras.json").resolve()) in (p.read / "jobs" / "extras.md").read_text()
+
+
+def test_the_pod_file_is_the_repositorys_and_down_needs_a_successful_up(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    other = tmp_path / "elsewhere"
+    put(other / "golden" / "p1" / "p1.dwg", "dwg")
+    pod_up(tmp_path)                                                              # a pod the repository has, not this root
+    assert go(other, "p1") == 0
+    assert not f.kinds("pod") and (tmp_path / "out" / "pod.json").is_file()      # used, not taken down
+    assert all(e[e.index("--pod") + 1] == str(tmp_path / "out" / "pod.json") for e in f.calls("paint"))
+    assert not (other / "out" / "pod.json").exists()
+    # up fails: nothing is taken down
+    (tmp_path / "out" / "pod.json").unlink()
+    f.fail, f.events = {"up"}, []
+    run.Project(other, "p1").forget("paint")
+    assert go(other, "p1", use_pod=True) == run.EXIT_FAILED
+    assert [e[1] for e in f.kinds("pod")] == ["up"]
+
+
+def test_a_failed_down_is_reported_with_exit_code_1(tmp_path, make, monkeypatch, capsys):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    f.fail = {"down"}
+    assert go(tmp_path, "p1", use_pod=True) == run.EXIT_FAILED
+    assert "the pod is still up: run python3 scripts/pod.py down" in capsys.readouterr().out
+    assert [e[1] for e in f.kinds("pod")] == ["up", "deploy", "down"]
+
+
+def test_room_words_that_miss_a_view_make_the_stage_wait_again(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    assert go(tmp_path, "p1", until="room_words") == 0
+    p = run.Project(tmp_path, "p1")
+    ids = [c["id"] for c in p.cameras() if c["kind"] == "interior"]
+    assert len(ids) >= 2
+    put(p.read / "room_words.json", json.dumps({"views": {i: {"words": "x"} for i in ids}}))
+    assert run.PROOF["room_words"](p)
+    put(p.read / "room_words.json", json.dumps({"views": {i: {"words": "x"} for i in ids[1:]}}))
+    assert not run.PROOF["room_words"](p) and run.words_missing(p) == ids[:1]
+    monkeypatch.setattr(run, "AI", None)
+    p.forget("room_words")
+    n = len(f.kinds("rooms"))
+    assert go(tmp_path, "p1", until="room_words") == run.EXIT_WAITING
+    assert len(f.kinds("rooms")) == n + 1 and not (p.read / "room_words.json").exists()
+    put(p.read / "room_words.json", json.dumps({"views": {i: {"words": "x"} for i in ids}}))
+    assert go(tmp_path, "p1", until="room_words") == 0
+
+
+def test_a_render_older_than_its_clay_picture_is_painted_again(tmp_path, make):
+    make("p1")
+    p = run.Project(tmp_path, "p1")
+    for i, k, tag in (("ext_front", "exterior", "zdrawn"), ("r_r1_a", "interior", "qwords")):
+        (p.build / "views" / i).mkdir(parents=True)
+        Image.new("L", (8, 8), 120).save(p.build / "views" / i / "clay.png")
+        Image.new("RGB", (8, 8), "gray").save(p.build / "views" / i / f"render_{tag}.png")
+    put(p.build / "cameras.json", json.dumps([{"id": "ext_front", "kind": "exterior"}, {"id": "r_r1_a", "kind": "interior"}]))
+    now = (p.build / "views" / "ext_front" / "clay.png").stat().st_mtime
+    assert run.paint_todo(p) == ([], [])
+    import os
+    os.utime(p.build / "views" / "r_r1_a" / "clay.png", (now + 100, now + 100))     # the clay picture is newer than its render
+    assert run.paint_todo(p) == ([], ["r_r1_a"])
+    assert not run.PROOF["paint"](p)
