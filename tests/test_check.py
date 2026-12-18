@@ -173,3 +173,37 @@ def test_without_area_text_the_candidate_nearest_the_inside_wins(tmp_path):
     check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
     r1 = json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]["rooms"][0]
     assert min((p[0] - OX) * UNIT for p in r1["outline"]) == pytest.approx(0.22, abs=1e-6)   # the plaster line
+
+
+def test_room_edge_never_snaps_onto_the_outer_face(tmp_path):
+    """The reader's left edge sits 0.12 m outside the inner face (0.2); the area text is the outer-face room's."""
+    write_ingest(tmp_path / "ingest")
+    plan = reader_files(tmp_path / "read")
+    a = [(0.08, 0.2), (4.6, 0.2), (4.6, 4.8), (0.08, 4.8)]
+    plan["rooms"][0].update(outline=[U(*p) for p in a], area_text=22.5)   # 4.9 x 4.6 = 22.54 with the left edge on the outer face
+    (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(plan))
+    check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
+    r1 = json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]["rooms"][0]
+    xs = sorted({round((p[0] - OX) * UNIT, 3) for p in r1["outline"]})
+    ys = sorted({round((p[1] - OY) * UNIT, 3) for p in r1["outline"]})
+    assert xs[0] in (0.2, 0.22) and xs[-1] in (4.88, 4.9)                  # inner faces, the outer face (0.0) was dropped
+    assert ys[0] in (0.2, 0.22) and ys[-1] in (4.78, 4.8)
+
+
+def test_snap_keeps_the_read_room_when_every_line_is_further_from_the_area_text(tmp_path):
+    write_ingest(tmp_path / "ingest")
+    plan = reader_files(tmp_path / "read")
+    plan["rooms"][0].update(area_text=22.1)    # the read outline (22.17) is nearer to it than the wall faces (21.62)
+    a = [(0.08, 0.2), (4.9, 0.2), (4.9, 4.8), (0.08, 4.8)]
+    plan["rooms"][0]["outline"] = [U(*p) for p in a]
+    (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(plan))
+    check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
+    r1 = json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]["rooms"][0]
+    assert min((p[0] - OX) * UNIT for p in r1["outline"]) == pytest.approx(0.08, abs=1e-6)
+
+
+def test_a_split_sheet_uses_its_parents_segments(tmp_path):
+    from wenart2.check import snap
+    write_ingest(tmp_path)
+    assert snap._sheet_of(tmp_path, "s01c") is not None and snap._sheet_of(tmp_path, "s01") is not None
+    assert snap._sheet_of(tmp_path, "s02c") is None

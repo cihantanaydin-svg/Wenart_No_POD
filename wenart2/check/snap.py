@@ -4,18 +4,24 @@ An edge of a room outline moves onto a drawn line that is nearly parallel to it,
 TOL_M. Lines that lie close together are told apart by the room's `area_text` (the choice that brings the room's
 area closest), without one by the candidate nearest the room's inside. New corners are the intersections of the
 snapped edges. Opening ends move to the nearest segment end along their wall line.
+
+A room edge never snaps onto a line that lies on or outside the storey outline, or closer than INSET_M inside it (that
+is the facade wall's outer face); and the snapped room is never further from its area text than the room as read.
+A sheet the reader split into parts (s03b, s03c) has no segments file of its own: its parent's (s03) serves.
 """
 import math
+import re
 from pathlib import Path
 
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 
 TOL_M = 0.30        # how far a corner or edge may move
 ANGLE_DEG = 6.0     # "nearly parallel"
 GAP_M = 0.005       # lines closer than this are one line
 MIN_SUPPORT = 0.25  # a line must cover this share of the edge
 KEEP_SUPPORT = 0.5  # and at least this share of the best line's cover
+INSET_M = 0.08      # a candidate line must lie at least this far inside the storey outline
 COS = math.cos(math.radians(ANGLE_DEG))
 
 
@@ -39,8 +45,8 @@ def signed_area(pts):
     return 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))
 
 
-def edge_candidates(sheet, ids, S, a, b, n, tol, gap):
-    """Lines near edge a->b, nearest the inside (offset along the inward normal n) first."""
+def edge_candidates(sheet, ids, S, a, b, n, tol, gap, inside=None):
+    """Lines near edge a->b, nearest the inside (offset along the inward normal n) first. `inside(point)` False drops a line."""
     d = b - a
     L = float(np.hypot(*d))
     d = d / L
@@ -54,6 +60,10 @@ def edge_candidates(sheet, ids, S, a, b, n, tol, gap):
     dt = tq - tp
     w = sp + (sq - sp) * ((lo + hi) / 2 - tp) / np.where(np.abs(dt) > 1e-12, dt, 1)
     m = (sl > 0) & (cosang >= COS) & (ov > 0) & (np.abs(w) <= tol)
+    if inside is not None:
+        for j in np.nonzero(m)[0]:
+            if not inside(a + d * ((lo[j] + hi[j]) / 2) + n * w[j]):
+                m[j] = False
     k = np.nonzero(m)[0]
     if not len(k):
         return []
@@ -87,8 +97,8 @@ def _vertices(pts, lines, snapped, tol):
     return np.array([_corner(lines[i - 1], lines[i], pts[i], tol, (snapped[i - 1], snapped[i])) for i in range(n)])
 
 
-def snap_ring(sheet, ring, area_text, unit_m):
-    """Returns (new ring, per edge info). `area_text` in m2 or None."""
+def snap_ring(sheet, ring, area_text, unit_m, outline=None):
+    """Returns (new ring, per edge info). `area_text` in m2 or None; `outline` the storey outline (same units) or None."""
     pts = np.asarray(ring, float)
     n = len(pts)
     tol = TOL_M / unit_m
@@ -98,6 +108,11 @@ def snap_ring(sheet, ring, area_text, unit_m):
     ids, S = sheet.near(x0, y0, x1, y1)
     read = []
     cands = []
+    inside = None
+    if outline is not None and len(outline) >= 3:
+        core = Polygon(outline).buffer(-INSET_M / unit_m, join_style=2)
+        if not core.is_empty:
+            inside = lambda q: core.contains(Point(q))  # noqa: E731
     for i in range(n):
         a, b = pts[i], pts[(i + 1) % n]
         d = b - a
@@ -109,7 +124,7 @@ def snap_ring(sheet, ring, area_text, unit_m):
         d = d / L
         read.append((a, d))
         nrm = np.array([-d[1], d[0]]) if ccw else np.array([d[1], -d[0]])
-        cands.append(edge_candidates(sheet, ids, S, a, b, nrm, tol, GAP_M / unit_m) if len(S) else [])
+        cands.append(edge_candidates(sheet, ids, S, a, b, nrm, tol, GAP_M / unit_m, inside) if len(S) else [])
     choice = [0 if c else None for c in cands]
 
     def build(ch):
@@ -135,6 +150,13 @@ def snap_ring(sheet, ring, area_text, unit_m):
                         if m < best - 1e-9:
                             best, choice, changed = m, trial, True
             if not changed:
+                break
+    if area_text:                            # never end further from the area text than the room as read
+        unsnapped = [None] * n
+        was = miss(unsnapped)
+        for ch in (choice, [0 if c else None for c in cands], unsnapped):
+            if miss(ch) <= was + 1e-9:
+                choice = ch
                 break
     new = build(choice)
     info = [{"snapped": c is not None, "n_lines": len(cands[i]),
@@ -186,6 +208,14 @@ def _add_handles(item, handles, sheet_id):
     have.extend(h for h in dict.fromkeys(handles) if h and h not in have)
 
 
+def _sheet_of(ingest_dir, sid):
+    """The segments of sheet `sid`, or of its parent when the reader split it (s03c -> s03); None without any."""
+    for name in (sid, re.sub(r"(?<=\d)[a-z]+$", "", sid)):
+        if (Path(ingest_dir) / f"{name}.segments.npz").exists():
+            return Sheet(ingest_dir, name)
+    return None
+
+
 def snap(brief, ingest_dir):
     """Snaps the brief in place. Returns a report: per room the edge infos, and what found no line."""
     unit_m = brief["unit_m"]
@@ -196,8 +226,7 @@ def snap(brief, ingest_dir):
         if not sid or st.get("like") or not (st.get("rooms") or st.get("openings")):
             continue
         if sid not in sheets:
-            f = Path(ingest_dir) / f"{sid}.segments.npz"
-            sheets[sid] = Sheet(ingest_dir, sid) if f.exists() else None
+            sheets[sid] = _sheet_of(ingest_dir, sid)
         sh = sheets[sid]
         for ri, room in enumerate(st.get("rooms", [])):
             path = f"storeys[{si}].rooms[{ri}]"
@@ -206,7 +235,7 @@ def snap(brief, ingest_dir):
                 rep["unsnapped"].append({"path": path, "reason": f"no segments file for {sid}"})
                 rep["rooms"].append({"path": path, "edges": [{"snapped": False}] * n})
                 continue
-            new, info = snap_ring(sh, room["outline"], room.get("area_text"), unit_m)
+            new, info = snap_ring(sh, room["outline"], room.get("area_text"), unit_m, st.get("outline"))
             room["outline"] = new
             _add_handles(room, [h for e in info for h in e["handles"]], sid)
             rep["rooms"].append({"path": path, "edges": info})

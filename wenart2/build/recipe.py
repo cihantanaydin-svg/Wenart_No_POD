@@ -5,6 +5,8 @@ carry `mesh` ({verts, faces}) and polygon None. All lengths are metres, the orig
 z is the absolute level (0 = level 0.00 of the drawings).
 
 Walls of a storey = footprint minus the rooms, cut in z bands so every opening is a real hole (no booleans).
+The rooms are first clipped to the footprint shrunk by OUTER_WALL, so a wrong room outline can thin an inner wall
+but never remove the facade.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from wenart2.build.classes import CLASSES, MASK_COLOURS, PASS_INDEX  # noqa: F40
 
 SLAB = 0.25          # floor slab thickness, and the gap between a storey's walls and the next level
 SHELL = 0.25         # wall thickness of a storey that has an outline and no rooms
+OUTER_WALL = 0.20    # the outer wall is at least this thick all round, whatever the rooms say
 GROUND_RADIUS = 300.0
 CUT_HALF_DEPTH = 0.25   # an opening cuts this far each side of the wall's centre line
 FRAME_W, FRAME_HALF_DEPTH, GLASS_HALF_DEPTH, LEAF_HALF_DEPTH = 0.05, 0.07, 0.01, 0.025
@@ -86,7 +89,10 @@ def build(brief: dict) -> Model:
         o = ring(p["outline"], s) if p.get("outline") else (ru.buffer(SHELL, join_style=2) if ru is not None else None)
         if o is None:
             return None, None
-        return _biggest(o.union(ru) if ru is not None else o), ru
+        fp = _biggest(o.union(ru) if ru is not None else o)
+        if ru is not None:  # rooms stay OUTER_WALL inside the footprint
+            ru = ru.intersection(fp.buffer(-OUTER_WALL, join_style=2))
+        return fp, ru
 
     site = brief.get("site") or {}
     gl = site.get("ground_level") or 0.0
@@ -108,7 +114,7 @@ def build(brief: dict) -> Model:
         m.storeys.append({"name": name, "level": level, "z1": zt, "footprint": fp, "height": s["height"]})
         for r in p.get("rooms") or []:
             m.rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "flat": r.get("flat"),
-                            "storey": name, "polygon": ring(r["outline"], s), "z": level, "height": zt - level})
+                            "storey": name, "polygon": _clip(ring(r["outline"], s), room_union), "z": level, "height": zt - level})
         cuts = []
         for o in p.get("openings") or []:
             c, ps, rec = _opening(o, Pof(s), level, zt, zmax, name, s["height"])
@@ -158,6 +164,13 @@ def prisms(brief: dict) -> list[dict]:
 
 
 # ---------------------------------------------------------------- pieces
+
+def _clip(room, allowed):
+    """The room's part inside `allowed` (the union of the clipped rooms), as one polygon."""
+    g = room.intersection(allowed) if allowed is not None else room
+    polys = [x for x in getattr(g, "geoms", [g]) if isinstance(x, Polygon) and not x.is_empty]
+    return max(polys, key=lambda x: x.area) if polys else Polygon()
+
 
 def _biggest(g):
     return max(g.geoms, key=lambda x: x.area) if isinstance(g, MultiPolygon) else g
