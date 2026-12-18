@@ -8,7 +8,12 @@ front lands on the balcony front. Then, per exterior camera whose view faces tha
 through the camera (`cameras.project`) and are drawn as black lines on white, 2 px wide, like views/<id>/lines.png.
 Hidden pieces are found with the camera's own depth.png (the Blender Z pass of the same view): a piece whose camera depth
 is more than HIDE_M + HIDE_REL * depth behind the picture's depth at its pixel is dropped.
-Written per view: drawn.png, lines_drawn.png; per build dir: drawn.json.
+Three clean-ups: (1) the elevations hatch roofs with tiles; a piece whose nearest model face is a roof face, or that lies above
+the eaves line (the top of the non-roof faces, per column, of that side) is dropped, the roof's own outline stays in lines.png;
+(2) where the drawn layer is more than INK_MAX of a CELL_PX square, the pieces of that cell are thinned (every k-th by their
+rank in the cell, k growing) until it is not; (3) a piece that runs within DOUBLE_PX of a model line (lines.png) for most of its
+length is not drawn again.
+Written per view: drawn.png, lines_drawn.png, drawn_on_clay.png (the drawn layer in red over clay.png); per build dir: drawn.json.
 """
 from __future__ import annotations
 
@@ -33,7 +38,11 @@ MIN_DOT = 0.2         # a side faces the camera when its outward normal . (build
 HIDE_M, HIDE_REL = 0.25, 0.005   # hidden when this much (plus a share of the depth) behind the camera's depth picture
 NEAR_M = 0.3          # nearer than this to the lens: behind the camera
 STROKE_PX = 2
-REASONS = ("off_building", "below_ground", "behind_camera", "outside_frame", "hidden")
+EAVES_TOL_M = 0.04    # a piece must be this much above the eaves line to count as roof
+CELL_PX, INK_MAX = 32, 0.35   # a cell of the drawn layer with more ink than this share is thinned
+THIN_ROUNDS = 40
+DOUBLE_PX, DOUBLE_SHARE = 3.0, 0.6   # a piece within DOUBLE_PX of a model line along this share of its length is a double
+REASONS = ("off_building", "below_ground", "roof", "behind_camera", "outside_frame", "hidden", "double")
 
 
 # ---------------------------------------------------------------- one side, square-on
@@ -47,6 +56,8 @@ class Side:
         self.fr = fr = el.Frame(mx0 - PAD_M, mx1 + PAD_M, m.ground - PAD_M, top + PAD_M, PPM)
         r = el.render_model(prisms, m, fr)
         self.zbuf = r["depth"]
+        self.cls, self.roof = r["cls"], (r["classes"].index("roof") if "roof" in r["classes"] else -1)
+        self.eaves_row = self._eaves(r["cls"])
         mask = r["mask"] & np.isfinite(self.zbuf)
         # distance (px) to the nearest model pixel, and which one it is: the depth of a piece off the model is taken from there
         far = np.where(mask, 0, 1).astype(np.uint8)
@@ -62,21 +73,43 @@ class Side:
         self.dropped = {k: 0 for k in REASONS}
         self.A, self.B = self._pieces(segs)                # (k,3) world points of the pieces that lie on the model
 
+    def _eaves(self, cls):
+        """Per column the row of the top of the non-roof faces (the eaves line); columns without any take it from the nearest ones."""
+        solid = (cls >= 0) & (cls != self.roof)
+        has = solid.any(0)
+        if not has.any():
+            return np.full(cls.shape[1], -1e9)
+        top = np.where(has, solid.argmax(0), 0).astype(float)
+        cols = np.arange(cls.shape[1])
+        return np.interp(cols, cols[has], top[has])
+
     def _px(self, X, H):
         u, v = self.fr.uv(X, H)
         return np.clip(np.floor(v).astype(int), 0, self.fr.h - 1), np.clip(np.floor(u).astype(int), 0, self.fr.w - 1), u, v
 
     def _depth(self, X, H):
         """Depth (metres along the side's normal) of the nearest model pixel, and the distance to it in px."""
+        d, dist, _ = self._nearest(X, H)
+        return d, dist
+
+    def _nearest(self, X, H):
+        """(depth of the nearest model pixel, distance to it in px, its class index)."""
         iy, ix, u, v = self._px(X, H)
         out_px = np.hypot(np.maximum(0, np.maximum(-u, u - self.fr.w)), np.maximum(0, np.maximum(-v, v - self.fr.h)))
         if not len(self.coords):
-            return np.full(len(X), np.nan), np.full(len(X), np.inf)
+            return np.full(len(X), np.nan), np.full(len(X), np.inf), np.full(len(X), -1)
         c = self.coords[self.lab[iy, ix] - 1]
-        return self.zbuf[c[:, 0], c[:, 1]].astype(float), self.dist[iy, ix] + out_px
+        return self.zbuf[c[:, 0], c[:, 1]].astype(float), self.dist[iy, ix] + out_px, self.cls[c[:, 0], c[:, 1]]
+
+    def _is_roof(self, X, H, cls_near):
+        """Roof hatching: the nearest model face is a roof face, or the point is above the eaves line of its column."""
+        _, ix, _, v = self._px(X, H)
+        above = v < self.eaves_row[ix] - EAVES_TOL_M * self.fr.ppm
+        return (cls_near == self.roof) | above
 
     def _pieces(self, segs):
         m = self.m
+        self.seg = np.zeros(0, int)                        # the drawing segment each piece comes from
         if not len(segs):
             return np.zeros((0, 3)), np.zeros((0, 3))
         d = segs[:, 2:] - segs[:, :2]
@@ -92,11 +125,13 @@ class Side:
         mid = (a + b) / 2
         da, _ = self._depth(a[:, 0], a[:, 1])
         db, _ = self._depth(b[:, 0], b[:, 1])
-        dm, dist_m = self._depth(mid[:, 0], mid[:, 1])
+        dm, dist_m, cls_m = self._nearest(mid[:, 0], mid[:, 1])
         below = mid[:, 1] < m.ground - GROUND_TOL_M
         off = ~below & ~(dist_m <= GROW_M * self.fr.ppm)
-        self.dropped["below_ground"], self.dropped["off_building"] = int(below.sum()), int(off.sum())
-        keep = ~below & ~off
+        roof = ~below & ~off & self._is_roof(mid[:, 0], mid[:, 1], cls_m)
+        self.dropped["below_ground"], self.dropped["off_building"], self.dropped["roof"] = int(below.sum()), int(off.sum()), int(roof.sum())
+        keep = ~below & ~off & ~roof
+        self.seg = seg[keep]
         # a slope (a roof face) has a smooth depth along the piece; a step (balcony against wall) is one depth for the piece
         smooth = np.abs(da - db) <= 2 * plen + 0.05
         depth_a, depth_b = np.where(smooth, da, dm), np.where(smooth, db, dm)
@@ -136,13 +171,33 @@ def camera_depth(path, cam):
     return np.where(v > 0, z, np.inf)
 
 
-def pieces_in_view(side: Side, cam, size, depth_img=None):
-    """The side's pieces seen through the camera. -> (pixel pairs (k,2,2) float, dropped dict)."""
+def model_line_distance(lines):
+    """Per pixel the distance (px) to the nearest model line of lines.png (black on white, or the reverse)."""
+    ink = lines < 128 if (lines > 127).mean() >= 0.5 else lines > 127
+    if not ink.any():
+        return np.full(lines.shape, np.inf, np.float32)
+    return cv2.distanceTransform(np.where(ink, 0, 1).astype(np.uint8), cv2.DIST_L2, 5)
+
+
+def doubles(pts, dist, n=9):
+    """Which pieces (k,2,2) run within DOUBLE_PX of a model line (distance picture `dist`) along DOUBLE_SHARE of their length."""
+    if not len(pts):
+        return np.zeros(0, bool)
+    t = np.linspace(0, 1, n)[None, :, None]
+    q = pts[:, :1] + (pts[:, 1:] - pts[:, :1]) * t                      # (k, n, 2) samples along each piece
+    H, W = dist.shape
+    ix, iy = np.clip(np.round(q[..., 0]).astype(int), 0, W - 1), np.clip(np.round(q[..., 1]).astype(int), 0, H - 1)
+    return (dist[iy, ix] <= DOUBLE_PX).mean(1) >= DOUBLE_SHARE
+
+
+def pieces_in_view(side: Side, cam, size, depth_img=None, line_dist=None):
+    """The side's pieces seen through the camera. -> (pixel pairs (k,2,2) float, dropped dict, segment id of each piece).
+    line_dist: model_line_distance(lines.png); a piece that only repeats a model line is dropped as a double."""
     W, H = size
     dropped = {k: 0 for k in REASONS}
-    dropped["off_building"], dropped["below_ground"] = side.dropped["off_building"], side.dropped["below_ground"]
+    dropped.update({k: side.dropped[k] for k in ("off_building", "below_ground", "roof")})
     if not len(side.A):
-        return np.zeros((0, 2, 2)), dropped
+        return np.zeros((0, 2, 2)), dropped, np.zeros(0, int)
     xa, ya, za = project_many(cam, side.A)
     xb, yb, zb = project_many(cam, side.B)
     behind = ~((za > NEAR_M) & (zb > NEAR_M))
@@ -157,8 +212,46 @@ def pieces_in_view(side: Side, cam, size, depth_img=None):
         hidden[np.nonzero(seen)[0]] = zm[seen] > d + HIDE_M + HIDE_REL * zm[seen]
     show = seen & ~hidden
     dropped.update(behind_camera=int(behind.sum()), outside_frame=int(outside.sum()), hidden=int(hidden.sum()))
-    pts = np.stack([np.column_stack([ua, va]), np.column_stack([ub, vb])], axis=1)
-    return pts[show], dropped
+    pts, seg = np.stack([np.column_stack([ua, va]), np.column_stack([ub, vb])], axis=1)[show], side.seg[show]
+    if line_dist is not None:
+        twice = doubles(pts, line_dist)
+        dropped["double"] = int(twice.sum())
+        pts, seg = pts[~twice], seg[~twice]
+    return pts, dropped, seg
+
+
+def thin(pts, seg, size):
+    """Thin the pieces (k,2,2) where the drawn layer holds more than INK_MAX ink in a CELL_PX cell: in an over-full cell keep the
+    pieces of every k-th drawing segment (by the segment's rank among the cell's segments, k = 2, 3, ...; whole segments, so that the
+    lines that stay are not dashed) until the cell is under the share. -> (keep mask, pieces thinned)."""
+    W, H = size
+    keep = np.ones(len(pts), bool)
+    if not len(pts):
+        return keep, 0
+    gw, gh = math.ceil(W / CELL_PX), math.ceil(H / CELL_PX)
+    mid = pts.mean(1)
+    cell = np.clip(mid[:, 1] // CELL_PX, 0, gh - 1).astype(int) * gw + np.clip(mid[:, 0] // CELL_PX, 0, gw - 1).astype(int)
+    order = np.lexsort((seg, cell))                                      # rank of each piece's segment among the segments of its cell
+    c, g = cell[order], seg[order]
+    new = np.r_[True, (c[1:] != c[:-1]) | (g[1:] != g[:-1])]
+    dense = np.cumsum(new) - 1
+    first = np.searchsorted(c, c)                                        # dense rank of the cell's first piece
+    rank = np.empty(len(pts), int)
+    rank[order] = dense - dense[first]
+    k = np.ones(gw * gh, int)
+    pad = np.zeros((gh * CELL_PX, gw * CELL_PX))
+    for _ in range(THIN_ROUNDS + 1):
+        keep = rank % k[cell] == 0
+        ink = draw_pieces(pts[keep], size) < 128
+        pad[:] = 0
+        pad[:H, :W] = ink
+        share = pad.reshape(gh, CELL_PX, gw, CELL_PX).mean((1, 3)).ravel()
+        over = share > INK_MAX
+        over &= np.bincount(cell[keep], minlength=gw * gh) > 0          # nothing of its own left to thin
+        if not over.any():
+            break
+        k[over] += 1
+    return keep, int((~keep).sum())
 
 
 def draw_pieces(pts, size) -> np.ndarray:
@@ -169,6 +262,13 @@ def draw_pieces(pts, size) -> np.ndarray:
         q = np.round(np.clip(pts, -1e5, 1e5) * 16).astype(np.int32)
         cv2.polylines(img, list(q), False, 0, STROKE_PX, cv2.LINE_8, 4)
     return img
+
+
+def on_clay(clay, drawn):
+    """clay.png (RGB) with the drawn layer in red, for people."""
+    out = np.asarray(Image.fromarray(clay).convert("RGB")).copy()
+    out[drawn < 128] = (255, 0, 0)
+    return out
 
 
 def add_to_lines(lines, drawn):
@@ -207,8 +307,9 @@ def run(build_dir, check_dir, ingest_dir):
         depth_path = folder / "depth.png"
         depth_img = camera_depth(depth_path, cam) if depth_path.is_file() and cam.get("depth_range_m") else None
         info = {"size_px": list(size), "occlusion": "depth.png" if depth_img is not None else "none (no depth.png)", "sheets": {},
-                "drawn": 0, "dropped": 0}
-        all_pts = []
+                "drawn": 0, "dropped": 0, "thinned": 0}
+        line_dist = model_line_distance(lines)
+        all_pts, all_seg, owner = [], [], []
         for sid in sheets:
             if sid not in sides:
                 sides[sid] = Side(brief, check, prisms, ingest_dir, sid, origin)
@@ -216,14 +317,25 @@ def run(build_dir, check_dir, ingest_dir):
             dot = side_facing(side.m, cam, centre)
             row = {"side": side.m.plan_side, "dot": round(dot, 3), "faces_camera": dot >= MIN_DOT}
             if dot >= MIN_DOT:
-                pts, dropped = pieces_in_view(side, cam, size, depth_img)
-                row.update(drawn=int(len(pts)), dropped=dropped)
+                pts, dropped, seg = pieces_in_view(side, cam, size, depth_img, line_dist)
+                row.update(drawn=int(len(pts)), dropped=dropped, thinned=0)
                 all_pts.append(pts)
-                info["drawn"] += len(pts)
+                all_seg.append(seg + len(all_seg) * 10**7)
+                owner += [sid] * len(pts)
                 info["dropped"] += sum(dropped.values())
             info["sheets"][sid] = row
-        drawn = draw_pieces(np.concatenate(all_pts) if all_pts else np.zeros((0, 2, 2)), size)
+        pts = np.concatenate(all_pts) if all_pts else np.zeros((0, 2, 2))
+        keep, info["thinned"] = thin(pts, np.concatenate(all_seg) if all_seg else np.zeros(0, int), size)
+        owner = np.array(owner, dtype=object)
+        for sid, row in info["sheets"].items():
+            if "drawn" in row:
+                row["thinned"] = int(((owner == sid) & ~keep).sum())
+                row["drawn"] -= row["thinned"]
+        info["drawn"] = int(keep.sum())
+        drawn = draw_pieces(pts[keep], size)
         Image.fromarray(drawn).save(folder / "drawn.png")
+        if (folder / "clay.png").is_file():
+            Image.fromarray(on_clay(np.asarray(Image.open(folder / "clay.png").convert("RGB")), drawn)).save(folder / "drawn_on_clay.png")
         Image.fromarray(add_to_lines(lines, drawn)).save(folder / "lines_drawn.png")
         res["views"][cam["id"]] = info
     (build_dir / "drawn.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
