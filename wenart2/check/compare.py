@@ -155,7 +155,14 @@ def settle(mism, read_dir):
     return open_, settled
 
 
-def compare(brief, ingest_dir):
+def areas_as_read(brief):
+    """{room path: area in m2} of the rooms as the reader drew them; call it before the snap moves the corners."""
+    u2 = brief["unit_m"] ** 2
+    return {f"storeys[{si}].rooms[{ri}]": round(abs(Polygon(r["outline"]).area) * u2, 3)
+            for si, st in enumerate(brief.get("storeys", [])) for ri, r in enumerate(st.get("rooms", []))}
+
+
+def compare(brief, ingest_dir, as_read=None):
     unit_m = brief["unit_m"]
     rooms, mism, cache = [], [], {}
     storeys = brief.get("storeys", [])
@@ -166,6 +173,8 @@ def compare(brief, ingest_dir):
             at = room.get("area_text")
             row = {"path": f"storeys[{si}].rooms[{ri}]", "storey": st["name"], "id": room["id"], "name": room["name"],
                    "area": round(area, 3), "area_text": at, "ratio": round(area / at, 4) if at else None}
+            if as_read is not None:                    # the area before the snap, beside the snapped one
+                row["area_read"] = as_read.get(row["path"])
             row["ok"] = None if not at else abs(area / at - 1) <= AREA_TOL
             rooms.append(row)
             if row["ok"] is False:
