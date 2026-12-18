@@ -210,6 +210,36 @@ def test_wait_ready_keeps_polling_through_502_and_503_and_a_dead_port(monkeypatc
         PaintClient(f"http://127.0.0.1:{srv.server_address[1]}", "tok").wait_ready(0.3, 0.05)
 
 
+def test_wait_ready_takes_a_404_as_starting_only_for_the_grace_time(monkeypatch):
+    import http.server
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    answers = [404, 404, 200]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            code = answers.pop(0) if len(answers) > 1 else answers[0]
+            body = json.dumps({"loaded": True, "error": None} if code == 200 else {}).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        assert PaintClient(url, "tok").wait_ready(10, 0.05)["loaded"] is True      # the proxy's first answers for a new pod
+        answers[:] = [404]
+        with pytest.raises(RuntimeError, match="answered 404"):                   # past the grace time a 404 is a wrong address
+            PaintClient(url, "tok").wait_ready(10, 0.05, grace_404=0.0)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_wait_ready_fails_at_once_on_an_error_field_or_a_401(pod):
     url, srv = pod
     with pytest.raises(RuntimeError, match="answered 401"):

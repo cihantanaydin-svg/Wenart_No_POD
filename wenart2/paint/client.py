@@ -20,6 +20,7 @@ POD_JSON = Path("out") / "pod.json"
 RETRIES, RETRY_WAIT_S = 3, 5.0   # tries of one request when the connection itself fails, and the wait between them
 POLL_S, JOB_TIMEOUT_S = 2.0, 1200.0   # a paint is a job on the server (the pod proxy cuts a call at ~100 s): poll it
 STARTING = (502, 503)   # what the RunPod proxy and pod_recv answer while the pod is still starting
+GRACE_404_S = 300.0     # and for this long a 404 from the proxy means the same
 
 
 class PaintError(RuntimeError):
@@ -100,16 +101,20 @@ class PaintClient:
         body, _ = self._request("/ready", timeout=30)
         return json.loads(body)
 
-    def wait_ready(self, seconds: float = 1800.0, poll: float = 15.0) -> dict:
+    def wait_ready(self, seconds: float = 1800.0, poll: float = 15.0, grace_404: float = GRACE_404_S) -> dict:
         """Poll /ready until the models are loaded. While the pod is starting (502, 503, no connection) keep
         polling until ``seconds`` are up; each poll is a request, so the pod's idle timer stays fresh.
-        An ``error`` in /ready fails at once, and so does any other HTTP answer (401, 404, ...)."""
-        end = time.time() + seconds
+        An ``error`` in /ready fails at once, and so does any other HTTP answer (401, ...). A 404 counts as starting
+        for the first ``grace_404`` seconds: the RunPod proxy answers 404 for a new pod's port for a while after its
+        first good answer (seen on the first run through the runner: the painter came seconds after the deploy)."""
+        start = time.time()
+        end = start + seconds
         while True:
             try:
                 state = self.ready()
             except PaintError as exc:
-                if exc.code is not None and exc.code not in STARTING:
+                starting = exc.code in STARTING or (exc.code == 404 and time.time() - start < grace_404)
+                if exc.code is not None and not starting:
                     raise
                 state = None
             if state is not None:
