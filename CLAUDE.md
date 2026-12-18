@@ -70,6 +70,9 @@ from clay do not help; name the windows in the prompt or a rectangle on a wall m
 geometry; judges took Z-Image indoors and klein outdoors, and accepted no exterior yet (missing facade features).
 The line guide carries a guard's shape, not its material. The geometry-kept number is not calibrated. The reader
 writes its JSON to one file (tools Read, Write). Plans of one set are stacked on a shared axis crossing (`anchor`).
+A project may come with client notes (`golden/<p>/client_notes.md`: the client's own statements, for example which
+untitled plan is which floor); the reader gets them and they count as evidence (user decision, 18 Dec 2026).
+Readers run as session subagents until a key is added (user decision, 18 Dec 2026).
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
