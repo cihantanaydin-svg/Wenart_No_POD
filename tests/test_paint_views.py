@@ -1,0 +1,138 @@
+"""views: the driver paints seeds, keeps the best, refines by the rule, writes render.png and render.json (fake client)."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from wenart2.build import recipe
+from wenart2.paint import views
+from wenart2.render import cameras
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def lines_png(path, h=368, w=480):
+    img = np.zeros((h, w), np.uint8)
+    img[60:62, 60:420] = 255
+    img[280:282, 60:420] = 255
+    img[60:282, 60:62] = 255
+    img[60:282, 418:420] = 255
+    Image.fromarray(img).save(path)
+
+
+class FakeClient:
+    """Paints a flat grey: the level of the seed (or of the refine pass) is the kept the patched kept() reports."""
+
+    def __init__(self, levels, refine_level=None):
+        self.levels, self.refine_level, self.calls = levels, refine_level, []
+
+    def paint(self, control, prompt, *, init=None, strength=1.0, control_scale=0.9, steps=8, seed=0, width=None, height=None):
+        self.calls.append({"control": control, "prompt": prompt, "init": init, "strength": strength,
+                           "control_scale": control_scale, "seed": seed, "size": (width, height)})
+        level = self.refine_level if init is not None else self.levels[seed]
+        return np.full((height, width, 3), level, np.uint8), {}
+
+
+@pytest.fixture
+def guide(tmp_path, monkeypatch):
+    monkeypatch.setattr(views, "kept", lambda lines, img: float(np.asarray(img)[0, 0, 0]) / 255)  # the level is the number
+    g = tmp_path / "view"
+    g.mkdir()
+    lines_png(g / "lines.png")
+    return g
+
+
+def test_the_seed_with_the_highest_kept_is_chosen(guide):
+    client = FakeClient([100, 204, 150])
+    r = views.paint_view(client, guide, "a prompt", seeds=3)
+    assert [c["seed"] for c in client.calls] == [0, 1, 2]
+    assert all(c["init"] is None and c["strength"] == 1.0 and c["control_scale"] == 1.0 for c in client.calls)
+    assert all(c["prompt"] == "a prompt" and c["size"] == (480, 368) for c in client.calls)
+    assert r["chosen_seed"] == 1 and r["refined"] is False and "refine" not in r
+    assert [s["kept"] for s in r["seeds"]] == [0.3922, 0.8, 0.5882]
+    assert np.asarray(Image.open(guide / "render.png"))[0, 0, 0] == 204
+
+
+def test_refine_is_kept_when_not_more_than_002_lower(guide):
+    client = FakeClient([204, 100], refine_level=199)     # 0.8 -> 0.7804: 0.0196 lower
+    r = views.paint_view(client, guide, "p", seeds=2, refine=True)
+    assert r["refined"] is True and r["chosen_seed"] == 0
+    up = client.calls[-1]
+    assert up["strength"] == 0.375 and up["control_scale"] == 0.8 and up["seed"] == 0
+    assert up["size"] == (672, 512) and up["init"].shape == (512, 672, 3) and up["control"].shape == (512, 672, 3)
+    assert up["control"].max() == 255 and (up["control"] > 0).sum() > (client.calls[0]["control"] > 0).sum()
+    img = Image.open(guide / "render.png")
+    assert img.size == (672, 512) and np.asarray(img)[0, 0, 0] == 199
+    assert r["refine"]["size"] == [672, 512] and r["kept"] == pytest.approx(0.7804, abs=1e-4)
+
+
+def test_refine_is_dropped_when_more_than_002_lower(guide):
+    client = FakeClient([204, 100], refine_level=198)     # 0.7765: 0.0235 lower
+    r = views.paint_view(client, guide, "p", seeds=2, refine=True)
+    assert r["refined"] is False and r["kept"] == 0.8 and r["refine"]["kept"] == pytest.approx(0.7765, abs=1e-4)
+    img = Image.open(guide / "render.png")
+    assert img.size == (480, 368) and np.asarray(img)[0, 0, 0] == 204
+
+
+def test_render_json_is_complete(guide):
+    views.paint_view(FakeClient([10, 20, 30], refine_level=30), guide, "the prompt", seeds=3, refine=True, model="zimage")
+    j = json.loads((guide / "render.json").read_text())
+    for key in ("prompt", "model", "seeds", "chosen_seed", "kept", "refined", "seconds", "size", "refine"):
+        assert key in j, key
+    assert j["prompt"] == "the prompt" and j["model"] == "zimage" and j["chosen_seed"] == 2
+    assert [s["seed"] for s in j["seeds"]] == [0, 1, 2] and isinstance(j["seconds"], float)
+
+
+def test_model_is_passed_only_to_a_client_that_takes_it(guide):
+    class Takes(FakeClient):
+        def paint(self, control, prompt, *, model="zimage", **kw):
+            self.calls.append({"model": model})
+            return FakeClient.paint(self, control, prompt, **kw)
+
+    c = Takes([50])
+    views.paint_view(c, guide, "p", seeds=1, model="klein")
+    assert c.calls[0] == {"model": "klein"}
+    views.paint_view(FakeClient([50]), guide, "p", seeds=1, model="klein")    # no `model` parameter: still works
+
+
+@pytest.mark.parametrize("size,want", [((1536, 1024), (2144, 1440)), ((1280, 1280), (1792, 1792)), ((1152, 1440), (1616, 2016)),
+                                       ((2000, 1000), (2160, 1088)), ((480, 368), (672, 512))])
+def test_refine_size(size, want):
+    got = views.refine_size(*size)
+    assert got == want and got[0] % 16 == 0 and got[1] % 16 == 0 and max(got) <= 2160
+
+
+def test_main_dry_run_prints_a_prompt_for_every_view_with_lines(tmp_path, capsys):
+    brief = json.loads((FIX / "house.json").read_text())
+    model = recipe.build(brief)
+    cams = cameras.interior_cameras(model, "salon") + cameras.exterior_cameras(model)[:1]
+    build = tmp_path / "build"
+    for c in cams[:-1]:
+        (build / "views" / c["id"]).mkdir(parents=True)
+        lines_png(build / "views" / c["id"] / "lines.png")
+    (build / "cameras.json").write_text(json.dumps(cams))
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    assert views.main([str(build), "--brief", str(tmp_path / "brief.json"), "--style", "soft style", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert cams[0]["id"] + ": " in out and "living room" in out and "soft style" in out.lower()
+    assert f"{cams[-1]['id']}: no lines.png, skipped" in out
+
+
+def test_main_paints_with_the_pod_client(tmp_path, monkeypatch, capsys):
+    from wenart2.paint import client as client_mod
+    brief = json.loads((FIX / "house.json").read_text())
+    cams = cameras.interior_cameras(recipe.build(brief), "salon")
+    build = tmp_path / "build"
+    (build / "views" / cams[0]["id"]).mkdir(parents=True)
+    lines_png(build / "views" / cams[0]["id"] / "lines.png")
+    (build / "cameras.json").write_text(json.dumps(cams))
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    fake = FakeClient([100, 220])
+    fake.wait_ready = lambda: {}
+    monkeypatch.setattr(client_mod.PaintClient, "from_pod_json", classmethod(lambda cls, path=None, **kw: fake))
+    monkeypatch.setattr(views, "kept", lambda lines, img: float(np.asarray(img)[0, 0, 0]) / 255)
+    assert views.main([str(build), "--brief", str(tmp_path / "brief.json"), "--style", "s", "--seeds", "2"]) == 0
+    assert "seed 1" in capsys.readouterr().out
+    assert (build / "views" / cams[0]["id"] / "render.json").is_file()
