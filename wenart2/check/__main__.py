@@ -26,7 +26,7 @@ def run(ingest_dir, read_dir, out_dir):
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
     fac_report, fac_mism = fac.apply(brief) if not errors else ({"sides": {}, "removed": [], "notes": []}, [])
-    snapped = snp.snap(brief, ingest_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
+    snapped = snp.snap(brief, ingest_dir, read_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
     rooms, mism = cmp.compare(brief, ingest_dir) if not errors else ([], [])
     mism += fac_mism
     mism, settled = cmp.settle(mism, read_dir)

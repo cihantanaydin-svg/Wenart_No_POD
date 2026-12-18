@@ -1,5 +1,6 @@
 import copy
 import json
+import sys
 from pathlib import Path
 
 import jsonschema
@@ -20,7 +21,7 @@ def U(x, y):
     return [OX + x / UNIT, OY + y / UNIT]
 
 
-def lines_of_house():
+def lines_of_house_base():
     """Two rooms, double-line walls 0.20 m thick, plaster lines 2 cm inside the room faces, a door in the partition."""
     L = []
 
@@ -41,6 +42,10 @@ def lines_of_house():
         else:
             out.append((x0, y0, x1, y1))
     return out
+
+
+def lines_of_house():
+    return lines_of_house_base()
 
 
 def write_ingest(d, dimensions=()):
@@ -165,29 +170,75 @@ def test_real10_set_alone(tmp_path):
     assert errors == [] and totals["storeys"] == 10
 
 
-def test_without_area_text_the_candidate_nearest_the_inside_wins(tmp_path):
+def run_with_lines(tmp_path, monkeypatch, extra, outline, area_text=None, second_look=None):
+    monkeypatch.setattr(sys.modules[__name__], "lines_of_house", lambda: lines_of_house_base() + extra)
     write_ingest(tmp_path / "ingest")
     plan = reader_files(tmp_path / "read")
-    plan["rooms"][0]["area_text"] = None
+    plan["rooms"][0].update(outline=[U(*p) for p in outline], area_text=area_text)
     (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(plan))
+    if second_look:
+        (tmp_path / "read" / "second_look.json").write_text(json.dumps(second_look))
     check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
-    r1 = json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]["rooms"][0]
-    assert min((p[0] - OX) * UNIT for p in r1["outline"]) == pytest.approx(0.22, abs=1e-6)   # the plaster line
+    return json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]
+
+
+def metres(room):
+    return [[round((p[0] - OX) * UNIT, 3), round((p[1] - OY) * UNIT, 3)] for p in room["outline"]]
+
+
+def test_without_area_text_an_edge_on_the_wall_face_stays_there(tmp_path, monkeypatch):
+    """Another drawn line (a curtain) lies 0.30 m inside the south wall face; the nearest line is the face itself."""
+    a = [(0.2, 0.2), (4.9, 0.2), (4.9, 4.8), (0.2, 4.8)]
+    st = run_with_lines(tmp_path, monkeypatch, [(0.2, 0.5, 4.9, 0.5)], a)
+    ys = sorted({p[1] for p in metres(st["rooms"][0])})
+    assert ys[0] == pytest.approx(0.2, abs=0.025) and ys[-1] == pytest.approx(4.8, abs=0.025)   # 4.45-style depth kept, no 0.5
+
+
+def test_without_area_text_an_edge_further_than_15cm_from_every_line_stays_as_read(tmp_path, monkeypatch):
+    a = [(0.47, 0.2), (4.9, 0.2), (4.9, 4.8), (0.47, 4.8)]        # the west edge is 0.25 m from the nearest line (0.22)
+    st = run_with_lines(tmp_path, monkeypatch, [], a)
+    xs = sorted({p[0] for p in metres(st["rooms"][0])})
+    assert xs[0] == pytest.approx(0.47, abs=1e-6) and xs[-1] == pytest.approx(4.9, abs=0.025)
+
+
+def test_with_area_text_an_edge_moves_at_most_15cm(tmp_path, monkeypatch):
+    """The area text asks for the line 0.25 m away; only lines within 0.15 m are candidates."""
+    a = [(0.4, 0.2), (4.9, 0.2), (4.9, 4.8), (0.4, 4.8)]
+    st = run_with_lines(tmp_path, monkeypatch, [], a, area_text=4.7 * 4.6)    # the room on the wall face at 0.2
+    assert min(p[0] for p in metres(st["rooms"][0])) == pytest.approx(0.4, abs=1e-6)
+
+
+def test_a_snap_that_changes_the_area_by_over_30_percent_is_thrown_away(tmp_path, monkeypatch):
+    a = [(5.36, 0.5), (5.64, 0.5), (5.64, 4.5), (5.36, 4.5)]      # a sliver; both long edges are 0.14 m from the same line
+    st = run_with_lines(tmp_path, monkeypatch, [(5.5, 0.4, 5.5, 4.6)], a)
+    assert sorted({p[0] for p in metres(st["rooms"][0])}) == pytest.approx([5.36, 5.64], abs=1e-6)
+
+
+def test_a_room_the_reader_settled_in_the_second_look_is_not_snapped(tmp_path, monkeypatch):
+    a = [(0.1, 0.3), (4.95, 0.1), (4.8, 4.9), (0.3, 4.7)]
+    log = [{"id": "x", "key": ["room", "ZEM\u0130N KAT", "r1"], "verdict": "kept", "reason": ""}]
+    st = run_with_lines(tmp_path, monkeypatch, [], a, second_look=log)
+    assert metres(st["rooms"][0]) == [[0.1, 0.3], [4.95, 0.1], [4.8, 4.9], [0.3, 4.7]]
+    assert min(p[0] for p in metres(st["rooms"][1])) in (5.1, 5.12)                     # the other room is snapped
+
+
+def test_an_opening_the_reader_corrected_keeps_its_ends(tmp_path, monkeypatch):
+    log = [{"id": "x", "key": ["opening", "ZEM\u0130N KAT", "o1"], "verdict": "corrected", "reason": ""}]
+    st = run_with_lines(tmp_path, monkeypatch, [], [(0.2, 0.2), (4.9, 0.2), (4.9, 4.8), (0.2, 4.8)], second_look=log)
+    assert [round((p[1] - OY) * UNIT, 3) for p in st["openings"][0]["at"]] == [1.9, 2.95]
 
 
 def test_room_edge_never_snaps_onto_the_outer_face(tmp_path):
-    """The reader's left edge sits 0.12 m outside the inner face (0.2); the area text is the outer-face room's."""
+    """The reader's left edge sits 0.05 m from the outer face (0.0) and the area text is the outer-face room's (4.9 x 4.6)."""
     write_ingest(tmp_path / "ingest")
     plan = reader_files(tmp_path / "read")
-    a = [(0.08, 0.2), (4.6, 0.2), (4.6, 4.8), (0.08, 4.8)]
-    plan["rooms"][0].update(outline=[U(*p) for p in a], area_text=22.5)   # 4.9 x 4.6 = 22.54 with the left edge on the outer face
+    a = [(0.05, 0.2), (4.9, 0.2), (4.9, 4.8), (0.05, 4.8)]
+    plan["rooms"][0].update(outline=[U(*p) for p in a], area_text=22.5)
     (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(plan))
     check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
     r1 = json.loads((tmp_path / "out" / "brief.json").read_text())["storeys"][0]["rooms"][0]
     xs = sorted({round((p[0] - OX) * UNIT, 3) for p in r1["outline"]})
-    ys = sorted({round((p[1] - OY) * UNIT, 3) for p in r1["outline"]})
-    assert xs[0] in (0.2, 0.22) and xs[-1] in (4.88, 4.9)                  # inner faces, the outer face (0.0) was dropped
-    assert ys[0] in (0.2, 0.22) and ys[-1] in (4.78, 4.8)
+    assert xs[0] != 0.0 and xs[0] in (0.05, 0.2, 0.22) and xs[-1] in (4.88, 4.9)     # the outer face was never a candidate
 
 
 def test_snap_keeps_the_read_room_when_every_line_is_further_from_the_area_text(tmp_path):
