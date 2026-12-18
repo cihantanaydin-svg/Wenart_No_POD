@@ -88,7 +88,7 @@ def test_rooms_and_facade_columns(tmp_path):
     make_project(tmp_path)
     (tmp_path / "golden").mkdir()
     r = sb.project_row("p1", tmp_path / "out", tmp_path / "golden", tmp_path / "none.json", tmp_path / "none.md")
-    assert r["rooms"] == {"with_text": 3, "after_snap": 2, "as_read": 2}
+    assert r["rooms"] == {"with_text": 3, "after_snap": 2, "as_read": 2, "drawing_disagrees": 0}
     assert r["facade"] == {"matched": 7, "elevation": 9}
     assert r["judges"] is None and r["cost"] is None
 
