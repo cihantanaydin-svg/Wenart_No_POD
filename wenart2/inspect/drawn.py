@@ -45,26 +45,31 @@ RICH = 0.2            # a cell where the drawing has this share of ink is drawn 
                       # drawing's lines all stay and the model's own lines go, so plain model bars do not cut up drawn balusters
 THIN_ROUNDS = 40
 DOUBLE_PX, DOUBLE_SHARE = 3.0, 0.6   # a piece within DOUBLE_PX of a model line along this share of its length is a double
-REASONS = ("off_building", "below_ground", "roof", "behind_camera", "outside_frame", "hidden", "double")
+MARK_TAN, MARK_MIN_M = 0.05, 0.2   # on glass: a line within 3 degrees of upright or level and this long is a bar, the rest are symbols
+REASONS = ("off_building", "below_ground", "roof", "mark", "behind_camera", "outside_frame", "hidden", "double")
 
 
 # ---------------------------------------------------------------- one side, square-on
 
 def close_railings(zbuf, cls, classes):
     """A railing of bars is see-through, and a line drawn on it must not fall between the bars onto the wall behind: the gaps
-    between railing pixels (up to RAIL_GAP_M) take the depth of the nearest railing pixel when that is nearer to the viewer."""
+    between railing pixels (up to RAIL_GAP_M) take the depth of the nearest railing pixel when that is nearer to the viewer,
+    and the railing's class. -> (depth, class)"""
     if "railing" not in classes:
-        return zbuf
+        return zbuf, cls
     rail = (cls == classes.index("railing")).astype(np.uint8)
     if not rail.any():
-        return zbuf
+        return zbuf, cls
     k = max(3, int(RAIL_GAP_M * PPM) | 1)
     new = cv2.morphologyEx(rail, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)).astype(bool) & ~rail.astype(bool)
     _, lab = cv2.distanceTransformWithLabels(1 - rail, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
     near = np.argwhere(rail)[lab[new] - 1]
-    out = zbuf.copy()
-    out[new] = np.maximum(out[new], zbuf[near[:, 0], near[:, 1]])
-    return out
+    out, kind = zbuf.copy(), cls.copy()
+    d = zbuf[near[:, 0], near[:, 1]]
+    nearer = d > out[new]
+    out[new] = np.where(nearer, d, out[new])
+    kind[new] = np.where(nearer, classes.index("railing"), kind[new])    # what a line there lies on is the railing, not the glass behind
+    return out, kind
 
 
 class Side:
@@ -75,9 +80,10 @@ class Side:
         mx0, mx1, top = el.model_extent(prisms, m)
         self.fr = fr = el.Frame(mx0 - PAD_M, mx1 + PAD_M, m.ground - PAD_M, top + PAD_M, PPM)
         r = el.render_model(prisms, m, fr)
-        self.zbuf = close_railings(r["depth"], r["cls"], r["classes"])
-        self.cls, self.roof = r["cls"], (r["classes"].index("roof") if "roof" in r["classes"] else -1)
-        self.eaves_row = self._eaves(r["cls"])
+        self.zbuf, self.cls = close_railings(r["depth"], r["cls"], r["classes"])
+        self.roof = r["classes"].index("roof") if "roof" in r["classes"] else -1
+        self.panes = [r["classes"].index(c) for c in ("glass", "door") if c in r["classes"]]
+        self.eaves_row = self._eaves(self.cls)
         mask = r["mask"] & np.isfinite(self.zbuf)
         # distance (px) to the nearest model pixel, and which one it is: the depth of a piece off the model is taken from there
         far = np.where(mask, 0, 1).astype(np.uint8)
@@ -149,8 +155,14 @@ class Side:
         below = mid[:, 1] < m.ground - GROUND_TOL_M
         off = ~below & ~(dist_m <= GROW_M * self.fr.ppm)
         roof = ~below & ~off & self._is_roof(mid[:, 0], mid[:, 1], cls_m)
+        # on glass and door leaves the drawing also carries its symbols (opening triangles, reflection strokes, circles): only
+        # the straight upright and level lines of some length are glazing bars and panels
+        ad = np.abs(dd)
+        bar = (np.minimum(ad[:, 0], ad[:, 1]) <= MARK_TAN * np.maximum(ad[:, 0], ad[:, 1])) & (length[seg] >= MARK_MIN_M)
+        mark = ~below & ~off & ~roof & np.isin(cls_m, self.panes) & (dist_m <= 0) & ~bar
         self.dropped["below_ground"], self.dropped["off_building"], self.dropped["roof"] = int(below.sum()), int(off.sum()), int(roof.sum())
-        keep = ~below & ~off & ~roof
+        self.dropped["mark"] = int(mark.sum())
+        keep = ~below & ~off & ~roof & ~mark
         self.seg = seg[keep]
         # a slope (a roof face) has a smooth depth along the piece; a step (balcony against wall) is one depth for the piece
         smooth = np.abs(da - db) <= 2 * plen + 0.05
@@ -215,7 +227,7 @@ def pieces_in_view(side: Side, cam, size, depth_img=None, line_dist=None):
     line_dist: model_line_distance(lines.png); a piece that only repeats a model line is dropped as a double."""
     W, H = size
     dropped = {k: 0 for k in REASONS}
-    dropped.update({k: side.dropped[k] for k in ("off_building", "below_ground", "roof")})
+    dropped.update({k: side.dropped[k] for k in ("off_building", "below_ground", "roof", "mark")})
     if not len(side.A):
         return np.zeros((0, 2, 2)), dropped, np.zeros(0, int)
     xa, ya, za = project_many(cam, side.A)

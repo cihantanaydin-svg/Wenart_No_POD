@@ -2,6 +2,8 @@
 import json
 import math
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -329,10 +331,10 @@ def test_gaps_between_railing_bars_take_the_railings_depth():
     z = np.zeros((40, 60), np.float32)
     for x in range(10, 50, 6):                               # ... behind bars every 6 px (0.12 m) at depth 2
         cls[10:30, x], z[10:30, x] = 0, 2.0
-    out = drawn.close_railings(z, cls, classes)
-    assert (out[12:28, 10:47] == 2.0).all()                  # between the bars: the railing's depth
-    assert out[5, 30] == 0.0 and out[20, 58] == 0.0          # away from the railing: the wall stays
-    assert drawn.close_railings(z, cls, ["wall"]) is z       # no railing class: unchanged
+    out, kind = drawn.close_railings(z, cls, classes)
+    assert (out[12:28, 10:47] == 2.0).all() and (kind[12:28, 10:47] == 0).all()   # between the bars: the railing's depth and class
+    assert out[5, 30] == 0.0 and out[20, 58] == 0.0 and kind[5, 30] == 1          # away from the railing: the wall stays
+    assert drawn.close_railings(z, cls, ["wall"])[0] is z                         # no railing class: unchanged
 
 
 def test_where_the_drawing_is_in_detail_the_models_lines_go():
@@ -346,3 +348,28 @@ def test_where_the_drawing_is_in_detail_the_models_lines_go():
     lines[10, :] = 0                                                                # a model line across the whole picture
     out = drawn.without_cells(lines, rich)
     assert (out[10, :32] == 255).all() and (out[10, 32:] == 0).all()
+
+
+def test_on_glass_only_straight_bars_stay(tmp_path):
+    """The symbols a drawing puts on glass (diagonals, short strokes) are dropped; an upright bar and lines on the wall stay."""
+    from wenart2.inspect import drawn
+    side = object.__new__(drawn.Side)
+    H = W = 200
+    side.fr = SimpleNamespace(w=W, h=H, ppm=50.0, uv=lambda X, Hh: (np.asarray(X) * 50.0, H - np.asarray(Hh) * 50.0))
+    side.m = SimpleNamespace(ground=0.0, s=1.0, c=0.0, side_to_world_xy=lambda along, dep: (along, dep))
+    side.zbuf = np.zeros((H, W), np.float32)
+    side.cls = np.zeros((H, W), int)                         # class 0 wall ...
+    side.cls[50:150, 50:150] = 1                             # ... with a pane (class 1) in the middle: x and height 1 to 3 m
+    side.roof, side.panes = -1, [1]
+    side.eaves_row = np.full(W, -1e9)
+    mask = np.ones((H, W), bool)
+    side.dist, side.lab = np.zeros((H, W), np.float32), np.arange(1, H * W + 1).reshape(H, W)
+    side.coords = np.argwhere(mask)
+    side.dropped = {k: 0 for k in drawn.REASONS}
+    segs = np.array([[2.0, 1.2, 2.0, 2.8],                   # an upright glazing bar on the pane: stays
+                     [1.2, 1.2, 2.8, 2.8],                   # a diagonal across the pane: a symbol
+                     [1.5, 2.0, 1.6, 2.0],                   # a 10 cm stroke on the pane: a symbol
+                     [0.2, 0.2, 0.9, 0.9]])                  # a diagonal on the wall: stays
+    A, B = side._pieces(segs)
+    kept = set(side.seg.tolist())
+    assert kept == {0, 3} and side.dropped["mark"] > 0
