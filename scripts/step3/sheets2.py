@@ -13,6 +13,11 @@ out = ROOT / (sys.argv[3] if len(sys.argv) > 3 else "results/checkpoint2b")
 out.mkdir(parents=True, exist_ok=True)
 
 
+# per project, where the round's interior pick does not apply: (tag, label, (extra label, extra tag) or None)
+OTHER = {"real17": ("zwords", "round 2: as the plan draws it (no furniture drawn)", ("round 2: furnished from stock, not from the plan", "qwords")),
+         "real15": ("zkwords", "round 2 (line render, polished; the Qwen picture was cut off)", None)}
+
+
 def sheet(title, note, dest, panels, rows):
     cmd = [sys.executable, "-m", "wenart2.sheet", "--title", title, "--note", note, "--rows", str(rows), "--out", str(dest)]
     cmd += [f"{k}={v if v and Path(v).is_file() else ''}" for k, v in panels]
@@ -35,17 +40,20 @@ for p in ["real06", "real17", "real15", "real13", "real10"]:
         ("guide: the elevation's lines through the camera", str(b4 / "views/ext_front/lines_drawn.png")),
         ("round 2: street front", str(b4 / f"views/ext_front/render_{ext_tag}.png")),
         ("round 2: street corner", str(b4 / f"views/ext_street_l/render_{ext_tag}.png")),
-        ("round 1: street corner (not accepted for geometry)", str(b3 / "views/ext_street_l/render_klein_ref3.png")),
+        ("round 1: street corner", str(b3 / "views/ext_street_l/render_klein_ref3.png")),
     ], 2)
     ints = [i for i, c in cams.items() if c["kind"] == "interior"]
     first = next((i for i in ints if (b3 / f"views/{i}/render_qwen.png").is_file()), ints[0] if ints else None)
     if first is None:
         continue
     other = next((i for i in ints if i != first and cams[i]["room"] == cams[first]["room"]), None)
+    tag, label, extra = OTHER.get(p, (int_tag, "round 2", None))
     panels = [("the plan with the camera (red)", str(ROOT / f"out/{p}/rooms/{first}.png")),
-              ("round 2", str(b4 / f"views/{first}/render_{int_tag}.png")),
+              (label, str(b4 / f"views/{first}/render_{tag}.png")),
               ("round 1", str(b3 / f"views/{first}/render_qwen.png"))]
-    if other:
+    if extra:
+        panels.append((extra[0], str(b4 / f"views/{first}/render_{extra[1]}.png")))
+    elif other and (b4 / f"views/{other}/render_{tag}.png").is_file():
         panels += [("the plan with the second camera", str(ROOT / f"out/{p}/rooms/{other}.png")),
-                   ("round 2, second view", str(b4 / f"views/{other}/render_{int_tag}.png"))]
-    sheet(f"{p}: interior {cams[first]['room']}, round 2 ({int_tag})", "furnished from the reader's words about what the plan draws in view", out / f"{p}_interior.png", panels, 2 if other else 1)
+                   ("round 2, second view", str(b4 / f"views/{other}/render_{tag}.png"))]
+    sheet(f"{p}: interior {cams[first]['room']}, round 2 ({tag})", "furnished from the reader's words about what the plan draws in view", out / f"{p}_interior.png", panels, 2 if len(panels) > 3 else 1)

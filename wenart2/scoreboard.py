@@ -274,7 +274,8 @@ def markdown(rows):
           "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
           "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",
-          "- Views: from `results/judges.json`. $ and min: the `COSTS.md` rows that name the project (a shared row counts for each project it names).", ""]
+          "- Views: from `results/judges.json`: views that at least 3 of 4 blind votes accept. Since the change round after Checkpoint 2 the judges are asked "
+          "about geometry against the drawing first (the first round's verdicts, asked more loosely, are in `results/judges_round1.json`). $ and min: the `COSTS.md` rows that name the project (a shared row counts for each project it names).", ""]
     return "\n".join(L)
 
 

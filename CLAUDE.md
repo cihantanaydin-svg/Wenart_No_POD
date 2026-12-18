@@ -95,12 +95,16 @@ and through the camera, and a line-controlled painter (Z-Image, scale 1.0) paint
 street view to hold beside the elevation. Left out of that guide: roof hatch, the drawing's symbols on glass (only upright
 and level bars stay), lines the model already has; where the drawing is in detail (balusters) it wins over the model's
 lines. An edit model over that render (klein) looks more like a photograph but adds gables, annexes and cladding again:
-judges took the plain line-controlled render. Plans and elevations disagree by 0.2 to 0.45 m about where some windows
-sit (15 of 16 second looks): outside, the model follows the elevation in place, height and sill. Readers also write
-`roof.top`, `roof.eaves`, railing kinds, words about each front (`facade.sides[].details`) and about each interior view
-(`read/room_words.json`, pass 6, prompt_room.md; a view with no drawn furniture keeps the stock furniture). Open: roofs of
-several parts (cross gables, dormers, chimneys) are one plain roof in the model. Never edit a module that a running job
-imports in two steps: write the whole change at once.
+judges, asked about geometry first, took the plain line-controlled render (3 to 1) and accepted 4 of 5 street fronts.
+Plans and elevations disagree by 0.2 to 0.45 m about where some windows sit (15 of 16 second looks): outside, the model
+follows the elevation in place, height and sill. Readers also write `roof.top`, `roof.eaves`, railing kinds, words about
+each front (`facade.sides[].details`) and about each interior view (`read/room_words.json`, pass 6, prompt_room.md).
+Interiors: Qwen from the clay picture with those room words is accepted on 3 of 4; Z-Image interiors are not (furniture
+sketched on walls). A room whose plan draws no furniture: judges take the empty room, a client may not (open question).
+Qwen needs about 120 s a picture on an A100 and the pod proxy cuts a call at about 100 s: use a faster GPU or make the
+paint call a job that is polled. Open: what the drawing shows beyond the plain model (a porch, cross gables, chimneys) is
+in neither the model nor the guide. Never edit a module that a running job imports in two steps: write the whole change
+at once.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
