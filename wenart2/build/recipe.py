@@ -100,6 +100,7 @@ def build(brief: dict) -> Model:
     m = Model(ground_z=gl, street_side=site.get("street_side"), origin=(ox, oy))
     out = m.prisms
     fps, carry = [], []
+    low = next((i for i, s in enumerate(storeys) if s["level"] >= gl - 0.05), 0)   # the lowest storey above the ground
     zmax = storeys[-1]["level"] + storeys[-1]["height"] - SLAB   # a tall panel stops at the top storey's ceiling
     for i, s in enumerate(storeys):
         p = plan_of(s)
@@ -152,7 +153,7 @@ def build(brief: dict) -> Model:
                 _stair(out, ring(st["outline"], s), st.get("up"), level, (nxt - level) if nxt is not None else s["height"], name, k)
         balconies = [ring(b["outline"], s) for b in p.get("balconies") or []]
         for k, b in enumerate(p.get("balconies") or []):
-            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None)
+            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None, ground=i == low)
         if i == 0 and level > gl + 0.05:   # the lowest floor is above the ground: carry it down on a solid base
             _add(out, "wall", fp, gl, level - SLAB, name, f"{name}:plinth", True)
             _add(out, "wall", unary_union(balconies).difference(fp) if balconies else None, gl, level - 0.15, name,
@@ -163,6 +164,8 @@ def build(brief: dict) -> Model:
     m.top_z = top["level"] + top["height"]
     below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
     _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below)
+    if (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
+        _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
     ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
     low = [f for lv, f in fps if lv <= gl + 0.05]
     if low:
@@ -430,12 +433,12 @@ def _stair(out, poly, up, level, rise_total, storey, k, closed=False):
              storey, f"{storey}:stair{k}")
 
 
-def _balcony(out, poly, fp, b, level, storey, k, below=None):
+def _balcony(out, poly, fp, b, level, storey, k, below=None, ground=False):
     # no floor where the storey below is itself solid (a terrace over a lower flat): it would overlap its roof slab
     floor = poly.difference(fp)
     _add(out, "balcony", floor if below is None else floor.difference(below.buffer(0.01)), level - 0.15, level, storey, f"{storey}:balcony{k}")
-    kind = b.get("railing") or "solid"
-    if kind == "none":
+    kind = b.get("railing") or (None if ground else "solid")   # a terrace on the ground has no parapet unless one is drawn
+    if kind in (None, "none"):
         return
     top = level + (b.get("railing_height") or 1.0)
     away = fp.buffer(0.02)                                           # the building's wall side has no railing
@@ -446,7 +449,7 @@ def _balcony(out, poly, fp, b, level, storey, k, below=None):
     _add(out, "railing", poly.difference(poly.buffer(-0.05)).difference(away), top - RAIL_H, top, storey, rid)  # top rail
     if kind == "glass":
         _add(out, "glass", poly.difference(poly.buffer(-0.02)).difference(away), level, top - RAIL_H, storey, rid)
-    else:  # bars: one every BAR_GAP along the edge, the end ones at the corners of each run
+    else:  # bars and balusters: posts one every BAR_GAP along the edge, the end ones at the corners of each run
         line = poly.buffer(-0.03).exterior.difference(fp.buffer(0.06))
         for run in (line.geoms if hasattr(line, "geoms") else [line]):
             n = max(1, round(run.length / BAR_GAP))
@@ -482,6 +485,8 @@ def _roof(out, roof, fp, zb, storey, below=None):
     b = (-a[1], a[0])                                 # across
     c = mrr.centroid
     ov = roof["overhang"] if roof.get("overhang") is not None else 0.5
+    if roof.get("eaves") is not None:
+        zb = roof["eaves"]                            # the roof starts at the eaves line the elevations mark
     pitch = roof["pitch"] if roof.get("pitch") is not None else (10.0 if form == "shed" else 30.0)
     la0 = max(abs((q[0] - c.x) * a[0] + (q[1] - c.y) * a[1]) for q in cs)
     wb0 = max(abs((q[0] - c.x) * b[0] + (q[1] - c.y) * b[1]) for q in cs)
@@ -496,6 +501,15 @@ def _roof(out, roof, fp, zb, storey, below=None):
         la, wb = max(min(la, ext[0]), la0), max(min(wb, ext[1]), wb0)
     t = math.tan(math.radians(pitch))
     f = 0.2  # fascia height
+    top = roof.get("top")
+    if top is not None:  # the roof never rises above `top`: lower the pitch (or the arc) so that its highest point sits there
+        avail = max(top - zb - f, 0.05)
+        run = {"gable": wb, "shed": 2 * wb, "hip": min(wb, la)}.get(form)
+        if run:
+            t = avail / run if roof.get("pitch") is None else min(t, avail / run)
+            inferred = False
+        elif roof.get("rise") is None or roof["rise"] > avail:
+            roof = {**roof, "rise": min(roof.get("rise") or 0.4 * wb, avail)}
 
     def V(sa, sb, z):
         return [c.x + a[0] * sa + b[0] * sb, c.y + a[1] * sa + b[1] * sb, z]

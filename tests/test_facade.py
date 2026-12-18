@@ -283,3 +283,47 @@ def test_look_alike_elevations_stay_on_their_named_walls():
         rep, _ = facade.apply(b)
         assert rep["notes"] == [] and (rep["sides"]["e0"]["plan_side"], rep["sides"]["e1"]["plan_side"]) == ("up", "down")
         assert facade.totals(rep)["facade_matched"] == 8
+
+
+# ---------------------------------------------------------------- railings copied from the elevation side a balcony faces
+
+def balcony(outline, **k):
+    return item(kind="balcony", outline=outline, flat="B", **k)
+
+
+def railing_brief(**side_kinds):
+    b = box()
+    b["storeys"][1]["like"] = None
+    del b["storeys"][1]["like"]
+    b["storeys"][0]["balconies"] = [balcony([[700, -150], [1100, -150], [1100, 0], [700, 0]])]                 # a terrace on the ground, south
+    b["storeys"][1]["balconies"] = [balcony([[100, -150], [500, -150], [500, 0], [100, 0]]),                    # south
+                                    balcony([[W, 100], [W + 150, 100], [W + 150, 400], [W, 400]]),             # east
+                                    balcony([[600, D], [900, D], [900, D + 150], [600, D + 150]], railing="glass")]   # north, drawn in the plan
+    for sd in b["facade"]["sides"]:
+        sd.update(side_kinds.get(sd["side"], {}))
+    jsonschema.Draft202012Validator(SCHEMA).validate(b)
+    return b
+
+
+def kinds(b):
+    return [[x.get("railing") for x in s.get("balconies", [])] for s in b["storeys"]]
+
+
+def test_a_sides_railing_reaches_the_balcony_facing_it_and_no_other():
+    b = railing_brief(south={"railing": "balusters", "ground_railing": "bars"}, east={"railing": "glass"}, north={"railing": "solid"})
+    facade.apply(b)
+    assert kinds(b) == [["bars"], ["balusters", "glass", "glass"]]            # the plan's own kind is kept; ground terrace: ground_railing
+    assert b["storeys"][1]["balconies"][0]["by"] == "code" and "railing" in b["storeys"][1]["balconies"][0]["ev"]["text"]
+    assert b["storeys"][1]["balconies"][2]["by"] == "model"
+    jsonschema.Draft202012Validator(SCHEMA).validate(b)
+    again = copy.deepcopy(b)
+    facade.apply(again)
+    assert again == b                                                          # a second run changes nothing
+
+
+def test_a_null_kind_changes_nothing_and_a_side_without_one_passes_to_the_next():
+    b = railing_brief(south={"railing": "balusters", "ground_railing": None})
+    facade.apply(b)
+    assert kinds(b) == [[None], ["balusters", "balusters", "glass"]]            # east draws no kind, its short south edge takes the south's
+    # the ground terrace stays empty: the build draws no railing
+    assert "railing" not in b["storeys"][0]["balconies"][0]
