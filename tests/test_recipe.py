@@ -5,6 +5,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+from shapely import wkt
 from shapely.geometry import Point
 from shapely.ops import unary_union
 
@@ -478,3 +479,85 @@ def test_steps_do_not_overlap_each_other(brief):
         s = stair_pieces(steps_brief(brief, **kw))
         assert sum(p["polygon"].area for p in s) == pytest.approx(unary_union([p["polygon"] for p in s]).area)
         assert len(s) >= 3 and sum(p["polygon"].area for p in s) == pytest.approx(1.5 * 4.0)
+
+
+# ---------------------------------------------------------------- roof top and eaves, railing kinds on the ground
+
+def roof_mesh(m):
+    return next(p for p in m.prisms if p["id"].startswith("roof:") and p.get("mesh"))
+
+
+def sig(p):
+    d = {k: p[k] for k in ("id", "cls", "storey", "inferred")}
+    d["z0"], d["z1"] = round(p["z0"], 6), round(p["z1"], 6)
+    if p.get("polygon") is not None:
+        d["wkt"] = wkt.dumps(p["polygon"], rounding_precision=5)
+    if p.get("mesh"):
+        d["mesh"] = [[round(c, 6) for c in v] for v in p["mesh"]["verts"]]
+    return d
+
+
+def test_a_brief_without_the_new_fields_builds_as_before(brief):
+    want = json.loads((FIX / "house_prisms.json").read_text())      # made with the build before roof.top and the ground rule
+    assert [sig(p) for p in recipe.build(brief).prisms] == want
+
+
+@pytest.mark.parametrize("form", ["gable", "hip", "shed", "barrel"])
+def test_roof_never_rises_above_top(brief, form):
+    roof = {"form": form, "ridge": "y", "pitch": 40.0, "overhang": 0.5, "rise": 2.5}
+    free = recipe.build(block(brief, [rect(0, 0, 600, 1000)], roof))
+    assert max(v[2] for v in roof_mesh(free)["mesh"]["verts"]) > 5.0 + 1e-6           # steep: well above +5.00
+    m = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "top": 5.0}))
+    r = roof_mesh(m)
+    assert max(v[2] for v in r["mesh"]["verts"]) == pytest.approx(5.0) and r["z1"] == pytest.approx(5.0)
+
+
+def test_top_lowers_the_pitch_only_and_fills_a_missing_one(brief):
+    gentle = {"form": "gable", "ridge": "y", "pitch": 5.0, "overhang": 0.5}
+    free = recipe.build(block(brief, [rect(0, 0, 600, 1000)], gentle))
+    high = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**gentle, "top": 9.0}))
+    assert roof_mesh(high)["z1"] == pytest.approx(roof_mesh(free)["z1"]) and roof_mesh(high)["z1"] < 9.0   # a lower roof stays
+    none = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {"form": "gable", "ridge": "y", "pitch": None, "top": 7.0}))
+    assert roof_mesh(none)["z1"] == pytest.approx(7.0) and not roof_mesh(none)["inferred"]
+
+
+def test_eaves_is_where_the_roof_starts(brief):
+    roof = {"form": "gable", "ridge": "y", "pitch": 30.0, "overhang": 0.5}
+    plain = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], roof)))
+    assert plain["z0"] == 3.0
+    low = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 2.75, "top": 4.0})))
+    assert low["z0"] == 2.75 and low["z1"] == pytest.approx(4.0)
+    m = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 3.5}))
+    assert roof_mesh(m)["z0"] == 3.5
+    wall = next(p for p in m.prisms if p["id"] == "roof:eaves_wall")                # no gap between the walls and the roof
+    assert (wall["z0"], wall["z1"]) == (3.0, 3.5)
+
+
+def test_balusters_build_like_bars(brief):
+    bars, bal = railing(brief, railing="bars"), railing(brief, railing="balusters")
+    assert bal and [sig(p) for p in bal] == [sig(p) for p in bars]
+
+
+def ground_brief(brief, **kw):
+    b = copy.deepcopy(brief)
+    t = {"kind": "balcony", "outline": rect(1000, 100, 1300, 500), "flat": "T", "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model", **kw}
+    b["storeys"][0]["balconies"] = [t]
+    validate(b)
+    return b
+
+
+def test_a_ground_terrace_without_a_kind_has_no_railing(brief):
+    m = recipe.build(ground_brief(brief))
+    assert not [p for p in m.prisms if p["id"] == "ZEMİN KAT:railing0"] and any(p["id"] == "ZEMİN KAT:balcony0" for p in m.prisms)
+    m = recipe.build(ground_brief(brief, railing=None))
+    assert not [p for p in m.prisms if p["id"] == "ZEMİN KAT:railing0"]
+    m = recipe.build(ground_brief(brief, railing="glass"))                        # a kind that is drawn is built
+    assert [p for p in m.prisms if p["id"] == "ZEMİN KAT:railing0"]
+
+
+def test_a_balcony_above_ground_without_a_kind_keeps_the_solid_default(brief):
+    assert [p["cls"] for p in railing(brief, railing=None)] == ["railing"]          # one solid parapet, 1.0 m
+    b = copy.deepcopy(brief)
+    del b["storeys"][1]["balconies"][0]["railing"]
+    (p,) = [p for p in recipe.build(b).prisms if p["id"] == "1. KAT:railing0"]
+    assert (p["z0"], p["z1"]) == (3.0, 4.0)

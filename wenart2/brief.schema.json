@@ -456,8 +456,11 @@
             "solid",
             "glass",
             "bars",
-            "none"
-          ]
+            "balusters",
+            "none",
+            null
+          ],
+          "description": "solid parapet, glass, bars (posts and a top rail), balusters (built like bars), none; null or missing: unknown (the check copies it from the elevation side the balcony faces)"
         },
         "area_text": {
           "type": [
@@ -531,6 +534,20 @@
             null
           ],
           "description": "the plan axis the ridge runs along"
+        },
+        "top": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "level in m of the roof's highest point (ridge or apex) as the sections and elevations mark it; the build never rises above it"
+        },
+        "eaves": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "level in m of the eaves line, where the roof starts; null when not marked"
         }
       }
     },
@@ -661,6 +678,28 @@
                     }
                   }
                 }
+              },
+              "railing": {
+                "enum": [
+                  "solid",
+                  "glass",
+                  "bars",
+                  "balusters",
+                  "none",
+                  null
+                ],
+                "description": "the kind of railing the elevation draws on this side's balconies above the ground"
+              },
+              "ground_railing": {
+                "enum": [
+                  "solid",
+                  "glass",
+                  "bars",
+                  "balusters",
+                  "none",
+                  null
+                ],
+                "description": "the same for terraces at ground level; null means none drawn"
               }
             }
           }

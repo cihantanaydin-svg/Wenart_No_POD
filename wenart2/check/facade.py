@@ -12,6 +12,7 @@ import itertools
 import math
 
 import numpy as np
+from shapely.geometry import Point, Polygon
 
 from wenart2.check import compare as cmp
 from wenart2.check import merge as mrg
@@ -254,6 +255,39 @@ def _choose_walls(brief, sides, src, idx, report):
     return out
 
 
+def _copy_railings(brief, sides, chosen, src, users, report):
+    """A balcony or terrace of the plan with no `railing` takes the kind of the elevation side its outer edges face
+    (the one with the most edge length). A terrace on the lowest above-ground storey takes the side's `ground_railing`;
+    a null kind changes nothing (the build then gives a ground terrace no railing)."""
+    storeys, unit_m = brief.get("storeys", []), brief["unit_m"]
+    gl = (brief.get("site") or {}).get("ground_level") or 0.0
+    low = min((i for i, s in enumerate(storeys) if s["level"] >= gl - 0.05), key=lambda i: storeys[i]["level"], default=None)
+    for si in sorted(set(src)):
+        st = storeys[si]
+        ring = st.get("outline") or []
+        todo = [b for b in st.get("balconies") or [] if not b.get("railing") and len(b.get("outline") or []) >= 3]
+        if len(ring) < 3 or not todo:
+            continue
+        ground = users[si] == [low]
+        building = Polygon(ring).buffer(0).buffer(ON_OUTLINE_M / unit_m)
+        for b in todo:
+            votes = {}
+            for a, c, en in _edges(b["outline"]):
+                if building.contains(Point(*((a + c) / 2))):
+                    continue                             # an edge on or inside the building's own wall is no outer edge
+                for k, side in enumerate(sides):
+                    if id(side) in chosen and np.dot(en, chosen[id(side)][0]) >= abs(en[0] * chosen[id(side)][0][1] - en[1] * chosen[id(side)][0][0]):
+                        votes[k] = votes.get(k, 0.0) + float(np.hypot(*(c - a)))
+            for k in sorted(votes, key=votes.get, reverse=True):
+                kind = sides[k].get("ground_railing" if ground else "railing")
+                if kind:
+                    b["railing"], b["by"] = kind, "code"
+                    ev = b.setdefault("ev", {})
+                    ev["text"] = (ev["text"] + " | " if ev.get("text") else "") + f"railing {kind!r} from the {'ground_railing' if ground else 'railing'} of {sides[k]['sheet']}"
+                    report.setdefault("railings", []).append({"storey": st["name"], "flat": b.get("flat"), "railing": kind, "sheet": sides[k]["sheet"]})
+                    break
+
+
 def apply(brief):
     sides = (brief.get("facade") or {}).get("sides") or []
     report = {"sides": {}, "removed": [], "notes": []}
@@ -330,6 +364,7 @@ def apply(brief):
             mism.append({"path": f"facade.sides[{sides.index(side)}].openings[{e['j']}]", "kind": "facade", "where": "elevation", "side": name,
                          "sheet": side["sheet"], "storey": e["o"]["storey"], "opening": e["j"],
                          "note": "elevation opening on a storey the brief does not have", "crop": _crop_elevation(brief, side["sheet"], None, e["o"])})
+    _copy_railings(brief, sides, chosen, src, users, report)
     for s0, ops in to_delete.items():
         storeys[s0]["openings"] = [o for o in storeys[s0]["openings"] if id(o) not in ops]
         report["removed"] += [{"storey": sname, "opening": op["id"], "side": side, "panel_x": x}
