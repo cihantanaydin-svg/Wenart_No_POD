@@ -1,0 +1,13 @@
+_v1/
+.claude/worktrees/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+.env
+out/
+# Client drawings, truth and renders. This repository is PUBLIC on GitHub (checked 2026-12-18), so they stay out of
+# git until it is private. Rebuild them from _v1 with scripts/make_golden.sh. Remove these lines once it is private.
+golden/
+results/
