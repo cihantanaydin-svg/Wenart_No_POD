@@ -1,0 +1,124 @@
+"""python -m wenart2.paint.views <build dir> --brief brief.json --style TEXT [--seeds 3] [--refine] [--model zimage]
+[--only ID ...] [--dry-run] [--pod out/pod.json]
+
+Paints every view of a build folder (cameras.json and views/<id>/lines.png): the prompt is made from the brief and the
+camera (prompts.py), ``--seeds`` seeds are painted with the lines control (scale 1.0) and the one with the highest
+geometry kept (kept.py) wins. With ``--refine`` the winner is upscaled 1.4 (sizes multiples of 16, long side at most
+2160) and painted again from that image (strength 0.375, same lines control scaled up, control scale 0.8); the refined
+render replaces the winner unless its kept is more than 0.02 lower. Writes views/<id>/render.png and render.json
+(prompt, model, each seed's kept, the chosen seed, refined or not, seconds). ``--dry-run`` only prints the prompts.
+"""
+from __future__ import annotations
+
+import argparse
+import inspect
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from wenart2.paint.controls import make_control
+from wenart2.paint.kept import kept
+from wenart2.paint.prompts import make_model, view_prompt
+
+SEED_SCALE = 1.0
+REFINE_UPSCALE = 1.4
+REFINE_STRENGTH = 0.375
+REFINE_SCALE = 0.8
+REFINE_TOLERANCE = 0.02   # the refined render is kept unless its kept is more than this lower
+MAX_SIDE = 2160
+
+
+def paint(client, model: str, control, prompt: str, **kw):
+    """The one place that calls ``PaintClient.paint``: ``model`` is passed only when the client takes it."""
+    if "model" in inspect.signature(client.paint).parameters:
+        kw["model"] = model
+    return client.paint(control, prompt, **kw)
+
+
+def refine_size(width: int, height: int) -> tuple[int, int]:
+    """The size 1.4 times larger, each side a multiple of 16, the long side at most MAX_SIDE."""
+    w, h = width * REFINE_UPSCALE, height * REFINE_UPSCALE
+    f = min(1.0, MAX_SIDE / max(w, h))
+    return min(MAX_SIDE, round(w * f / 16) * 16), min(MAX_SIDE, round(h * f / 16) * 16)
+
+
+def upscale_lines(control: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    import cv2
+    g = cv2.resize(control, size, interpolation=cv2.INTER_LINEAR)
+    return np.where(g > 96, 255, 0).astype(np.uint8)
+
+
+def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool = False, model: str = "zimage") -> dict:
+    """Paint one view folder; writes render.png and render.json there and returns the json."""
+    t0 = time.time()
+    lines = guide / "lines.png"
+    control = make_control(guide, "lines")
+    h, w = control.shape[:2]
+    best = None   # (kept, seed, image)
+    runs = []
+    for seed in range(seeds):
+        img, _ = paint(client, model, control, prompt, control_scale=SEED_SCALE, seed=seed, width=w, height=h)
+        k = kept(lines, img)
+        runs.append({"seed": seed, "kept": round(k, 4)})
+        if best is None or k > best[0]:
+            best = (k, seed, img)
+    k, seed, img = best
+    out = {"prompt": prompt, "model": model, "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
+           "refined": False}
+    if refine:
+        rw, rh = refine_size(w, h)
+        init = np.asarray(Image.fromarray(img).resize((rw, rh), Image.LANCZOS))
+        big, _ = paint(client, model, upscale_lines(control, (rw, rh)), prompt, init=init, strength=REFINE_STRENGTH,
+                       control_scale=REFINE_SCALE, seed=seed, width=rw, height=rh)
+        kr = kept(lines, big)
+        out["refine"] = {"size": [rw, rh], "kept": round(kr, 4)}
+        if kr >= k - REFINE_TOLERANCE:
+            img, out["refined"], out["kept"] = big, True, round(kr, 4)
+    Image.fromarray(np.asarray(img, dtype=np.uint8)).save(guide / "render.png")
+    out["seconds"] = round(time.time() - t0, 1)
+    (guide / "render.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m wenart2.paint.views", description=__doc__.split("\n\n")[0])
+    ap.add_argument("build", help="the build folder with cameras.json and views/")
+    ap.add_argument("--brief", required=True, help="brief.json")
+    ap.add_argument("--style", required=True, help="the style line that goes into every prompt")
+    ap.add_argument("--seeds", type=int, default=3)
+    ap.add_argument("--refine", action="store_true")
+    ap.add_argument("--model", default="zimage")
+    ap.add_argument("--only", nargs="*", help="view ids; default every view")
+    ap.add_argument("--dry-run", action="store_true", help="print the prompts and paint nothing")
+    ap.add_argument("--pod", default=None, help="the pod file (default out/pod.json)")
+    a = ap.parse_args(argv)
+
+    build = Path(a.build)
+    brief = json.loads(Path(a.brief).read_text(encoding="utf-8"))
+    cams = [c for c in json.loads((build / "cameras.json").read_text(encoding="utf-8")) if not a.only or c["id"] in a.only]
+    model = make_model(brief)
+    todo = []
+    for cam in cams:
+        guide = build / "views" / cam["id"]
+        if not (guide / "lines.png").is_file():
+            print(f"{cam['id']}: no lines.png, skipped")
+            continue
+        todo.append((guide, view_prompt(brief, cam, a.style, model)))
+    if a.dry_run:
+        for guide, prompt in todo:
+            print(f"{guide.name}: {prompt}\n")
+        return 0
+    from wenart2.paint.client import POD_JSON, PaintClient
+    client = PaintClient.from_pod_json(a.pod or POD_JSON)
+    client.wait_ready()
+    for guide, prompt in todo:
+        r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model)
+        print(f"{guide.name}: kept {r['kept']:.3f} seed {r['chosen_seed']} refined {r['refined']} {r['seconds']} s")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

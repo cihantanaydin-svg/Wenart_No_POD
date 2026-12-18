@@ -35,6 +35,7 @@ v1: github.com/cihantanaydin-svg/WenArt_RUN, branch `Fable_2nd`, commit `a4697dd
 | `wenart/reading_check/elevation.py` | later (Step 2), as an idea | the scoreboard's facade check; the code hangs on v1's sheet reader |
 | `wenart/gate/` beyond the edge recall | not taken | depth and mask gates need more models; the edge recall is the "kept" number for now |
 | `wenart/polish/prompt.py`, `wenart/style/` | not taken yet | v2's prompts are short; one style line per project comes from the v1 briefs |
+| `wenart2/paint/prompts.py`, `wenart2/paint/views.py` | none (new code) | prompts from the brief and the camera; the per-view seed and refine driver | nothing lifted from v1; the refine numbers (1.4, strength 0.375, control 0.8, 0.02) are the brief's |
 | `assets/references/` (93 Pexels photos) | later (Step 3) | style references for models that take a reference image; Z-Image cannot |
 | `scripts/gpu_run.py` job runner, `scripts/jobs/` | not taken | v2 calls one small paint server; no job scripts |
 | `wenart/ingest` decision logic, `defaults.yaml`, reading-check gates, the Blender build, v1's `CLAUDE.md` rules | never | the brief says so |
