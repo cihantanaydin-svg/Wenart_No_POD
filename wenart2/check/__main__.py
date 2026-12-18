@@ -2,7 +2,9 @@
 Merges the reader's pass files into brief.json, anchors every storey, matches the plans' openings with the elevations', snaps it to the
 DWG's lines, compares it with the drawing's own numbers. Writes brief.json, check.json, mismatches.json (the open ones) and notes.json.
 `packets <ingest dir> <check dir> --out <dir>` writes the evidence packets for the reader's second look;
-`apply <read dir> <answers dir>` writes the reader's corrections back into the read files (see second.py)."""
+`apply <read dir> <answers dir>` writes the reader's corrections back into the read files (see second.py);
+`overlay <ingest dir> <check dir> --out <dir>` draws the checked brief over every plan sheet for the reader's look at the whole plan;
+`apply-complete <read dir>` puts the reader's complete_<sheet>.json (items the brief lacks, items the sheet does not draw) into the plan files (see overlay.py)."""
 import argparse
 import json
 import sys
@@ -57,6 +59,9 @@ def main(argv=None):
     if argv and argv[0] in ("packets", "apply"):
         from wenart2.check import second
         return second.main(argv)
+    if argv and argv[0] in ("overlay", "apply-complete"):
+        from wenart2.check import overlay
+        return overlay.main(argv)
     ap = argparse.ArgumentParser(prog="wenart2.check", description=__doc__.split("\n")[0])
     ap.add_argument("ingest")
     ap.add_argument("read")

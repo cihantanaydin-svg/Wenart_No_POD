@@ -10,10 +10,11 @@
     python -m wenart2.check apply <read dir> <answers dir> [--packets <dir>]
         The reader writes `<id>.answer.json` = {"id", "verdict": corrected | kept | drawing_disagrees, "item", "reason"}
         for each packet. `corrected` items go back into the plan_<sheet>.json or vertical.json they came from;
-        every verdict is appended to `<read dir>/second_look.json`, which the next check reads (compare.settle).
+        every verdict is appended to `<read dir>/second_look.json`, which the next check reads (compare.settle); an answer that
+        ends with a note is logged too (with the note), so it is applied once.
         In a facade answer an entry without `index` (elevation) or with an `id` not on the plan (plan) is added; an
-        entry `{"index": n, "delete": true}` or `{"id": "...", "delete": true}` is removed. Indices mean the positions
-        the packet showed: replacements first, then deletions from the highest index down, then additions at the end.
+        entry `{"index": n, "delete": true}` or `{"id": "...", "delete": true}` is removed. Indices mean the openings
+        the packet showed (matched by storey, kind, x, width; one no longer there is skipped with a note): replacements first, then deletions from the highest index down, then additions at the end.
         An answer file already applied (same bytes, noted in second_look.json) is skipped, so a second run changes nothing.
 """
 import argparse
@@ -216,7 +217,7 @@ def _one(brief, key, ms, ingest_dir, cache):
                 pshapes.append(("poly", ring, EVIDENCE, f"{storey} outline, {side} side"))
                 pboxes.append(_box(ring, g))
         pk.update(path=[m["path"] for m in ms], item={"side": side, "storey": storey, "elevation_openings": eitems, "plan_openings": pitems},
-                  targets=[{"part": "facade", "side": side, "storey": storey, "plan": ptarget}], notes=sorted({m["note"] for m in ms}))
+                  targets=[{"part": "facade", "side": side, "side_index": ai, "storey": storey, "plan": ptarget}], notes=sorted({m["note"] for m in ms}))
         if elev:
             pk["sheet"] = sides[ai]["sheet"]
             pics.append((_union(boxes), shapes, "elevation"))
@@ -264,7 +265,23 @@ def packets(ingest_dir, check_dir, out_dir):
 
 # ---------------------------------------------------------------- apply
 
+def _set_sheet(read_dir, storey):
+    """The plan sheet of a storey by set.json: a `like` storey has its source storey's sheet."""
+    sj = _load(Path(read_dir) / "set.json", {}) or {}
+    rows = {mrg.norm(s.get("name", "")): s for s in sj.get("storeys", [])}
+    st = rows.get(mrg.norm(storey))
+    for _ in range(len(rows)):
+        if st is None or not st.get("like"):
+            break
+        st = rows.get(mrg.norm(st["like"]))
+    return st.get("sheet") if st else None
+
+
 def _plan_file(read_dir, storey, sheet):
+    sid = _set_sheet(read_dir, storey)
+    if sid and (Path(read_dir) / f"plan_{sid}.json").is_file():
+        f = Path(read_dir) / f"plan_{sid}.json"
+        return f, _load(f)
     for f in sorted(Path(read_dir).glob("plan_*.json")):
         p = _load(f)
         if p.get("storey") and mrg.norm(p["storey"]) == mrg.norm(storey):
@@ -276,14 +293,17 @@ def _plan_file(read_dir, storey, sheet):
     return None, None
 
 
-def _put_plan(read_dir, part, storey, sheet, item, add=False, delete=False):
-    """Replace the item with the same id in the storey's plan file; `delete` removes it, `add` appends it when it is not there."""
+def _put_plan(read_dir, part, storey, sheet, item, add=False, delete=False, replace=True):
+    """Replace the item with the same id in the storey's plan file; `delete` removes it, `add` appends it when it is not there.
+    With `replace` False an item whose id is already in the file is refused (an add of an id the packet did not show)."""
     f, p = _plan_file(read_dir, storey, sheet)
     if p is None:
         return f"no plan file for storey {storey!r}"
     rows = p.setdefault(part, [])
     for k, old in enumerate(rows):
         if old.get("id") == item.get("id"):
+            if not replace and not delete:
+                return f"{part} id {item.get('id')!r} is already in {f.name} and the packet did not show it; not replaced"
             if delete:
                 del rows[k]
             else:
@@ -297,24 +317,53 @@ def _put_plan(read_dir, part, storey, sheet, item, add=False, delete=False):
     return f"{part} id {item.get('id')!r} is not in {f.name}"
 
 
-def _put_elevation(side, entries):
-    """Replacements by index, then deletions from the highest index down, then additions. Returns notes."""
+NO_ITEM = "verdict corrected without an item"
+ELEV_KEY = ("storey", "kind", "x", "width")
+
+
+def _same_opening(a, b):
+    return all((a.get(k) == b.get(k)) or (isinstance(a.get(k), (int, float)) and isinstance(b.get(k), (int, float))
+                                          and abs(a[k] - b[k]) <= 1e-6 * max(1.0, abs(a[k]))) for k in ELEV_KEY)
+
+
+def _positions(rows, shown, indices):
+    """{packet index: position in `rows` now}. An index the packet showed names that opening (storey, kind, x, width),
+    wherever it stands now; two equal ones are taken in order. An index the packet did not show means the position."""
+    pos, taken = {}, {}
+    for i in sorted(indices):
+        c = shown.get(i)
+        if c is None:
+            if isinstance(i, int) and 0 <= i < len(rows):
+                pos[i] = i
+            continue
+        rank = sum(1 for j, o in shown.items() if j < i and _same_opening(o, c))
+        hits = [k for k, r in enumerate(rows) if _same_opening(r, c)]
+        if rank < len(hits):
+            pos[i] = hits[rank]
+    return pos
+
+
+def _put_elevation(side, entries, shown=None):
+    """Replacements by index, then deletions from the highest index down, then additions. Returns notes.
+    `shown`: {index: opening} as the packet showed them; an index is matched to that opening, and skipped with a note
+    when it is no longer in the side (so an answer applied twice, or edited, deletes nothing by a stale number)."""
     notes, rows = [], side["openings"] if side else []
-    n = len(rows)
-    ok = lambda i: isinstance(i, int) and 0 <= i < n
+    shown = shown or {}
+    pos = _positions(rows, shown, {e["index"] for e in entries if e.get("index") is not None})
+    lost = lambda i: notes.append(f"elevation opening {i} not in vertical.json" + (" any more (it was changed or deleted since the packet)" if i in shown else ""))  # noqa: E731
     for e in entries:
         i = e.get("index")
         if i is not None and not e.get("delete"):
-            if ok(i):
-                rows[i] = {k: x for k, x in e.items() if k not in ("index", "delete")}
+            if i in pos:
+                rows[pos[i]] = {k: x for k, x in e.items() if k not in ("index", "delete")}
             else:
-                notes.append(f"elevation opening {i} not in vertical.json")
-    dels = sorted({e["index"] for e in entries if e.get("delete") and e.get("index") is not None}, reverse=True)
-    for i in dels:
-        if ok(i):
-            del rows[i]
+                lost(i)
+    dels = sorted({e["index"] for e in entries if e.get("delete") and e.get("index") is not None})
+    for i in sorted(dels, key=lambda i: pos.get(i, -1), reverse=True):
+        if i in pos:
+            del rows[pos[i]]
         else:
-            notes.append(f"elevation opening {i} not in vertical.json")
+            lost(i)
     for e in entries:
         if e.get("index") is None:
             if e.get("delete"):
@@ -332,7 +381,7 @@ def _apply_one(read_dir, packet, a):
     """Write a corrected item into the read files. Returns a note when it could not."""
     t, item = packet["targets"][0], a.get("item")
     if not isinstance(item, dict):
-        return "verdict corrected without an item"
+        return NO_ITEM
     if t["part"] in ("rooms", "openings"):
         return _put_plan(read_dir, t["part"], t["storey"], t["sheet"], item)
     vf = Path(read_dir) / "vertical.json"
@@ -345,13 +394,18 @@ def _apply_one(read_dir, packet, a):
             v["storeys"].append(row)
         row.update({k: x for k, x in item.items() if k != "name"})
     else:
-        side = next((s for s in (v.get("facade") or {}).get("sides", []) if s.get("side") == t["side"]), None)
-        notes += _put_elevation(side, [e for e in item.get("elevation_openings", []) if isinstance(e, dict)])
+        sides = (v.get("facade") or {}).get("sides", [])
+        k = t.get("side_index")
+        side = sides[k] if isinstance(k, int) and 0 <= k < len(sides) and sides[k].get("side") == t["side"] \
+            else next((s for s in sides if s.get("side") == t["side"]), None)
+        shown = {e["index"]: e for e in (packet.get("item") or {}).get("elevation_openings", []) if isinstance(e, dict) and "index" in e}
+        notes += _put_elevation(side, [e for e in item.get("elevation_openings", []) if isinstance(e, dict)], shown)
         for op in item.get("plan_openings", []):
             if not isinstance(op, dict):
                 continue
             where = t["plan"].get(op.get("id")) or {"storey": t["storey"], "sheet": next(iter(t["plan"].values()), {}).get("sheet")}
-            n = _put_plan(read_dir, "openings", where["storey"], where["sheet"], op, add=True, delete=bool(op.get("delete")))
+            n = _put_plan(read_dir, "openings", where["storey"], where["sheet"], op, add=True, delete=bool(op.get("delete")),
+                          replace=op.get("id") in t["plan"])
             if n:
                 notes.append(n)
     _dump(vf, v)
@@ -375,8 +429,8 @@ def apply(read_dir, answers_dir, packets_dir=None):
         note = _apply_one(read, pk, a) if a["verdict"] == "corrected" else None
         t = pk["targets"][0]
         key = [{"rooms": "room", "openings": "opening"}.get(t["part"], t["part"]), t["storey"], t.get("id") or t.get("side") or ""]
-        if not note:
-            log.append({"id": a["id"], "key": key, "verdict": a["verdict"], "reason": a.get("reason"), "answer": digest})
+        if note != NO_ITEM:                                  # an answer that was applied, with notes or not, is logged: it is not applied twice
+            log.append({"id": a["id"], "key": key, "verdict": a["verdict"], "reason": a.get("reason"), "answer": digest, **({"note": note} if note else {})})
         results.append({"id": a["id"], "verdict": a["verdict"], "note": note})
     _dump(read / "second_look.json", log)
     return results

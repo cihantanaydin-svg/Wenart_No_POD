@@ -213,3 +213,80 @@ def test_plan_openings_are_added_and_deleted(tmp_path):
     assert [o["id"] for o in ops] == ["w1", "w3"] and ops[0]["at"] == [[0, 0], [1.2, 0]]
     answer(pk, pid, "corrected", {"plan_openings": [{"id": "gone", "delete": True}]})
     assert "not in plan_s01.json" in second.apply(read, pk)[0]["note"]
+
+
+# ---------------------------------------------------------------- facade answers: stale indices, like storeys, unshown ids
+
+def show(pk, pid, rows, **target):
+    """Make the packet show the elevation openings as the packet writer does: {"index": n, **opening}."""
+    f = pk / f"{pid}.json"
+    p = json.loads(f.read_text())
+    p["item"] = {"side": "south", "elevation_openings": [{"index": i, **o} for i, o in rows], "plan_openings": []}
+    p["targets"][0].update(target)
+    f.write_text(json.dumps(p))
+
+
+def shown_rows(read):
+    return list(enumerate(json.loads((read / "vertical.json").read_text())["facade"]["sides"][0]["openings"]))
+
+
+def test_delete_by_index_matches_the_opening_the_packet_showed(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    show(pk, pid, shown_rows(read))
+    # the answer also ends with a note (a plan opening that is not there): it is still logged, so it is applied once
+    answer(pk, pid, "corrected", {"elevation_openings": [{"index": 1, "delete": True}], "plan_openings": [{"id": "w9", "delete": True}]})
+    res = second.apply(read, pk)
+    assert "w9" in res[0]["note"] and xs(read) == [10, 30]
+    assert second.apply(read, pk)[0].get("already") and xs(read) == [10, 30]
+    log = json.loads((read / "second_look.json").read_text())
+    assert len(log) == 1 and "w9" in log[0]["note"]
+    # without the log row: the opening the packet called 1 (x 20) is gone, so nothing else goes
+    (read / "second_look.json").unlink()
+    res = second.apply(read, pk)
+    assert "elevation opening 1" in res[0]["note"] and "any more" in res[0]["note"] and xs(read) == [10, 30]
+    # an answer edited after it was applied: the stale index 1 deletes nothing, index 0 still names x 10
+    answer(pk, pid, "corrected", {"elevation_openings": [{"index": 1, "delete": True}, {"index": 0, "delete": True}]})
+    res = second.apply(read, pk)
+    assert "any more" in res[0]["note"] and xs(read) == [30]
+
+
+def test_packet_indices_follow_the_opening_when_the_list_shifted(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    show(pk, pid, [(0, {"storey": "ZEMİN KAT", "kind": "window", "x": 5, "width": 1.0}), (1, {"storey": "ZEMİN KAT", "kind": "window", "x": 20, "width": 1.0})])
+    answer(pk, pid, "corrected", {"elevation_openings": [{"index": 1, "storey": "ZEMİN KAT", "kind": "window", "x": 21, "width": 1.0}]})
+    res = second.apply(read, pk)                      # x 5 is not in vertical.json, x 20 is: index 1 replaces x 20, not the list's second row by luck
+    assert res[0]["note"] is None and xs(read) == [10, 21, 30]
+
+
+def test_like_storey_answer_adds_to_its_sources_plan_file(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    (read / "set.json").write_text(json.dumps({"storeys": [{"name": "ZEMİN KAT", "sheet": "s01"}, {"name": "1. KAT", "like": "ZEMİN KAT"}]}))
+    f = pk / f"{pid}.json"
+    p = json.loads(f.read_text())
+    p["storey"] = p["targets"][0]["storey"] = "1. KAT"
+    p["targets"][0]["plan"] = {}
+    f.write_text(json.dumps(p))
+    answer(pk, pid, "corrected", {"plan_openings": [{"id": "w3", "at": [[4, 0], [5, 0]]}]})
+    assert second.apply(read, pk)[0]["note"] is None
+    assert [o["id"] for o in json.loads((read / "plan_s01.json").read_text())["openings"]] == ["w1", "w2", "w3"]
+
+
+def test_plan_opening_id_the_packet_did_not_show_is_not_replaced(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)               # the packet shows w1 only
+    answer(pk, pid, "corrected", {"plan_openings": [{"id": "w2", "at": [[9, 9], [9, 10]]}, {"id": "w1", "at": [[0, 0], [1.5, 0]]}]})
+    res = second.apply(read, pk)
+    assert "w2" in res[0]["note"] and "not replaced" in res[0]["note"]
+    ops = {o["id"]: o["at"] for o in json.loads((read / "plan_s01.json").read_text())["openings"]}
+    assert ops == {"w1": [[0, 0], [1.5, 0]], "w2": [[2, 0], [3, 0]]}
+
+
+def test_two_sides_with_the_same_name_use_the_packets_side_index(tmp_path):
+    read, pk, pid = facade_dirs(tmp_path)
+    v = json.loads((read / "vertical.json").read_text())
+    v["facade"]["sides"].append({"side": "south", "sheet": "s05", "openings": [{"storey": "ZEMİN KAT", "kind": "window", "x": 99, "width": 1.0}]})
+    (read / "vertical.json").write_text(json.dumps(v))
+    show(pk, pid, [(0, {"storey": "ZEMİN KAT", "kind": "window", "x": 99, "width": 1.0})], side_index=1)
+    answer(pk, pid, "corrected", {"elevation_openings": [{"index": 0, "delete": True}]})
+    assert second.apply(read, pk)[0]["note"] is None
+    sides = json.loads((read / "vertical.json").read_text())["facade"]["sides"]
+    assert [len(s["openings"]) for s in sides] == [3, 0]

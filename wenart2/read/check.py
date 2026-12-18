@@ -21,6 +21,9 @@ PASSES = {
     "vertical": {"storeys": ["storey"], "roof": "roof", "facade": "facade", "site": "site", "unread": None},
 }
 STOREY_KEYS = {"set": {"name", "level", "height", "sheet", "like", "anchor", *ITEM_KEYS}, "vertical": {"name", "level", "height", *ITEM_KEYS}}
+COMPLETE_KEYS = {"sheet", "storey", "add", "delete", "unread"}
+ADD_DEFS = {"rooms": "room", "openings": "opening", "stairs": "stair", "balconies": "balcony"}
+DELETE_KINDS = ("opening", "room", "stair", "balcony")
 ANSWER_KEYS = {"id", "verdict", "item", "reason"}
 VERDICTS = ("corrected", "kept", "drawing_disagrees")
 
@@ -43,6 +46,8 @@ def lint_file(path: Path, kind: str, setj: dict | None = None) -> list[str]:
         return ["top level is not an object"]
     if kind == "answer":
         return _lint_answer(d, Path(path))
+    if kind == "complete":
+        return _lint_complete(d, Path(path), setj)
     probs = [f"key `{k}` is not allowed in this pass" for k in d if k not in PASSES[kind]]
     for key, spec in PASSES[kind].items():
         if key not in d or spec is None:
@@ -94,6 +99,49 @@ def _lint_answer(d: dict, path: Path) -> list[str]:
     return probs
 
 
+def _lint_complete(d: dict, path: Path, setj: dict | None) -> list[str]:
+    probs = [f"key `{k}` is not allowed in this pass" for k in d if k not in COMPLETE_KEYS]
+    m = path.name
+    if m.startswith("complete_") and d.get("sheet") != m[9:-5]:
+        probs.append(f".sheet is {d.get('sheet')!r}, the file is for {m[9:-5]!r}")
+    names = [s.get("name") for s in (setj or {}).get("storeys", [])]
+    if names and norm(d.get("storey", "")) not in {norm(n) for n in names}:
+        probs.append(f".storey {d.get('storey')!r} is not a storey of set.json")
+    add = d.get("add") or {}
+    if not isinstance(add, dict):
+        return probs + [".add is not an object"]
+    probs += [f".add has key `{k}`, not one of {', '.join(ADD_DEFS)}" for k in add if k not in ADD_DEFS]
+    ids = []
+    for key, name in ADD_DEFS.items():
+        rows = add.get(key) or []
+        if not isinstance(rows, list):
+            probs.append(f".add.{key} is not a list")
+            continue
+        val = _validator(name)
+        for i, it in enumerate(rows):
+            if not isinstance(it, dict):
+                probs.append(f".add.{key}[{i}] is not an object")
+                continue
+            probs += [f".add.{key}[{i}]{_where(e)}: {e.message[:140]}" for e in val.iter_errors(it)]
+            if isinstance(it.get("ev"), dict) and not it["ev"]:
+                probs.append(f".add.{key}[{i}].ev is empty")
+            if key in ("rooms", "openings"):
+                ids.append(it.get("id"))
+    probs += [f"id {i!r} is added twice" for i in sorted({x for x in ids if ids.count(x) > 1}, key=str)]
+    dels = d.get("delete") or []
+    if not isinstance(dels, list):
+        return probs + [".delete is not a list"]
+    for i, x in enumerate(dels):
+        if not isinstance(x, dict) or set(x) - {"kind", "id", "reason"}:
+            probs.append(f".delete[{i}] is not {{kind, id, reason}}")
+            continue
+        if x.get("kind") not in DELETE_KINDS:
+            probs.append(f".delete[{i}].kind is {x.get('kind')!r}, not one of {', '.join(DELETE_KINDS)}")
+        if x.get("id") in (None, "") or not x.get("reason"):
+            probs.append(f".delete[{i}] needs an id and a reason")
+    return probs
+
+
 # ---------------------------------------------------------------- which files
 
 def outputs(read: Path, packets: Path | None = None) -> list[dict]:
@@ -101,9 +149,10 @@ def outputs(read: Path, packets: Path | None = None) -> list[dict]:
     man = read / "jobs" / "jobs.json"
     if man.is_file():
         return json.loads(man.read_text(encoding="utf-8"))["jobs"]
-    jobs = [{"job": n[:-5], "pass": "set" if n == "set.json" else "vertical" if n == "vertical.json" else "plan",
-             "outputs": [str(read / n)]}
-            for n in ["set.json", *sorted(p.name for p in read.glob("plan_*.json")), "vertical.json"] if (read / n).is_file()]
+    kinds = lambda n: "set" if n == "set.json" else "vertical" if n == "vertical.json" else "complete" if n.startswith("complete_") else "plan"  # noqa: E731
+    jobs = [{"job": n[:-5], "pass": kinds(n), "outputs": [str(read / n)]}
+            for n in ["set.json", *sorted(p.name for p in read.glob("plan_*.json")), "vertical.json",
+                      *sorted(p.name for p in read.glob("complete_*.json") if p.name != "complete_applied.json")] if (read / n).is_file()]
     if packets and Path(packets).is_dir():
         ans = sorted(Path(packets).glob("*.answer.json"))
         if ans:
@@ -115,6 +164,10 @@ def _count(kind: str, d: dict) -> str:
     n = lambda v: len(v) if isinstance(v, list) else 0
     if kind == "set":
         return f"sheets {n(d.get('sheets'))}, storeys {n(d.get('storeys'))}, anchor_axes {'yes' if d.get('anchor_axes') else 'no'}"
+    if kind == "complete":
+        a = d.get("add") if isinstance(d.get("add"), dict) else {}
+        return (f"add rooms {n(a.get('rooms'))}, openings {n(a.get('openings'))}, stairs {n(a.get('stairs'))}, balconies {n(a.get('balconies'))}; "
+                f"delete {n(d.get('delete'))}")
     if kind == "plan":
         return f"rooms {n(d.get('rooms'))}, openings {n(d.get('openings'))}, stairs {n(d.get('stairs'))}, balconies {n(d.get('balconies'))}"
     sides = (d.get("facade") or {}).get("sides") or []
