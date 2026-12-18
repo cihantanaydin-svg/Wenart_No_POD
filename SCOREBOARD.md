@@ -5,15 +5,15 @@ texts and the user's truth files. A blank cell means there is nothing to count y
 
 | project | rooms within 5 % of area text: as read | after the snap | storey levels on a level mark | facade openings matched | v1 corrections that hold | views accepted by judges | $ | min |
 |---|---|---|---|---|---|---|---|---|
-| real13 | 53 of 59 | 51 of 59 | 7 of 8 | 74 of 83 | 0 of 0 (4 untestable) | 0 of 2 | 0.90 | 74 |
+| real13 | 54 of 59 | 51 of 59 (+7 where the text disagrees with the drawing's dimensions) | 7 of 8 | 74 of 83 | 0 of 0 (4 untestable) | 0 of 2 | 0.90 | 74 |
 | real19 | 61 of 62 | 61 of 62 (+1 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (1 untestable) |  |  |  |
 | real10 | 1 of 1 | 1 of 1 | 10 of 10 | 112 of 206 | 41 of 73 (57 untestable) | 1 of 1 | 0.90 | 74 |
 | real02 | 22 of 36 | 22 of 36 | no level marks | 0 of 0 |  |  |  |  |
 | real04 | 20 of 26 | 20 of 26 | no level marks | 0 of 0 | 0 of 0 (2 untestable) |  |  |  |
 | real06 | 12 of 12 | 12 of 12 | 2 of 2 | 21 of 21 | 1 of 1 (8 untestable) |  |  |  |
-| real26 | 48 of 51 | 49 of 51 | 4 of 6 | 26 of 30 |  |  |  |  |
+| real26 | 48 of 51 | 49 of 51 (+2 where the text disagrees with the drawing's dimensions) | 4 of 6 | 26 of 30 |  |  |  |  |
 | real17 | 55 of 55 | 55 of 55 | 6 of 6 | 58 of 59 | 0 of 0 (9 untestable) |  |  |  |
-| real15 | 28 of 30 | 27 of 30 | 2 of 2 | 38 of 41 | 2 of 3 (2 untestable) |  |  |  |
+| real15 | 28 of 30 | 28 of 30 (+1 where the text disagrees with the drawing's dimensions) | 2 of 2 | 39 of 41 | 2 of 3 (2 untestable) |  |  |  |
 | real07 | 12 of 17 | 12 of 17 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 14 of 22 | 4 of 6 (12 untestable) |  |  |  |
 
 real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
