@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 SCHEMA = json.loads((Path(__file__).parents[1] / "brief.schema.json").read_text())
-PLAN_KEYS = ("outline", "rooms", "openings", "stairs", "balconies")
+PLAN_KEYS = ("anchor", "outline", "rooms", "openings", "stairs", "balconies")
 
 
 def norm(name):

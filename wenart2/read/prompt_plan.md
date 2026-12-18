@@ -1,10 +1,12 @@
 # Reader pass 2: one plan sheet
 
-Inputs: one plan sheet (`<id>.png`, its tiles, `<id>.json`), `unit_m`, and the name of the storey it draws.
+Inputs: one plan sheet (`<id>.png`, its tiles, `<id>.json`), `unit_m`, the name of the storey it draws, and the
+`anchor_axes` of the set (pass 1).
 
 Write this JSON:
 
     {"storey": "...", "sheet": "<id>",
+     "anchor":    {"name": "3/C", "at": [x, y], "ev", "conf", "by"},
      "outline":   [[x, y], ...],
      "rooms":     [ {"id", "name", "type", "flat", "area_text", "outline", "ev", "conf", "by"} ],
      "openings":  [ {"id", "kind", "at", "rooms", "width", "height", "sill", "tag", "ev", "conf", "by"} ],
@@ -23,6 +25,9 @@ Write this JSON:
   like 120/140 is width/height in cm), else null: do not guess them. `tag` as drawn.
 - `stairs`: the outline of the flights and landings; `up` is the direction of the first flight going up.
 - `balconies`: balconies and terraces with their outlines; `railing` when the drawing shows which kind.
+- `anchor`: the crossing of the two `anchor_axes` on this sheet, named as drawn ("3/C"), `at` in this sheet's
+  drawing units: the x of the up axis and the y of the across axis (from the axis bubbles' texts in `<id>.json`).
+  It is the same point of the building on every plan; leave it out when this sheet does not draw both axes.
 - `outline`: the outer face of the storey's outer walls, without balconies.
 - Before you answer, check each rectangular room: width times depth from your corners (times `unit_m` squared)
   against its `area_text`. When they differ by more than 5 %, look at that room again.

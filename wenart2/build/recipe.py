@@ -51,28 +51,35 @@ def build(brief: dict) -> Model:
             return plan_of(byname[s["like"]], seen + (s["name"],))
         return s
 
-    pts = []  # origin: centre of the bounds of every plan point
+    ref = next((a for a in (plan_of(s).get("anchor") for s in storeys) if a), None)
+
+    def shift(s):
+        """drawing units that bring this storey's anchor onto the lowest anchored storey's (0 without anchors)"""
+        a = plan_of(s).get("anchor")
+        return (ref["at"][0] - a["at"][0], ref["at"][1] - a["at"][1]) if ref and a else (0.0, 0.0)
+
+    pts = []  # origin: centre of the bounds of every (shifted) plan point
     for s in storeys:
-        p = plan_of(s)
-        pts += list(p.get("outline") or [])
-        for r in p.get("rooms") or []:
-            pts += list(r["outline"])
+        p, (dx, dy) = plan_of(s), shift(s)
+        for q in list(p.get("outline") or []) + [q for r in p.get("rooms") or [] for q in r["outline"]]:
+            pts.append((q[0] + dx, q[1] + dy))
     if not pts:
         raise ValueError("brief has no plan points")
     xs, ys = [q[0] * u for q in pts], [q[1] * u for q in pts]
     ox, oy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
 
-    def P(q):
-        return (q[0] * u - ox, q[1] * u - oy)
+    def Pof(s):
+        dx, dy = shift(s)
+        return lambda q: ((q[0] + dx) * u - ox, (q[1] + dy) * u - oy)
 
-    def ring(r):
-        return Polygon([P(q) for q in r]).buffer(0)
+    def ring(r, s):
+        return Polygon([Pof(s)(q) for q in r]).buffer(0)
 
     def footprint_of(s):
         p = plan_of(s)
-        rooms = [ring(r["outline"]) for r in p.get("rooms") or []]
+        rooms = [ring(r["outline"], s) for r in p.get("rooms") or []]
         ru = unary_union(rooms) if rooms else None
-        o = ring(p["outline"]) if p.get("outline") else (ru.buffer(SHELL, join_style=2) if ru is not None else None)
+        o = ring(p["outline"], s) if p.get("outline") else (ru.buffer(SHELL, join_style=2) if ru is not None else None)
         if o is None:
             return None, None
         return _biggest(o.union(ru) if ru is not None else o), ru
@@ -96,10 +103,10 @@ def build(brief: dict) -> Model:
         m.storeys.append({"name": name, "level": level, "z1": zt, "footprint": fp, "height": s["height"]})
         for r in p.get("rooms") or []:
             m.rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "flat": r.get("flat"),
-                            "storey": name, "polygon": ring(r["outline"]), "z": level, "height": zt - level})
+                            "storey": name, "polygon": ring(r["outline"], s), "z": level, "height": zt - level})
         slab = fp  # floor slab, with a hole where the storey below has its stairs
         if i > 0:
-            holes = [ring(st["outline"]) for st in plan_of(storeys[i - 1]).get("stairs") or []]
+            holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []]
             if holes:
                 slab = fp.difference(unary_union(holes))
         _slab(out, "floor", slab, fp, level - SLAB, level, name)
@@ -112,16 +119,16 @@ def build(brief: dict) -> Model:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
         cuts = []
         for o in p.get("openings") or []:
-            c, ps, rec = _opening(o, P, level, zt, name)
+            c, ps, rec = _opening(o, Pof(s), level, zt, name)
             cuts.append(c)
             out.extend(ps)
             m.openings.append(rec)
         _walls(out, walls, cuts, level, zt, name)
         for k, st in enumerate(p.get("stairs") or []):
             rise = (nxt - level) if nxt is not None else s["height"]
-            _stair(out, ring(st["outline"]), st.get("up"), level, rise, name, k)
+            _stair(out, ring(st["outline"], s), st.get("up"), level, rise, name, k)
         for k, b in enumerate(p.get("balconies") or []):
-            _balcony(out, ring(b["outline"]), fp, b, level, name, k)
+            _balcony(out, ring(b["outline"], s), fp, b, level, name, k)
 
     top = m.storeys[-1]
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
