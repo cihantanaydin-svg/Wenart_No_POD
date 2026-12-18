@@ -640,13 +640,18 @@ def test_a_lean_to_falls_along_its_axis(brief):
     assert sorted({round(q[2], 6) for q in down["mesh"]["verts"] if q[1] == 0.0}) == [5.88, 6.0]   # y = 400 cm is where it starts
 
 
-def test_a_post_reaches_from_the_ground_to_the_underside(brief):
+def test_a_post_stands_on_what_is_under_it_and_reaches_the_underside(brief):
     b = with_extras(brief, {"id": "porch", "kind": "lean_to", "axis": [1, 0], "posts": [[250, 300], [600, 300]]})
     b["site"]["ground_level"] = 0.3
     m = recipe.build(b)
     a, c = (p for p in m.prisms if p["id"].startswith("extra:porch:post"))
     assert (a["id"], c["id"]) == ("extra:porch:post0", "extra:porch:post1")
-    assert (a["cls"], a["storey"], a["z0"]) == ("wall", "extras", 0.3)
+    assert (a["cls"], a["storey"], a["z0"]) == ("wall", "extras", 3.0)          # over the storey: on its top, not on the ground
+    beside = with_extras(brief, {"id": "porch", "kind": "lean_to", "axis": [1, 0], "outline": rect(-500, 200, -100, 400),
+                                 "posts": [[-450, 300]]})
+    beside["site"]["ground_level"] = 0.3
+    (g,) = (p for p in recipe.build(beside).prisms if p["id"].startswith("extra:porch:post"))
+    assert g["z0"] == 0.3                                                       # beside the building: from the ground
     assert a["polygon"].bounds == pytest.approx((-2.6, -1.1, -2.4, -0.9))       # 0.2 m square round (-2.5, -1.0)
     assert a["z1"] == pytest.approx(6.0 - 2.0 * 0.125 - 0.12)                   # the fall at 1/8 of the way, less the slab
     assert c["z1"] == pytest.approx(4.0 - 0.12)                                 # on the low edge

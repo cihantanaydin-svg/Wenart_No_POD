@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 
 from shapely import affinity, constrained_delaunay_triangles
-from shapely.geometry import LineString, MultiPolygon, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
@@ -33,6 +33,8 @@ END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the
 ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
 ARC_SEGMENTS = 10     # straight pieces per half of an arch's curve; a round opening gets twice this per half
 LEAN_THICK, POST_SIZE = 0.12, 0.20   # extras: the lean-to slab, the square side of a post
+POST_REACH, POST_MIN = 0.25, 0.5     # a post stands on the highest slab or wall within POST_REACH of it that leaves it POST_MIN tall
+POST_STANDS_ON = ("wall", "floor", "ceiling", "balcony", "roof")
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
 
 
@@ -586,9 +588,12 @@ def _extra(m, x, P):
                          "inferred": False, "mesh": {"verts": verts, "faces": faces}})
         under = lambda px, py: top(px, py) - LEAN_THICK
     h = POST_SIZE / 2
+    solid = [p for p in m.prisms if p.get("polygon") is not None and p["cls"] in POST_STANDS_ON and p["storey"] != "extras"]
     for k, q in enumerate(x.get("posts") or []):
         px, py = P(q)
-        _add(m.prisms, "wall", box(px - h, py - h, px + h, py + h), m.ground_z, under(px, py), "extras", f"{pid}:post{k}")
+        top_z, spot = under(px, py), Point(px, py).buffer(POST_REACH)
+        base = max([p["z1"] for p in solid if p["z1"] <= top_z - POST_MIN and p["polygon"].intersects(spot)], default=m.ground_z)
+        _add(m.prisms, "wall", box(px - h, py - h, px + h, py + h), max(base, m.ground_z), top_z, "extras", f"{pid}:post{k}")
 
 
 def _gable(poly, ax, z0, z1):
