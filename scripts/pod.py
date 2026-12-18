@@ -45,6 +45,7 @@ BILLING_LEAD_MIN = 15         # billing can start this long before the pod's own
 CREATE_TIMEOUT_S = 180
 ORPHAN_SEARCH_S = 60
 HEALTH_WAIT_S = 15 * 60
+STEADY, DEPLOY_TRIES, DEPLOY_WAIT_S = 3, 8, 10   # good health answers in a row; deploy tries and the seconds between them
 
 
 class ApiError(RuntimeError):
@@ -213,13 +214,16 @@ def call_pod(info: dict, method: str, path: str, body: bytes | None = None, time
         return 0, b""
 
 
-def wait_health(info: dict, timeout: float = HEALTH_WAIT_S, poll: float = 10) -> bool:
-    end = time.time() + timeout
+def wait_health(info: dict, timeout: float = HEALTH_WAIT_S, poll: float = 10, steady: int = STEADY, gap: float = 3) -> bool:
+    """True when /health answered 200 `steady` times in a row. One good answer is not enough: for some seconds after
+    it the RunPod proxy can still answer 404 for the new pod (seen twice on the runner's first live runs)."""
+    end, good = time.time() + timeout, 0
     while time.time() < end:
         code, _ = call_pod(info, "GET", "/health", timeout=20)
-        if code == 200:
+        good = good + 1 if code == 200 else 0
+        if good >= steady:
             return True
-        time.sleep(poll)
+        time.sleep(gap if good else poll)
     return False
 
 
@@ -338,8 +342,12 @@ def repo_tar() -> bytes:
 def cmd_deploy(a: argparse.Namespace) -> int:
     info = load_pod()
     data = repo_tar()
-    code, out = call_pod(info, "PUT", "/deploy", data, timeout=300, ctype="application/gzip")
-    print(f"deploy {len(data) // 1024} KB -> HTTP {code} {out.decode(errors='replace')[:300]}")
+    for left in range(DEPLOY_TRIES - 1, -1, -1):            # the proxy of a new pod can answer 404, 502 or 503 for a while
+        code, out = call_pod(info, "PUT", "/deploy", data, timeout=300, ctype="application/gzip")
+        print(f"deploy {len(data) // 1024} KB -> HTTP {code} {out.decode(errors='replace')[:300]}")
+        if code == 200 or code not in (0, 404, 502, 503) or left == 0:
+            break
+        time.sleep(DEPLOY_WAIT_S)
     return 0 if code == 200 else 1
 
 

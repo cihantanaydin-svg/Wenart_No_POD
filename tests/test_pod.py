@@ -325,6 +325,18 @@ def test_deploy_tars_tracked_files(world, monkeypatch):
     sent = {}
     monkeypatch.setattr(pod, "call_pod", lambda info, m, p, body=None, **k: sent.update(m=m, p=p, n=len(body)) or (200, b"{}"))
     assert pod.main(["deploy"]) == 0 and sent["m"] == "PUT" and sent["p"] == "/deploy" and sent["n"] > 100
+    answers = [(404, b""), (502, b""), (200, b"{}")]                        # a new pod's proxy: the deploy is tried again
+    monkeypatch.setattr(pod, "DEPLOY_WAIT_S", 0)
+    monkeypatch.setattr(pod, "call_pod", lambda info, m, p, body=None, **k: answers.pop(0))
+    assert pod.main(["deploy"]) == 0 and answers == []
+    monkeypatch.setattr(pod, "call_pod", lambda info, m, p, body=None, **k: (401, b"no"))
+    assert pod.main(["deploy"]) == 1                                         # any other answer fails at once
+
+
+def test_health_needs_good_answers_in_a_row(monkeypatch):
+    answers = [200, 404, 200, 200, 200, 200]
+    monkeypatch.setattr(pod, "call_pod", lambda info, m, p, **k: (answers.pop(0), b""))
+    assert pod.wait_health({}, timeout=5, poll=0, steady=3, gap=0) is True and answers == [200]
 
 
 def test_costs_row_total(tmp_path):
