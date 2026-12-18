@@ -2,7 +2,7 @@
 
 A reader sheet that is no ingest sheet gets its own files first (`wenart2.ingest.resheet`). Written into <read dir>/jobs/ as far as the inputs exist: 01_set.md always; with set.json one plan_<sheet>.md per
 plan sheet that draws a storey and vertical.md; with a packets folder one second_<sheet>.md per sheet of
-packets.json. jobs/jobs.json lists every job with its output files (status and lint read it).
+packets.json; with an overlays folder (`wenart2.check overlay`) one complete_<sheet>.md per overlay. jobs/jobs.json lists every job with its output files (status and lint read it).
 """
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from wenart2.ingest import resheet
 
 HERE = Path(__file__).resolve().parent
 PROMPT = {k: HERE / f"prompt_{n}.md" for k, n in (("common", "common"), ("set", "set"), ("plan", "plan"),
-                                                  ("vertical", "vertical"), ("second", "second_look"))}
+                                                  ("vertical", "vertical"), ("second", "second_look"),
+                                                  ("complete", "complete"))}
 CONVENTIONS = HERE.parents[1] / "docs" / "drawing_conventions.md"
 SCHEMA = HERE.parent / "brief.schema.json"
 NOTES_RULE = ("The client's notes count as evidence (`by` \"model\", quote the note in `ev.text`); what neither the note nor "
@@ -216,9 +217,38 @@ def second_job(sid: str, plist: list, packets: Path, setj: dict | None, sh: Shee
                  f"Output files: the {len(plist)} `write:` paths."), outs)
 
 
+def complete_job(row: dict, overlays: Path, setj: dict | None, sh: Sheets, read: Path):
+    sid = row["sheet"]
+    sheet = next((s for s in (setj or {}).get("sheets", []) if s["id"] == sid), {"id": sid})
+    f = sh.get(sheet) if (sid in sh.ids or sheet.get("region")) else {"id": sid, "error": "not in set.json or ingest"}
+    out = read / f"complete_{sid}.json"
+    fl = row.get("files", {})
+    tiles = "\n".join(f"  - {t['name']}: {_rng(t['region'])}" for t in fl.get("tiles", []))
+    c = row.get("counts", {})
+    like = [s["name"] for s in (setj or {}).get("storeys", []) if s.get("like") and norm(s["like"]) == norm(row["storey"])]
+    facts = (f"- storey: \"{row['storey']}\"; sheet id to write: \"{sid}\"\n"
+             + (f"- unit_m: {setj['unit_m']} (metres per drawing unit)\n" if setj and setj.get("unit_m") else "")
+             + f"- the brief draws {c.get('rooms', 0)} rooms, {c.get('doors', 0)} doors, {c.get('windows', 0)} windows, "
+               f"{c.get('glazed_doors', 0)} glazed doors, {c.get('stairs', 0)} stairs, {c.get('balconies', 0)} balconies on this sheet\n"
+             + (f"- typical floor: the storeys {', '.join(like)} repeat this plan\n" if like else "")
+             + f"- your brief of this sheet so far: {read / ('plan_' + sid + '.json')} (the overlay is drawn from the checked brief; the ids are the same)\n"
+             + f"- set.json (pass 1): {read / 'set.json'}\n")
+    body = (f"## Inputs (pass 5: the look at the whole plan, sheet {sid})\n"
+            f"- overlay: {overlays / fl.get('overlay', '')}\n"
+            f"- overlay zoom tiles in {overlays / fl.get('tiles_dir', sid + '_overlay_tiles')}/ (same names as the sheet's tiles; the ticks on their margins are drawing units):\n{tiles}\n"
+            f"- overlay listing: {overlays / 'overlays.json'}\n\n"
+            "## The sheet itself\n" + sheet_block(f, sheet) + "\n## Facts\n" + facts)
+    done = [f"{out} is valid JSON with only the keys the pass lists (sheet, storey, add, delete, unread).",
+            f"`sheet` is \"{sid}\" and `storey` is \"{row['storey']}\".",
+            "every added item follows the schema, has ev, conf and by, and a room or opening has an id no item of the brief uses.",
+            "you looked at every tile of the overlay, flat by flat; a mirrored flat is written in full, or `unread` says why not."]
+    return (_job(f"complete_{sid}", "complete", f"Pass 5: the look at the whole plan, \"{row['storey']}\" (sheet {sid}).", body,
+                 f"Write the JSON of the pass to {out}", done, f"Output file: {out}."), [out])
+
+
 # ---------------------------------------------------------------- the command
 
-def write_jobs(ingest, read, packets=None, notes=None) -> list[dict]:
+def write_jobs(ingest, read, packets=None, notes=None, overlays=None) -> list[dict]:
     ingest, read = Path(ingest).resolve(), Path(read).resolve()
     notes = Path(notes).resolve() if notes else None
     jdir = read / "jobs"
@@ -251,5 +281,10 @@ def write_jobs(ingest, read, packets=None, notes=None) -> list[dict]:
         pk = _load(packets / "packets.json")["packets"]
         for sid, plist in pk.items():
             put(f"second_{sid}", "second", second_job(sid, plist, packets, setj, sh, read))
+    if overlays:
+        overlays = Path(overlays).resolve()
+        for row in _load(overlays / "overlays.json")["overlays"]:
+            if row.get("files", {}).get("overlay"):
+                put(f"complete_{row['sheet']}", "complete", complete_job(row, overlays, setj, sh, read))
     (jdir / "jobs.json").write_text(json.dumps({"ingest": str(ingest), "read": str(read), "jobs": made}, indent=1), encoding="utf-8")
     return made
