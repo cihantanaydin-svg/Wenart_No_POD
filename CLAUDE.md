@@ -60,7 +60,10 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2.check apply out/<p>/read out/<p>/second                          # then run check again
     python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --exterior --interior "<storey>/<room id>"
     python3 scripts/pod.py up --purpose "..." --max-minutes 120 --max-usd 5 --min-vram 32 && python3 scripts/pod.py deploy
-    python3 -m wenart2.paint --guide out/<p>/build/views/<view> --prompt "..." --control lines --control-scale 1.0 --out r.png
+    python3 -m wenart2.inspect elevations out/<p>/build out/<p>/check out/<p>/ingest --out out/<p>/inspect   # model over each elevation
+    python3 -m wenart2.inspect drawn out/<p>/build out/<p>/check out/<p>/ingest      # views/<id>/lines_drawn.png: the elevations' lines through each camera
+    python3 -m wenart2.paint.views out/<p>/build --brief out/<p>/check/brief.json --style "..." --seeds 3 --refine \
+        --lines lines_drawn --check out/<p>/check --ingest out/<p>/ingest --words out/<p>/read/room_words.json --tag <name>
     python3 scripts/pod.py down                                                   # always; it writes the COSTS.md row
     python3 -m wenart2.sheet --title "..." --out results/<step>/<name>.png "drawing=..." "guide=..." "v2=..." "v1=..."
 
@@ -85,6 +88,19 @@ plain render. The words matter more than the reference picture: name only what t
 took Qwen-Image-Edit over klein over Z-Image; Qwen is ten times slower and times out behind the pod proxy with
 references. The kept number ranks the models the other way round from the judges: do not pick a model by it.
 The RunPod volume's quota is full: v2 keeps models on the pod's own disk and writes nothing to the volume.
+Found after Checkpoint 2 (the user: "geometry is off, it is nothing like drawings"): the 3D model sat on the elevations
+within centimetres except roofs and railings (`inspect elevations` draws one over the other); the drift came from the
+image model. The cure is the drawing itself as the guide: `inspect drawn` puts each elevation's own lines onto the model
+and through the camera, and a line-controlled painter (Z-Image, scale 1.0) paints over them; `ext_front` is the square-on
+street view to hold beside the elevation. Left out of that guide: roof hatch, the drawing's symbols on glass (only upright
+and level bars stay), lines the model already has; where the drawing is in detail (balusters) it wins over the model's
+lines. An edit model over that render (klein) looks more like a photograph but adds gables, annexes and cladding again:
+judges took the plain line-controlled render. Plans and elevations disagree by 0.2 to 0.45 m about where some windows
+sit (15 of 16 second looks): outside, the model follows the elevation in place, height and sill. Readers also write
+`roof.top`, `roof.eaves`, railing kinds, words about each front (`facade.sides[].details`) and about each interior view
+(`read/room_words.json`, pass 6, prompt_room.md; a view with no drawn furniture keeps the stock furniture). Open: roofs of
+several parts (cross gables, dormers, chimneys) are one plain roof in the model. Never edit a module that a running job
+imports in two steps: write the whole change at once.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are

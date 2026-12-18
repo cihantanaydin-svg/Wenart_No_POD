@@ -1,6 +1,6 @@
-"""The judge pairs of the second paint round: before (the kept render of round 1) against each new recipe, and the new
-recipes against each other, for one street view and one interior per project.
-usage: pairs2.py <out pairs.json>   (then judge_pack2.py <pairs.json> out/judge4)"""
+"""The judge pairs of the second paint round: before (the kept render of round 1) against each new recipe on the street corner,
+the new recipes against each other on the square-on street view, and both for one interior per project.
+usage: [P="projects"] [K=ext|int] pairs2.py <out pairs.json>   (then judge_pack2.py <pairs.json> out/judge4 [first number])"""
 import json, sys
 from pathlib import Path
 ROOT = Path("/home/user/Wenart_No_POD")
@@ -8,8 +8,11 @@ sys.path.insert(0, str(ROOT))
 from wenart2.paint.fronts import fronts_facing, front_pictures   # noqa: E402
 from wenart2.paint.prompts import make_model                     # noqa: E402
 
-PROJECTS = ["real06", "real17", "real15", "real13", "real10"]
-EXT = [("before:klein_ref3", "zdrawn"), ("before:klein_ref3", "kdrawn"), ("before:klein_ref3", "zk"), ("zdrawn", "zk"), ("zdrawn", "kdrawn")]
+import os                                                         # noqa: E402
+PROJECTS = os.environ.get("P", "real06 real17 real15 real13 real10").split()      # P="real06 real15": only these
+KINDS = os.environ.get("K", "ext int").split()                                    # K=ext or K=int: only that kind
+EXT = [("before:klein_ref3", "zdrawn"), ("before:klein_ref3", "kdrawn"), ("before:klein_ref3", "zk")]     # the street corner of round 1
+FRONT = [("zdrawn", "zk"), ("zdrawn", "kdrawn")]                                                          # the square-on street view (new)
 INT = [("before:qwen", "zwords"), ("before:qwen", "qwords"), ("zwords", "qwords"), ("zwords", "zkwords")]
 pairs, missing = [], []
 
@@ -28,10 +31,12 @@ for p in PROJECTS:
     centre = make_model(brief).footprint.centroid.coords[0]
     ext = "ext_street_l"
     ints = [i for i, c in cams.items() if c["kind"] == "interior" and (ROOT / f"out/{p}/build3/views/{i}/render_qwen.png").is_file()]
-    for view, todo in ((ext, EXT), (ints[0] if ints else None, INT)):
+    for view, todo in ((ext, EXT), ("ext_front", FRONT), (ints[0] if ints else None, INT)):
         if view is None or view not in cams:
             missing.append((p, view)); continue
         cam = cams[view]
+        if ("ext" if cam["kind"] == "exterior" else "int") not in KINDS:
+            continue
         if cam["kind"] == "exterior":
             drawings = [str(f) for _, f in front_pictures(ROOT / f"out/{p}/ingest", brief, fronts_facing(brief, check, cam, centre))]
             what = "the architect's elevations of the sides this camera sees (most frontal first)"

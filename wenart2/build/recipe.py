@@ -508,6 +508,8 @@ def _roof(out, roof, fp, zb, storey, below=None):
         if run:
             t = avail / run if roof.get("pitch") is None else min(t, avail / run)
             inferred = False
+        elif roof.get("eaves") is not None:            # eaves and top both read off the level marks: they are the arc's rise
+            roof = {**roof, "rise": avail}
         elif roof.get("rise") is None or roof["rise"] > avail:
             roof = {**roof, "rise": min(roof.get("rise") or 0.4 * wb, avail)}
 

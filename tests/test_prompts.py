@@ -229,3 +229,11 @@ def test_the_readers_room_words_take_the_place_of_the_stock_furniture(house):
     assert "furnished as the plan draws it" in said and "A three-seat sofa on the left wall, a round table ahead." in said
     assert "furnished as the plan draws it" not in stock and stock != said
     assert prompts.view_prompt(house, cam, "warm", words="  ") == stock                        # empty words: the stock prompt
+
+
+def test_a_room_the_plan_leaves_empty_keeps_the_stock_furniture_beside_the_readers_words(house):
+    cam = cameras.interior_cameras(prompts.make_model(house), "salon")[0]
+    stock = prompts.view_prompt(house, cam, "warm")
+    bare = prompts.view_prompt(house, cam, "warm", words="A French window in the far wall.", furnished=False)
+    assert "a sofa" in bare.lower() and "A French window in the far wall." in bare and "furnished as the plan draws it" not in bare
+    assert "a sofa" in stock.lower()

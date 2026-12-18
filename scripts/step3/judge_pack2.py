@@ -1,5 +1,5 @@
 """Blind judge folders from a list of pairs: <out>/pNN/<x|y>/{A,B,drawing}.png and <out>_key/key.json.
-usage: judge_pack2.py <pairs.json> <out dir>
+usage: judge_pack2.py <pairs.json> <out dir> [first pair number]   (a later pack adds to the same key)
 pairs.json: [{"project", "view", "kind", "a": {"tag", "file"}, "b": {"tag", "file"}, "drawings": [files], "what": "..."}]
 Numbered pairs in random order, both orders of every pair, both pictures at one size, the drawings side by side."""
 import json, random, sys
@@ -26,7 +26,10 @@ def side_by_side(files, height=1400):
     return sheet
 
 
-for n, p in enumerate(pairs, 1):
+first_n = int(sys.argv[3]) if len(sys.argv) > 3 else 1          # so that a second pack goes on counting
+if (keydir / "key.json").is_file():
+    key = json.loads((keydir / "key.json").read_text())
+for n, p in enumerate(pairs, first_n):
     pid = f"p{n:02d}"
     first, second = (p["a"], p["b"]) if rng.random() < 0.5 else (p["b"], p["a"])
     drawing = side_by_side(p["drawings"])

@@ -186,7 +186,8 @@ def main(argv=None) -> int:
                 fronts, files = [f for f, _ in shown], files + [path for _, path in shown]
             todo.append((guide, view_prompt(brief, cam, a.style, model, fronts, images=a.model in EDIT_MODELS and bool(fronts)), files))
         else:
-            todo.append((guide, view_prompt(brief, cam, a.style, model, words=(said.get(cam["id"]) or {}).get("words")), files))
+            mine = said.get(cam["id"]) or {}
+            todo.append((guide, view_prompt(brief, cam, a.style, model, words=mine.get("words"), furnished=mine.get("furnished", True) is not False), files))
     if a.dry_run:
         for guide, prompt, files in todo:
             print(f"{guide.name}: {prompt}" + "".join(f"\n  ref: {f}" for f in files) + "\n")

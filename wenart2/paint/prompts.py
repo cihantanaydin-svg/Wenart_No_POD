@@ -113,9 +113,11 @@ def _room(model: Model, cam: dict) -> dict | None:
     return (pick or rooms or [None])[0]
 
 
-def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, words: str | None = None) -> str:
-    """``words``: the reader's own words about what this camera sees in the plan (read/prompt_room.md); they take the place
-    of the room type's stock furniture."""
+def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, words: str | None = None,
+                    furnished: bool = True) -> str:
+    """``words``: the reader's own words about what this camera sees in the plan (read/prompt_room.md). They take the place
+    of the room type's stock furniture, unless the plan draws no furniture there (``furnished`` False): then the room still
+    gets the stock furniture and the words say the fixed things."""
     model = model or make_model(brief)
     room = _room(model, cam)
     storey = cam.get("storey") or (room or {}).get("storey")
@@ -132,7 +134,7 @@ def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None
              and room["polygon"].distance(Point(o["mid"])) <= 0.6]
     parts = [f"{what[0].upper()}{what[1:]} with {stuff}"]
     if words and words.strip():
-        parts = [f"{what[0].upper()}{what[1:]}, furnished as the plan draws it", words.strip()]
+        parts = [f"{what[0].upper()}{what[1:]}, furnished as the plan draws it" if furnished else parts[0], words.strip()]
     if glass:
         parts.append("Real glazed windows with daylight coming in: " + _list(_phrases(cam, glass, balconies)))
     if doors:
@@ -286,7 +288,7 @@ def fit(parts: list[str], tail: list[str]) -> str:
 
 
 def view_prompt(brief: dict, cam: dict, style: str = "", model: Model | None = None, fronts: list[dict] | None = None,
-                images: bool = False, words: str | None = None) -> str:
+                images: bool = False, words: str | None = None, furnished: bool = True) -> str:
     if cam.get("kind") == "interior":
-        return interior_prompt(brief, cam, style, model, words)
+        return interior_prompt(brief, cam, style, model, words, furnished)
     return exterior_prompt(brief, cam, style, model, fronts, images)

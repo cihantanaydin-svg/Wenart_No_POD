@@ -561,3 +561,11 @@ def test_a_balcony_above_ground_without_a_kind_keeps_the_solid_default(brief):
     del b["storeys"][1]["balconies"][0]["railing"]
     (p,) = [p for p in recipe.build(b).prisms if p["id"] == "1. KAT:railing0"]
     assert (p["z0"], p["z1"]) == (3.0, 4.0)
+
+
+def test_a_barrel_roof_with_eaves_and_top_fills_the_height_between_them(brief):
+    roof = {"form": "barrel", "ridge": "y", "overhang": 0.5, "rise": 0.65}          # the reader's small rise, read before the levels
+    low = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "top": 6.0})))
+    assert low["z1"] < 6.0 - 0.5                                                     # only a top: the rise as read stays
+    full = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 3.2, "top": 6.0})))
+    assert full["z0"] == 3.2 and full["z1"] == pytest.approx(6.0)

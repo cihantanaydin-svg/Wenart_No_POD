@@ -16,11 +16,12 @@ For each view write what a person at the red dot sees, from left to right, in pl
 - the furniture the plan draws in view, with its count and place ("an L-shaped sofa against the right wall, four
   armchairs round a low round table ahead, a dining table for eight seen through the opening on the left");
 - nothing the plan does not draw: no colours, no materials, no style, no lamps, plants or pictures. If the plan draws
-  no furniture in this room, say only the fixed things and put "no furniture drawn" into `unread`.
+  no furniture in this view, say only the fixed things and write `"furnished": false` for the view (the painter then
+  furnishes the room from its type).
 
 Things behind the camera or outside the two thin red lines are not in the picture: leave them out.
 
 Write one JSON file to the output path:
 
-    {"views": {"<view id>": {"words": "...", "conf": 0.8, "ev": {"sheet": "<sheet id>", "text": "what you used"}}},
+    {"views": {"<view id>": {"words": "...", "furnished": true, "conf": 0.8, "ev": {"sheet": "<sheet id>", "text": "what you used"}}},
      "unread": []}
