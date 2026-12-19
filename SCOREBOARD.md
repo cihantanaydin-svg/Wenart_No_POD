@@ -3,18 +3,18 @@
 Written by `python -m wenart2.scoreboard`. Every number is counted by code from the check's outputs, the drawing's own
 texts and the user's truth files. A blank cell means there is nothing to count yet.
 
-| project | rooms within 5 % of area text: as read | after the snap | storey levels on a level mark | facade openings matched | v1 corrections that hold | 3D model against elevations: outline match; covers, outside, top | views accepted by judges | $ | min |
-|---|---|---|---|---|---|---|---|---|---|
-| real13 | 54 of 59 | 51 of 59 (+7 where the text disagrees with the drawing's dimensions) | 7 of 8 | 74 of 83 | 0 of 0 (4 untestable) | 94%; 99%, 5%, 0 m (4 of 4 sides) | 2 of 8 | 3.55 | 133 |
-| real19 | 61 of 62 | 61 of 62 (+1 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (1 untestable) |  | 0 of 2 | 3.42 | 80 |
-| real10 | 1 of 1 | 1 of 1 | 10 of 10 | 205 of 206 | 69 of 73 (57 untestable) | 90%; 100%, 10%, 1.71 m (2 of 4 sides) | 2 of 4 | 3.57 | 133 |
-| real02 | 22 of 36 | 24 of 36 | no level marks | 0 of 0 |  |  | 1 of 2 | 0.75 | 21 |
-| real04 | 20 of 26 | 20 of 26 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (2 untestable) |  | 1 of 2 | 0.75 | 21 |
-| real06 | 12 of 12 | 12 of 12 | 2 of 2 | 21 of 21 | 1 of 1 (8 untestable) | 92%; 95%, 3%, 0.01 m (4 of 4 sides) | 2 of 4 | 2.67 | 59 |
-| real26 | 48 of 51 | 49 of 51 (+2 where the text disagrees with the drawing's dimensions) | 4 of 6 | 26 of 30 |  | 92%; 96%, 4%, 0.18 m (2 of 2 sides) | 3 of 4 | 3.88 | 93 |
-| real17 | 55 of 55 | 55 of 55 | 6 of 6 | 58 of 59 | 0 of 0 (9 untestable) | 96%; 100%, 4%, 0.2 m (3 of 3 sides) | 3 of 4 | 2.65 | 59 |
-| real15 | 28 of 30 | 28 of 30 (+1 where the text disagrees with the drawing's dimensions) | 2 of 2 | 41 of 44 | 2 of 3 (2 untestable) | 91%; 96%, 6%, 0.51 m (4 of 4 sides) | 2 of 4 | 2.67 | 59 |
-| real07 | 12 of 17 | 12 of 17 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 22 of 22 | 4 of 6 (12 untestable) | 81%; 84%, 5%, 0.4 m (4 of 4 sides) | 1 of 4 | 2.67 | 59 |
+| project | rooms within 5 % of area text: as read | after the snap | storey levels on a level mark | facade openings matched | v1 corrections that hold | 3D model against elevations: outline match; covers, outside, top | 3D model cut along the sections: outline match; floors on their marks | views accepted by judges | $ | min |
+|---|---|---|---|---|---|---|---|---|---|---|
+| real13 | 54 of 59 | 51 of 59 (+7 where the text disagrees with the drawing's dimensions) | 7 of 8 | 74 of 83 | 0 of 0 (4 untestable) | 95%; 99%, 4%, 0 m (4 of 4 sides) | 92% (4 of 4 sections); floors 28 of 32 | 2 of 8 | 3.55 | 133 |
+| real19 | 61 of 62 | 61 of 62 (+1 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (1 untestable) |  |  | 0 of 2 | 5.05 | 127 |
+| real10 | 1 of 1 | 1 of 1 | 10 of 10 | 205 of 206 | 69 of 73 (57 untestable) | 90%; 100%, 9%, 1.21 m (2 of 4 sides) | 95% (2 of 2 sections); floors 20 of 20 | 2 of 4 | 3.57 | 133 |
+| real02 | 22 of 36 | 24 of 36 | no level marks | 0 of 0 |  |  |  | 1 of 2 | 2.38 | 68 |
+| real04 | 20 of 26 | 20 of 26 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (2 untestable) | no usable side | 99% (1 of 1 sections) | 1 of 2 | 0.75 | 21 |
+| real06 | 12 of 12 | 12 of 12 | 2 of 2 | 21 of 21 | 1 of 1 (8 untestable) | 94%; 95%, 2%, 0.01 m (4 of 4 sides) | 94% (2 of 2 sections); floors 4 of 4 | 2 of 4 | 2.67 | 59 |
+| real26 | 48 of 51 | 49 of 51 (+2 where the text disagrees with the drawing's dimensions) | 4 of 6 | 26 of 30 |  | 95%; 98%, 4%, 0.18 m (2 of 2 sides) | 87% (2 of 2 sections); floors 12 of 12 | 3 of 4 | 3.88 | 93 |
+| real17 | 55 of 55 | 55 of 55 | 6 of 6 | 58 of 59 | 0 of 0 (9 untestable) | 97%; 100%, 2%, 0.23 m (3 of 3 sides) | 98% (2 of 2 sections); floors 12 of 12 | 3 of 4 | 2.65 | 59 |
+| real15 | 28 of 30 | 28 of 30 (+1 where the text disagrees with the drawing's dimensions) | 2 of 2 | 41 of 44 | 2 of 3 (2 untestable) | 92%; 97%, 6%, 0.62 m (4 of 4 sides) | 92% (4 of 4 sections); floors 8 of 8 | 2 of 4 | 4.30 | 106 |
+| real07 | 12 of 17 | 12 of 17 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 22 of 22 | 4 of 6 (12 untestable) | 85%; 87%, 3%, 0.4 m (4 of 4 sides) | 87% (2 of 2 sections) | 1 of 4 | 3.57 | 84 |
 
 real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
 
@@ -43,6 +43,8 @@ How the columns are counted:
   the model covers; outside: share of the model's silhouette that lies outside the drawing's; top: the worst difference of the highest point.
   Outline match: the area both silhouettes share over the area either covers (intersection over union), the mean over the usable sides.
   It is the one number for how well the 3D model's shape is the drawn building's.
+- Model cut along the sections: the model cut by the upright plane through each drawn section line and laid over that section sheet. Outline
+  match as above, the mean over the usable section sheets. Floors: the model's storey floors within 0.10 m of the sheet's own level mark.
 - v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the
   plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within
   0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.

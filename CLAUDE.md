@@ -166,8 +166,9 @@ section or seen behind it), an extra that is not there (`drop`). The job file li
 the openings each cut crosses and shows, the extras it cuts or shows, each plane's run. Every gate sums the outline match
 over elevations and sections. A second look after the model changed adds fixes with new ids (t1...) and all are gated again.
 What the cuts showed and the build now does: every pitched roof is a slab 0.2 m thick (planes or one form) with gable and
-knee walls up to its underside, so rooms under the roof are open; a mansard has two pitches (`break`, `break_in`) and stands
-on the storey below; a tower is a ring of walls; a terrace the roof plan cuts into the roof is open (also under a roof of one
+knee walls up to its underside, so rooms under the roof are open; a mansard has two pitches (`break`, `break_in`), stands
+on the storey below and ends in a gable where the attic's wall stands on the end facade (a pyramid came out where the
+section drew a full ridge); a tower is a ring of walls; a terrace the roof plan cuts into the roof is open (also under a roof of one
 form), its walls end under the slope beside them and its door stands in a dormer box as long as the wall; only an opening at
 the footprint's edge gets a dormer, a dormer ends at the opening's head, and one the roof never closes is 1.8 m deep; an attic
 opening no fitted elevation draws is not built; a gable part whose ridge runs along the fall of the plane under it is a

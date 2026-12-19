@@ -3,6 +3,79 @@
 19 December 2026. Branch `claude/pensive-archimedes-kbvvpr`. Client drawings and renders are not in this file or in
 git: the sheets are in `results/run/<project>/` on the working machine.
 
+## Step 8: the clay models, built section by section (after Checkpoint 3)
+
+You said: "Focus on the perfect clay of these buildings" and "understand the sections in the drawing, build section by
+section". Painting, picking and furniture are parked. No pod ran and nothing was spent ($13.75 of the $60 so far).
+
+What there is now for every golden project: fresh clay views of the outside, and the model as `results/run/<p>/<p>.blend`
+and `.glb`. For the eight projects that have section drawings there is a sheet `results/step8/<p>_sections.png`: each
+section as drawn, the model cut along that section's line, and one laid over the other. `results/step8/<p>_clay.png`
+has the clay views. (Interior clay views were not rendered again.)
+
+How a section is used. A reader finds each section's cut line on a plan. Code cuts the 3D model along that line and
+draws the cut square-on over the section sheet. An inspector looks at that picture and writes typed fixes: a storey's
+level or height, a roof plane's levels, a roof's break or overhang, a slab thickness, one window's sill and head, a part
+that is not there. Code applies each fix and measures the model again against all elevations and sections; a fix that
+makes the model worse is dropped. Every project with sections had two looks, some a third.
+
+| project | cut model on its section sheets: outline match, first look | now | floors on the drawn level marks | model on its elevations | section fixes in the model (dropped) |
+|---|---|---|---|---|---|
+| real04 | 95 % (1 sheet) | 99 % | no marks | no elevations | 2 (1) |
+| real17 | 97 % (2) | 98 % | 12 of 12 | 97 % | 9 (0), 1 refused |
+| real10 | 95 % (2) | 95 % | 20 of 20 | 90 % | 10 (1), 12 refused |
+| real06 | 94 % (2) | 94 % | 4 of 4 | 94 % | 4 (0) |
+| real15 | 92 % (4) | 92 % | 8 of 8 | 92 % | 16 (1) |
+| real13 | 84 % (2 of 4 usable) | 92 % (4 of 4) | 28 of 32 | 95 % | 4 (1) |
+| real26 | 87 % (2) | 87 % | 12 of 12 | 95 % | 11 (4) |
+| real07 | 87 % (2) | 87 % | no marks | 85 % | 8 (9) |
+
+Read the table with care. The outline number only sees the silhouette of each cut. Most of what changed lies inside
+the silhouette, so the number moves little while the cut itself comes much closer to the drawing: look at the sheets.
+real13's jump is partly a measuring fault I fixed (the sheet's axis lines and a dimension chain closed a box above the
+roof that was counted as building). real13's four floor misses are one level mark the drawing labels wrongly (-2.50 on a
+line at -3.00). The refused fixes on real10 name storeys that share another storey's plan; the same fix on that plan
+covers them.
+
+What the cuts showed, and what the build does now:
+
+- Every pitched roof was one solid block. It is now a slab 0.2 m thick, with the gable and knee walls rising to its
+  underside, so the rooms under the roof are open as the sections draw them.
+- real04's mansard has two pitches with the break where the section draws it, stands on the storey below, and ends in
+  gable walls where the attic stands on the end facades (it came out as a pyramid; the section draws a full ridge).
+- real17: the two terraces cut into the roof are open, their walls end under the slope beside them, and each terrace
+  door stands in a box as the elevations draw it. Before, a wall block stood there to the full storey height. A second
+  look added the five triangular roof dormers and a chimney.
+- real13: the three terraces and the deck the roof plan draws at the corners of the roof storey are open (the vault
+  covered them), and the vault ends flush with its gable walls.
+- real26: three front dormers ran 5 to 9 m back across the roof; they now end 1.8 m behind their fronts. Four bathroom
+  windows per the section sit high (sill 1.5 to 1.6 m).
+- Towers are hollow. Dormer boxes end at the door's or window's head. A window under the roof that no elevation draws
+  is not built. Stairs no longer stand through the roof.
+- Window and door heights read off the sections: 22 fixes in six projects (a fix on a typical floor's plan covers every
+  storey that uses that plan).
+- Two solids in one place render black in clay: solids of one kind are now joined before rendering, and the ground is
+  cut under a terrace slab.
+
+What is still not the drawing (from the inspectors' notes, the most visible first):
+
+- real19, real02 and real04 have no elevation sheets, and their plans draw few or no windows in the outer walls: their
+  clay models have blank fronts in places. This is a limit of the drawings we have, not of the build.
+- real26: its roof plan (45 %), its section (38 %) and its east elevation (top at +16.36) disagree about the main roof
+  face. I tried the section's levels and a second reading of the roof plan; neither matched all four sheets better,
+  so the roof is as before, with a level strip beside the tower. Its tower is about 0.5 m wider than the section draws.
+- real07: the roof planes are still the weakest reading (87 % on sections, 85 % on elevations). Nine plane fixes from
+  the section were dropped because the elevations contradict them, and one cut line is jogged.
+- real13: the vault's curve is 0.35 m high at one wall and 0.18 m low at the crown; there is no field for its curve.
+- real17: its A-A section draws a plain gable where the roof plan and all three elevations have a hip. The model
+  follows the three. The eaves parapet exists only on the east side, and it is too deep.
+- Everywhere: stairs are solid under the flight and have no landings; there is no stairwell hole in a slab; eaves
+  boxes, cornices and beams under slabs are not built; outer walls are one layer, so the drawn outer face is often 0.1
+  to 0.3 m outside the model's; dormers are flat-topped where the drawings draw small gables.
+
+The checks I ran: 662 tests pass. Every change to the build was measured on all eight projects before it was kept; none
+made a project's summed outline match worse by more than 0.002.
+
 ## Where it stands
 
 One command takes a project from its DWG to its result sheets:
