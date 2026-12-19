@@ -36,6 +36,10 @@ LEAN_THICK, POST_SIZE = 0.12, 0.20   # extras: the lean-to slab, the square side
 POST_REACH, POST_MIN = 0.25, 0.5     # a post stands on the highest slab or wall within POST_REACH of it that leaves it POST_MIN tall
 POST_STANDS_ON = ("wall", "floor", "ceiling", "balcony", "roof")
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
+IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the eaves are this far below its ceiling; walls end this far under the roof
+DORMER_SIDE, DORMER_HEAD = 0.25, 0.25     # a dormer front reaches this far past the opening's sides, and above its head
+DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
+DORMER_RUN = 60.0                          # a cheek is cut from a strip this long; the roof surface and the footprint end it
 
 
 @dataclass
@@ -106,6 +110,11 @@ def build(brief: dict) -> Model:
     fps, carry = [], []
     low = next((i for i, s in enumerate(storeys) if s["level"] >= gl - 0.05), 0)   # the lowest storey above the ground
     zmax = storeys[-1]["level"] + storeys[-1]["height"] - SLAB   # a tall panel stops at the top storey's ceiling
+    rf = brief.get("roof") or {}
+    surf, in_roof = None, []   # eaves below the top storey's ceiling: the top storey is an attic inside the roof
+    alive = [(s, f) for s, f in ((s, footprint_of(s)[0]) for s in storeys) if f is not None]
+    if alive and rf.get("eaves") is not None and rf["eaves"] < alive[-1][0]["level"] + alive[-1][0]["height"] - IN_ROOF_MIN:
+        surf = roof_surface(rf, alive[-1][1], alive[-1][0]["level"] + alive[-1][0]["height"], alive[-2][1] if len(alive) > 1 else None)
     for i, s in enumerate(storeys):
         p = plan_of(s)
         level = s["level"]
@@ -121,13 +130,17 @@ def build(brief: dict) -> Model:
         for r in p.get("rooms") or []:
             m.rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "flat": r.get("flat"),
                             "storey": name, "polygon": _clip(ring(r["outline"], s), room_union), "z": level, "height": zt - level})
-        cuts = []
+        inroof = surf is not None and zt > rf["eaves"] + IN_ROOF_GAP   # its walls reach above the eaves: they end under the roof
+        if inroof:
+            in_roof.append(name)
+        cuts, src = [], []
         for o in p.get("openings") or []:
             c, ps, rec = _opening(o, Pof(s), level, zt, zmax, name, s["height"])
             if not _cuts_wall(c, rec, walls):   # the outlines touch here: no wall, so no glass or frame in the air
                 m.notes.append(f"opening without a wall: {name}:{o['id']}")
                 c, ps = {**c, "rect": Polygon(), "span": False}, []
             cuts.append(c)
+            src.append((c, rec))
             out.extend(ps)
             m.openings.append(rec)
         # a panel that runs up from a storey below also cuts this storey's walls and its slab edge
@@ -141,14 +154,19 @@ def build(brief: dict) -> Model:
             if holes:
                 slab = fp.difference(unary_union(holes).intersection(enclosed))
         _slab(out, "floor", slab, fp, level - SLAB, level, name, carry_rects)
-        if nxt is None:
+        if inroof:   # the roof is its ceiling
+            pass
+        elif nxt is None:
             _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name)
         else:  # what the storey above does not cover is a terrace roof
             up, _ = footprint_of(storeys[i + 1])
             exposed = fp.difference(up.buffer(0.01)) if up is not None else fp
             if exposed.area > 0.5:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
-        _walls(out, walls, cuts + carry, level, zt, name)
+        dormers = _dormers(surf, src, fp, zt) if inroof else []
+        _walls(out, walls, cuts + carry, level, zt, name, {"regions": surf.regions, "dormers": dormers} if inroof else None)
+        if dormers:
+            _dormer_parts(out, dormers, walls, surf, fp, name)
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
             if _partial(st):
@@ -170,7 +188,9 @@ def build(brief: dict) -> Model:
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
     m.top_z = top["level"] + top["height"]
     below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
-    _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below)
+    _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below, surf)
+    if in_roof:
+        m.notes.append("in the roof: " + ", ".join(in_roof))
     if (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
         _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
     for x in brief.get("extras") or []:   # parts the elevations show beyond the plain model
@@ -393,7 +413,8 @@ def _extrude(poly, mid, d, half_depth):
     return {"verts": verts, "faces": faces}
 
 
-def _walls(out, walls, cuts, level, zt, storey):
+def _walls(out, walls, cuts, level, zt, storey, clip=None):
+    """`clip` ({regions, dormers}): the storey is in the roof, every wall piece ends under the roof surface."""
     if walls.is_empty:
         return
     zs = sorted({level, zt} | {min(max(z, level), zt) for c in cuts for z in (c["z0"], c["z1"])})
@@ -408,11 +429,78 @@ def _walls(out, walls, cuts, level, zt, storey):
             bands.append([a, b, key])
     for a, b, key in bands:
         g = walls.difference(unary_union([cuts[i]["rect"] for i in key])) if key else walls
-        _add(out, "wall", g, a, b, storey, f"{storey}:walls")
+        if clip:
+            _under_roof(out, g, a, b, storey, clip)
+        else:
+            _add(out, "wall", g, a, b, storey, f"{storey}:walls")
     for c in cuts:  # what an arched or round opening leaves standing around its curve
         if level - 1e-6 <= c["z0"] and c["z1"] <= zt + 1e-6:
             for strip, zb, zu in c["fill"]:
                 _add_sloped(out, "wall", walls.intersection(strip), zb, zu, storey, f"{storey}:walls")
+
+
+def _half(geom, plane, z, above):
+    """The part of `geom` where the plane (c0, cx, cy) is above z (or below it)."""
+    c0, cx, cy = plane
+    n = math.hypot(cx, cy)
+    if n < 1e-9:
+        return geom if (c0 >= z) == above else Polygon()
+    u, big = (cx / n, cy / n), 1e4
+    s0 = (z - c0) / n                                  # the line u . p = s0 is where the plane is at z
+    sg = 1 if above else -1
+    q = [(u[0] * s0 - u[1] * big, u[1] * s0 + u[0] * big), (u[0] * s0 + u[1] * big, u[1] * s0 - u[0] * big)]
+    return geom.intersection(Polygon(q + [(x + sg * u[0] * big, y + sg * u[1] * big) for x, y in q[::-1]]))
+
+
+def _under_roof(out, g, a, b, storey, clip):
+    """A wall piece `g` between a and b of a storey in the roof. A dormer's front keeps a flat top; the rest ends
+    IN_ROOF_GAP under the roof surface (flat at b where the roof is higher, cut away where it is lower than a + the gap)."""
+    wid = f"{storey}:walls"
+    for dm in clip["dormers"]:
+        _add(out, "wall", g.intersection(dm["ext"]), a, min(b, dm["top"]), storey, f"{storey}:dormer{dm['k']}:front")
+        g = g.difference(dm["ext"])
+    for region, pl in clip["regions"]:
+        piece = g.intersection(region)
+        if piece.is_empty:
+            continue
+        top = (pl[0] - IN_ROOF_GAP, pl[1], pl[2])
+        _add(out, "wall", _half(piece, top, b, True), a, b, storey, wid)
+        _add_sloped(out, "wall", _half(_half(piece, top, b, False), top, a + IN_ROOF_GAP, True), a, top, storey, wid)
+
+
+def _dormers(surf, src, fp, zt):
+    """A dormer for each opening (cut, record) of a storey in the roof whose head is above the roof surface at its place."""
+    res = []
+    for c, rec in src:
+        if c["rect"].is_empty or rec["span"]:
+            continue
+        (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
+        if c["z1"] <= min(surf.z(mx + dx * t, my + dy * t) for t in (-w / 2, 0.0, w / 2)) - IN_ROOF_GAP:
+            continue   # the roof is above the head all along the opening: the wall just ends under it
+        n = (-dy, dx)  # into the building: the side of the wall that lies inside the footprint
+        if fp.contains(Point(mx - 0.6 * n[0], my - 0.6 * n[1])) and not fp.contains(Point(mx + 0.6 * n[0], my + 0.6 * n[1])):
+            n = (dy, -dx)
+        res.append({"k": len(res), "mid": rec["mid"], "d": rec["dir"], "n": n, "w": w, "top": min(c["z1"] + DORMER_HEAD, zt),
+                    "ext": _rect(rec["mid"], rec["dir"], w / 2 + DORMER_SIDE, CUT_HALF_DEPTH)})
+    return res
+
+
+def _dormer_parts(out, dormers, walls, surf, fp, storey):
+    """The two cheeks (up from the roof plane to the dormer's top, back until the roof reaches it) and the flat roof
+    slab over front and cheeks. The front is built with the walls (`_under_roof`)."""
+    for dm in dormers:
+        (mx, my), (dx, dy), (nx, ny), top, k = dm["mid"], dm["d"], dm["n"], dm["top"], dm["k"]
+        plan = [walls.intersection(dm["ext"])]
+        for sgn, side in ((-1, "l"), (1, "r")):
+            off, run = sgn * (dm["w"] / 2 + DORMER_SIDE - DORMER_CHEEK / 2), CUT_HALF_DEPTH + DORMER_RUN / 2
+            strip = _rect((mx + dx * off + nx * run, my + dy * off + ny * run), (nx, ny), DORMER_RUN / 2, DORMER_CHEEK / 2)
+            strip = strip.intersection(fp)
+            for region, pl in surf.regions:
+                piece = _half(strip.intersection(region), pl, top, False)   # where the roof is lower than the top
+                _add_sloped(out, "wall", piece, pl, top, storey, f"{storey}:dormer{k}:cheek_{side}")
+                plan.append(piece)
+        slab = unary_union(plan).convex_hull.buffer(DORMER_OVERHANG, join_style=2)
+        _add(out, "roof", slab, top, top + DORMER_ROOF, storey, f"{storey}:dormer{k}:roof")
 
 
 def _partial(st):
@@ -468,17 +556,47 @@ def _balcony(out, poly, fp, b, level, storey, k, below=None, ground=False):
                      level, top - RAIL_H, storey, rid)
 
 
-def _roof(out, roof, fp, zb, storey, below=None):
-    inferred = roof is None or roof.get("pitch") is None
-    roof = roof or {"form": "flat"}
-    form = roof.get("form", "flat")
+@dataclass
+class RoofSurface:
+    """What a pitched roof is: its mesh, and its top as slope regions (a plan polygon and the plane (c0, cx, cy) over it)."""
+    form: str
+    zb: float                 # where the roof starts (the eaves line when the brief has one)
+    verts: list
+    faces: list
+    inferred: bool
+    regions: list = field(default_factory=list)
+
+    def z(self, x, y):
+        """the roof's height at a plan point (the nearest slope, for a point just outside)"""
+        p = Point(x, y)
+        _, pl = min(self.regions, key=lambda r: r[0].distance(p))
+        return _zv(pl, x, y)
+
+
+def _regions(verts, faces):
+    """The faces that face upward, each as (plan polygon, plane)."""
+    res = []
+    for f in faces:
+        q = [verts[i] for i in f]
+        n = [0.0, 0.0, 0.0]
+        for i in range(len(q)):  # Newell normal
+            u, v = q[i], q[(i + 1) % len(q)]
+            n[0] += (u[1] - v[1]) * (u[2] + v[2])
+            n[1] += (u[2] - v[2]) * (u[0] + v[0])
+            n[2] += (u[0] - v[0]) * (u[1] + v[1])
+        if n[2] > 1e-3 * math.hypot(*n):
+            res.append((Polygon([(x, y) for x, y, _ in q]), ((n[0] * q[0][0] + n[1] * q[0][1] + n[2] * q[0][2]) / n[2], -n[0] / n[2], -n[1] / n[2])))
+    return res
+
+
+def roof_surface(roof, fp, zb, below=None):
+    """The pitched roof over `fp` starting at level `zb` (the top of the top storey), or None for a flat or terrace roof.
+    The one place that turns the brief's roof into numbers: `_roof` builds its mesh from this, and the walls of a storey
+    inside the roof are cut under its slopes."""
+    form = (roof or {}).get("form", "flat")
     if form in ("flat", "terrace"):
-        par = roof.get("parapet")
-        par = par if par is not None else (1.0 if form == "terrace" else 0.5)
-        _add(out, "roof", fp, zb, zb + 0.10, storey, "roof:deck", roof.get("parapet") is None)
-        if par > 0.10:
-            _add(out, "wall", fp.difference(fp.buffer(-0.2, join_style=2)), zb + 0.10, zb + par, storey, "roof:parapet")
-        return
+        return None
+    inferred = roof.get("pitch") is None
     if form == "mansard":
         form = "hip"
     mrr = fp.minimum_rotated_rectangle
@@ -554,8 +672,22 @@ def _roof(out, roof, fp, zb, storey, below=None):
         else:
             verts += [V(0, 0, zb + h)]
             faces += [[4, 5, 8], [5, 6, 8], [6, 7, 8], [7, 4, 8]]
-    out.append({"cls": "roof", "polygon": None, "z0": zb, "z1": max(v[2] for v in verts), "storey": storey,
-                "id": f"roof:{form}", "inferred": inferred, "mesh": {"verts": verts, "faces": _outward(verts, faces)}})
+    faces = _outward(verts, faces)
+    return RoofSurface(form, zb, verts, faces, inferred, _regions(verts, faces))
+
+
+def _roof(out, roof, fp, zb, storey, below=None, surf=None):
+    roof = roof or {"form": "flat"}
+    surf = surf or roof_surface(roof, fp, zb, below)
+    if surf is None:
+        par = roof.get("parapet")
+        par = par if par is not None else (1.0 if roof.get("form") == "terrace" else 0.5)
+        _add(out, "roof", fp, zb, zb + 0.10, storey, "roof:deck", roof.get("parapet") is None)
+        if par > 0.10:
+            _add(out, "wall", fp.difference(fp.buffer(-0.2, join_style=2)), zb + 0.10, zb + par, storey, "roof:parapet")
+        return
+    out.append({"cls": "roof", "polygon": None, "z0": surf.zb, "z1": max(v[2] for v in surf.verts), "storey": storey,
+                "id": f"roof:{surf.form}", "inferred": surf.inferred, "mesh": {"verts": surf.verts, "faces": surf.faces}})
 
 
 def _extra(m, x, P):

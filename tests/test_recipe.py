@@ -804,3 +804,93 @@ def test_the_build_without_furniture_is_unchanged(brief):
 def test_furniture_goes_to_json_for_blender(brief):
     js = recipe.to_json(furn(brief, item("table", 300, 300, 400, 400)).prisms)
     assert any(p["cls"] == "furniture" and len(p["ext"]) >= 4 for p in js)
+
+
+# ---------------------------------------------------------------- a top storey inside a pitched roof
+
+def attic(brief, form, window=None, **roof):
+    """The fixture house with its roof eaves 2 m under the top storey's ceiling; `window` is a plan wall for one more window."""
+    b = copy.deepcopy(brief)
+    b["roof"] = {**b["roof"], "form": form, "pitch": 30.0, "ridge": "x", "eaves": 4.0, **roof}
+    if window:
+        b["storeys"][1]["openings"].append({"id": "W9", "kind": "window", "at": window, "width": 1.2, "height": 1.4, "sill": 0.9,
+                                            "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"})
+    validate(b)
+    return b
+
+
+def roof_of(brief):
+    return recipe.roof_surface(brief["roof"], recipe.build(brief).storeys[-1]["footprint"], 6.0,
+                               recipe.build(brief).storeys[0]["footprint"])
+
+
+def attic_walls(m):
+    return [p for p in m.prisms if p["cls"] == "wall" and p["storey"] == "1. KAT" and p["id"].endswith(":walls")]
+
+
+@pytest.mark.parametrize("form", ["gable", "hip"])
+def test_a_top_storey_in_the_roof_ends_under_the_roof_and_has_no_ceiling(brief, form):
+    b = attic(brief, form)
+    m, surf = recipe.build(b), roof_of(b)
+    assert m.notes[-1] == "in the roof: 1. KAT"
+    assert not any(p["id"] == "1. KAT:ceiling" for p in m.prisms)
+    assert any(p["id"] == "1. KAT:floor" for p in m.prisms)
+    walls = attic_walls(m)
+    assert walls and any("z1_plane" in p for p in walls)
+    for p in walls:                                    # no corner of any piece is above the roof less the gap
+        for x, y in p["polygon"].exterior.coords:
+            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.IN_ROOF_GAP + 1e-6
+    ridge = max(v[2] for v in roof_mesh(m)["mesh"]["verts"])
+    assert max(p["z1"] for p in walls) < ridge          # it stands inside the roof, not up to the old ceiling
+
+
+def test_the_roof_surface_matches_the_roof_mesh(brief):
+    for form in ("gable", "hip"):
+        b = attic(brief, form)
+        m, surf = recipe.build(b), roof_of(b)
+        mesh = roof_mesh(m)["mesh"]
+        assert max(v[2] for v in mesh["verts"]) == pytest.approx(surf.z(0.0, 0.0))     # the ridge
+        for v in mesh["verts"]:                                                         # every mesh corner lies on its slope
+            if v[2] > surf.zb + 1e-9:                                                   # the bottom ring is not the top
+                assert surf.z(v[0], v[1]) == pytest.approx(v[2], abs=1e-6)
+
+
+def test_a_window_whose_head_is_above_the_roof_gets_a_dormer_with_four_parts(brief):
+    m = recipe.build(attic(brief, "gable"))
+    ids = {p["id"] for p in m.prisms if ":dormer" in p["id"]}
+    assert ids == {f"1. KAT:dormer0:{k}" for k in ("front", "cheek_l", "cheek_r", "roof")}       # W2, on the low wall
+    top = max(p["z1"] for p in m.prisms if p["id"] == "1. KAT:dormer0:front")
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    assert top == pytest.approx(w2["z1"] + recipe.DORMER_HEAD)
+    front = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:front"]
+    assert all(p["polygon"].intersects(Point(w2["mid"]).buffer(w2["width"] / 2 + recipe.DORMER_SIDE + 0.01)) for p in front)
+    for k in ("cheek_l", "cheek_r"):
+        c = [p for p in m.prisms if p["id"] == f"1. KAT:dormer0:{k}"]
+        assert c and all(p["cls"] == "wall" and "z0_plane" in p and p["z1"] == pytest.approx(top) for p in c)
+    (slab,) = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:roof"]
+    assert slab["cls"] == "roof" and (slab["z0"], slab["z1"]) == pytest.approx((top, top + recipe.DORMER_ROOF))
+    assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W2" for p in m.prisms)                 # the glass stays
+
+
+def test_a_window_in_a_gable_end_needs_no_dormer(brief):
+    # the fixture footprint is 10 x 8 m; the ridge runs along x, so the wall at x = +5 is a gable end
+    b = attic(brief, "gable", window=[[987.5, 300], [987.5, 420]])
+    b["storeys"][1]["openings"] = [o for o in b["storeys"][1]["openings"] if o["id"] != "W2"]
+    m = recipe.build(b)
+    assert any(o["id"] == "W9" for o in m.openings) and "opening without a wall: 1. KAT:W9" not in m.notes
+    assert not [p for p in m.prisms if ":dormer" in p["id"]]
+    assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W9" for p in m.prisms)
+
+
+def test_eaves_at_the_ceiling_leave_the_build_as_it_was(brief):
+    plain = recipe.build(attic(brief, "gable", eaves=5.9))        # 0.1 m under the ceiling: not an attic
+    free = copy.deepcopy(brief)
+    free["roof"] = {**free["roof"], "form": "gable", "pitch": 30.0, "ridge": "x"}
+    keep = lambda mm: [sig(p) for p in mm.prisms if p["cls"] != "roof"]
+    assert keep(plain) == keep(recipe.build(free))
+    assert not any("z1_plane" in p for p in plain.prisms) and not any("in the roof" in n for n in plain.notes)
+    assert any(p["id"] == "1. KAT:ceiling" for p in plain.prisms)
+    noeaves = recipe.build(attic(brief, "gable", eaves=None))
+    assert not any("in the roof" in n for n in noeaves.notes)
+    flat = recipe.build(attic(brief, "flat"))
+    assert not any("in the roof" in n for n in flat.notes) and any(p["id"] == "1. KAT:ceiling" for p in flat.prisms)
