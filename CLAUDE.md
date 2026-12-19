@@ -71,6 +71,7 @@ The same by hand, stage by stage:
     python3 -m wenart2.check out/<p>/ingest out/<p>/read --out out/<p>/check     # brief.json, check.json, mismatches.json
     python3 -m wenart2.check packets out/<p>/ingest out/<p>/check --out out/<p>/second   # readers answer <id>.answer.json (prompt_second_look.md)
     python3 -m wenart2.check apply out/<p>/read out/<p>/second                          # then run check again
+    python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --blend   # the 3D model alone: model.blend, model.glb
     python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --exterior --interior "<storey>/<room id>"
     python3 scripts/pod.py up --purpose "..." --max-minutes 120 --max-usd 5 --min-vram 32 && python3 scripts/pod.py deploy
     python3 -m wenart2.inspect elevations out/<p>/build out/<p>/check out/<p>/ingest --out out/<p>/inspect   # model over each elevation
