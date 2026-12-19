@@ -39,6 +39,7 @@ POST_STANDS_ON = ("wall", "floor", "ceiling", "balcony", "roof")
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
 IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the eaves are this far below its ceiling; walls end this far under a one-form roof
 DORMER_SIDE, DORMER_HEAD = 0.25, 0.25     # a dormer front reaches this far past the opening's sides, and above its head
+INNER_FROM_EDGE = 0.6    # an opening further than this inside the footprint's edge is between rooms: it gets no dormer
 DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
 DORMER_RUN = 60.0                          # a cheek is cut from a strip this long; the roof surface and the footprint end it
 PLANE_THICK = 0.20    # a flat roof or tower slab is this thick
@@ -182,9 +183,12 @@ def _build(brief: dict) -> Model:
         cuts, src = [], []
         for o in p.get("openings") or []:
             c, ps, rec = _opening(o, Pof(s), level, zt, zmax, name, s["height"])
-            if inroof and o.get("drawn") is False and not c["rect"].is_empty and _through_roof(surf, c, rec):
-                m.notes.append(f"opening under the roof that no elevation draws, not built: {name}:{o['id']}")
-                continue                        # the plan has it, the fitted elevation of its wall does not: no dormer, no hole in the roof
+            if inroof and not c["rect"].is_empty and _through_roof(surf, c, rec):
+                if o.get("drawn") is False:
+                    m.notes.append(f"opening under the roof that no elevation draws, not built: {name}:{o['id']}")
+                    continue                    # the plan has it, the fitted elevation of its wall does not: no dormer, no hole in the roof
+                if fp.exterior.distance(Point(rec["mid"])) > INNER_FROM_EDGE:
+                    ps, rec["inner"] = [], True  # a door between rooms under the low part of the roof: its wall is cut, no leaf stands through the roof, no dormer
             if not _cuts_wall(c, rec, walls):   # the outlines touch here: no wall, so no glass or frame in the air
                 m.notes.append(f"opening without a wall: {name}:{o['id']}")
                 c, ps = {**c, "rect": Polygon(), "span": False}, []
@@ -552,7 +556,7 @@ def _dormers(surf, src, fp, zt):
     """A dormer for each opening (cut, record) of a storey in the roof whose head is above the roof's underside at its place."""
     res = []
     for c, rec in src:
-        if c["rect"].is_empty or rec["span"]:
+        if c["rect"].is_empty or rec["span"] or rec.get("inner"):
             continue
         (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
         if not _through_roof(surf, c, rec):
