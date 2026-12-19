@@ -105,6 +105,8 @@ class Fake:
             put(Path(argv[argv.index("--out") + 1]) / "elevations.json")
         elif argv[0] == "job":
             put(Path(argv[argv.index("--out") + 1]), "extras job, answer: " + (str(Path(argv[argv.index("--answer") + 1]).resolve()) if "--answer" in argv else "?"))
+        elif argv[0] == "structure-job":
+            put(Path(argv[argv.index("--out") + 1]), "structure job, answer: " + str(Path(argv[argv.index("--answer") + 1]).resolve()))
         elif argv[0] == "drawn":
             for c in json.loads((Path(argv[1]) / "cameras.json").read_text()):
                 if c["kind"] == "exterior":
@@ -162,8 +164,8 @@ class Fake:
             cams = json.loads((read.parent / "build" / "cameras.json").read_text())
             put(read / "room_words.json", json.dumps({"views": {c["id"]: {"words": "x"} for c in cams if c["kind"] == "interior"}}))
             return
-        if job.name == "extras.md":
-            put(read / "extras.json")
+        if job.name in ("extras.md", "structure.md"):
+            put(read / job.name.replace(".md", ".json"))
             return
         if job.name == "furniture.md":
             rooms_ = json.loads((read / "furniture_candidates.json").read_text())["rooms"]
@@ -207,7 +209,7 @@ def pod_up(root):
 
 
 def steps(f):
-    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
+    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "structure-job", "structure-gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
 
 
 def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
@@ -218,15 +220,15 @@ def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
     s = steps(f)
     first = lambda *k: s.index(k)                                              # noqa: E731
     order = [("ingest",), ("read",), ("ingest", "resheet"), ("check",), ("check", "packets"), ("check", "apply"), ("check", "overlay"),
-             ("check", "apply-complete"), ("build",), ("inspect", "elevations"), ("inspect", "job"), ("inspect", "gate"), ("build",),
-             ("inspect", "drawn"), ("rooms",), ("paint",)]
+             ("check", "apply-complete"), ("build",), ("inspect", "elevations"), ("inspect", "job"), ("inspect", "gate"), ("inspect", "structure-job"),
+             ("inspect", "structure-gate"), ("build",), ("inspect", "drawn"), ("rooms",), ("paint",)]
     pos, at = [], 0
     for k in order:
         at = s.index(k, at)
         pos.append(at)
         at += 1
     assert pos == sorted(set(pos))
-    assert [e[2] for e in f.events if e[:2] == ("AI", "inspector")] == ["extras.md", "pick_exterior.md", "pick_interior.md"]
+    assert [e[2] for e in f.events if e[:2] == ("AI", "inspector")] == ["extras.md", "structure.md", "pick_exterior.md", "pick_interior.md"]
     assert ("AI", "reader", "furniture.md") in f.events and f.kinds("pick-apply")
     assert {e[1] for e in f.events if e[0] == "AI"} == {"reader", "inspector"}
     assert len(f.calls("check", "packets")) == 2 and len(f.calls("paint")) == 2           # two rounds (the second finds none); outdoors and indoors
@@ -490,3 +492,19 @@ def test_a_render_older_than_its_clay_picture_is_painted_again(tmp_path, make):
     os.utime(p.build / "views" / "r_r1_a" / "clay.png", (now + 100, now + 100))     # the clay picture is newer than its render
     assert run.paint_todo(p) == ([], ["r_r1_a"])
     assert not run.PROOF["paint"](p)
+
+
+def test_the_structure_stage_waits_for_the_inspector_then_gates_and_builds_again(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="extras") == run.EXIT_WAITING
+    put(p.read / "extras.json")
+    assert go(tmp_path, "p1", until="structure") == run.EXIT_WAITING
+    job = p.read / "jobs" / "structure.md"
+    assert str((p.read / "structure.json").resolve()) in job.read_text() and not f.calls("inspect", "structure-gate")
+    builds = len(f.calls("build"))
+    put(p.read / "structure.json")
+    assert go(tmp_path, "p1", until="structure") == 0
+    assert run.Project(tmp_path, "p1").stages["structure"]["state"] == "done"
+    assert len(f.calls("inspect", "structure-gate")) == 1 and len(f.calls("build")) >= builds + 2    # built with the fixes, and again after the gate
