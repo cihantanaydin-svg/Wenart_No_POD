@@ -56,9 +56,10 @@ Reading the table: the plan column is the share of the model's cut walls that li
 
 The plan looks still list differences that are not built yet: see "open" below. The numbers are in `SCOREBOARD.md`.
 
-One thing needs your word. real19's set holds two blocks (A BLOK twice, B BLOK once, and a fourth plan of another block);
-the client's note says the four plans are four floors of one building, and the model follows the note. The drawing itself
-says otherwise (different footprints, different stair cores, the titles). Its clay is unchanged until you say which is right.
+real19's set holds two blocks (A BLOK twice, B BLOK once, and a fourth plan of another block); the client's note says the
+four plans are four floors of one building, and the model follows the note. The drawing itself says otherwise (different
+footprints, different stair cores, the titles). You decided on 19 December 2026: the client's note stands. real19 then had
+its own plan look, told not to report the stacking.
 
 Open after these steps: light wells and sunk yards as pits in the ground, ramps, winding stairs, one gabled dormer per door
 group (the build makes a flat one per opening), the detail facts the build does not use yet (parapet, plinth, garden wall,

@@ -201,7 +201,7 @@ An inspector looks at the cuts floor by floor (stage `plans`, prompt_plans.md) a
 and the model lacks (columns, piers, canopies, low walls, steps), placed by their plan outline and gated like the other
 extras. What the plan looks showed: walls and openings sit on the plans almost everywhere; a window above the cut plane
 (a bathroom's, a landing's) is not missing and is marked; real19's set holds two blocks and the client's note stacks them
-as one building (open: the user decides). Strays (titles and a section outside every sheet) are listed in the set job;
+as one building: the note stands (user decision, 19 Dec 2026), so a plan look there does not report the stacking. Strays (titles and a section outside every sheet) are listed in the set job;
 real02 was read again with them (three storeys, a two-pitch roof). The runner redraws plan overlays older than the brief.
 On a slope a terrace above the ground gets its guard; a roof of one form is a slab over the top storey's terraces.
 The user then: "understand the drawings fully and apply it to the clay ... all sections of the drawing". An audit of each
