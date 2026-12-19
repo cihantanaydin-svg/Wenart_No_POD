@@ -350,3 +350,50 @@ def test_a_view_whose_camera_sees_nothing_is_skipped(tmp_path):
     assert views.blind(g)
     Image.new("RGB", (64, 48), (120, 120, 120)).save(g / "clay.png")
     assert not views.blind(g)
+
+
+def test_keep_seeds_writes_every_seed_and_lists_them(guide):
+    r = views.paint_view(FakeClient([100, 204, 150]), guide, "p", seeds=3, tag="t", keep_seeds=True)
+    assert [c["file"] for c in r["candidates"]] == ["render_t_s0.png", "render_t_s1.png", "render_t_s2.png"]
+    assert [c["seed"] for c in r["candidates"]] == [0, 1, 2] and all(c["refined"] is False for c in r["candidates"])
+    assert [c["kept"] for c in r["candidates"]] == [0.3922, 0.8, 0.5882]
+    for s, level in enumerate([100, 204, 150]):
+        assert np.asarray(Image.open(guide / f"render_t_s{s}.png"))[0, 0, 0] == level
+    assert np.asarray(Image.open(guide / "render_t.png"))[0, 0, 0] == 204 and r["chosen_seed"] == 1       # the best by kept, as before
+    assert json.loads((guide / "render_t.json").read_text())["candidates"] == r["candidates"]
+    assert views.paint_view(FakeClient([100]), guide, "p", seeds=1, keep_seeds=True)["candidates"][0]["file"] == "render_s0.png"
+
+
+def test_keep_seeds_refines_every_seed_by_the_same_rule(guide):
+    client = FakeClient([204, 100], refine_level=199)       # seed 0: 0.8 -> 0.7804 kept; seed 1: 0.3922 -> 0.7804 kept
+    r = views.paint_view(client, guide, "p", seeds=2, refine=True, keep_seeds=True)
+    assert [c["seed"] for c in client.calls if c["init"] is not None] == [0, 1]
+    assert [c["refined"] for c in r["candidates"]] == [True, True] and r["refined"] is True and r["chosen_seed"] == 0
+    assert Image.open(guide / "render_s1.png").size == (672, 512) and Image.open(guide / "render.png").size == (672, 512)
+    dropped = views.paint_view(FakeClient([204, 100], refine_level=198), guide, "p", seeds=2, refine=True, keep_seeds=True)
+    assert dropped["candidates"][0]["refined"] is False and dropped["candidates"][0]["kept"] == 0.8      # 0.0235 lower: not taken
+    assert dropped["candidates"][1]["refined"] is True                                                   # 0.7765 against 0.3922
+    assert Image.open(guide / "render_s0.png").size == (480, 368) and Image.open(guide / "render.png").size == (480, 368)
+
+
+def test_without_keep_seeds_no_seed_files_and_no_candidates(guide):
+    r = views.paint_view(FakeClient([100, 204]), guide, "p", seeds=2, tag="t")
+    assert "candidates" not in r and sorted(p.name for p in guide.iterdir()) == ["lines.png", "render_t.json", "render_t.png"]
+
+
+def test_main_keep_seeds_flag(tmp_path, monkeypatch):
+    from wenart2.paint import client as client_mod
+    brief = json.loads((FIX / "house.json").read_text())
+    cams = cameras.interior_cameras(recipe.build(brief), "salon")
+    build = tmp_path / "build"
+    (build / "views" / cams[0]["id"]).mkdir(parents=True)
+    lines_png(build / "views" / cams[0]["id"] / "lines.png")
+    (build / "cameras.json").write_text(json.dumps(cams))
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    fake = FakeClient([100, 220])
+    fake.wait_ready = lambda: {}
+    monkeypatch.setattr(client_mod.PaintClient, "from_pod_json", classmethod(lambda cls, path=None, **kw: fake))
+    monkeypatch.setattr(views, "kept", lambda lines, img: float(np.asarray(img)[0, 0, 0]) / 255)
+    assert views.main([str(build), "--brief", str(tmp_path / "brief.json"), "--style", "s", "--seeds", "2", "--tag", "q", "--keep-seeds"]) == 0
+    d = build / "views" / cams[0]["id"]
+    assert (d / "render_q_s0.png").is_file() and (d / "render_q_s1.png").is_file() and len(json.loads((d / "render_q.json").read_text())["candidates"]) == 2

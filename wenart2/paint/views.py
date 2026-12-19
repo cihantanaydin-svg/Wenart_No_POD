@@ -13,7 +13,9 @@ in the prompt, and an edit model also gets the elevation sheet pictures of those
 view's ``--ref`` images; Z-Image gets the words only. ``--lines NAME`` (default ``lines``) reads the control
 picture from ``views/<id>/NAME.png`` (for example ``lines_drawn``, which also carries the drawing's own facade lines);
 a view without that file uses lines.png and prints one line. The geometry kept is always measured against lines.png;
-render.json's ``lines`` is the name used. ``--dry-run`` only prints the prompts and the reference files.
+render.json's ``lines`` is the name used. ``--keep-seeds`` keeps every seed's final picture (refined by the same rule when
+``--refine``) as render_<tag>_s<seed>.png and lists them in render_<tag>.json as ``candidates`` (seed, kept, refined, file);
+render_<tag>.png stays the best by kept (``inspect pick-job`` then asks an inspector). ``--dry-run`` only prints the prompts and the reference files.
 """
 from __future__ import annotations
 
@@ -80,11 +82,13 @@ def lines_picture(guide: Path, name: str = "lines") -> tuple[np.ndarray, str]:
 
 
 def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool = False, model: str = "zimage",
-               refs=None, guide_input: str = "lines", tag: str = "", lines_name: str = "lines") -> dict:
+               refs=None, guide_input: str = "lines", tag: str = "", lines_name: str = "lines", keep_seeds: bool = False) -> dict:
     """Paint one view folder; writes render.png and render.json there (render_<tag>.* with ``tag``) and returns the
     json. ``refs``: uint8 images after the guide (edit models; the client sends none for Z-Image). ``guide_input``
     "clay": an edit model gets the clay picture as its guide instead of the lines. ``lines_name``: the control
-    picture is guide/<lines_name>.png when it exists (else lines.png); kept is still measured against lines.png."""
+    picture is guide/<lines_name>.png when it exists (else lines.png); kept is still measured against lines.png.
+    ``keep_seeds``: every seed is refined (with ``refine``) and written as render_<tag>_s<seed>.png; the json lists them in
+    ``candidates`` (seed, kept, refined, file). render_<tag>.png is still the best seed by kept."""
     if refs:
         refs = {"refs": list(refs)}
     else:
@@ -97,27 +101,47 @@ def paint_view(client, guide: Path, prompt: str, *, seeds: int = 3, refine: bool
     if from_clay:
         name = "clay.png" if guide_input == "clay" else f"render_{guide_input.split(':', 1)[1]}.png"
         control = np.asarray(Image.open(guide / name).convert("RGB").resize((w, h), Image.LANCZOS))
-    best = None   # (kept, seed, image)
-    runs = []
-    for seed in range(seeds):
-        img, _ = paint(client, model, control, prompt, control_scale=SEED_SCALE, seed=seed, width=w, height=h, **refs)
-        k = kept(lines, img)
-        runs.append({"seed": seed, "kept": round(k, 4)})
-        if best is None or k > best[0]:
-            best = (k, seed, img)
-    k, seed, img = best
-    out = {"prompt": prompt, "model": model, "guide": guide_input if model in EDIT_MODELS else "lines", "lines": used, "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
-           "refined": False}
-    if refine and not from_clay:                          # the refine pass scales the lines control up
+    def refined_of(seed, img, k):
+        """(image, refined, kept, refine info) of one seed: the refine pass is taken unless it keeps much less."""
+        if not (refine and not from_clay):                # the refine pass scales the lines control up
+            return img, False, k, None
         rw, rh = refine_size(w, h)
         init = np.asarray(Image.fromarray(img).resize((rw, rh), Image.LANCZOS))
         big, _ = paint(client, model, upscale_lines(control, (rw, rh)), prompt, init=init, strength=REFINE_STRENGTH,
                        control_scale=REFINE_SCALE, seed=seed, width=rw, height=rh, **refs)
         kr = kept(lines, big)
-        out["refine"] = {"size": [rw, rh], "kept": round(kr, 4)}
-        if kr >= k - REFINE_TOLERANCE:
-            img, out["refined"], out["kept"] = big, True, round(kr, 4)
+        info = {"size": [rw, rh], "kept": round(kr, 4)}
+        return (big, True, kr, info) if kr >= k - REFINE_TOLERANCE else (img, False, k, info)
+
+    best = None   # (kept, seed, image)
+    runs, pics = [], {}
+    for seed in range(seeds):
+        img, _ = paint(client, model, control, prompt, control_scale=SEED_SCALE, seed=seed, width=w, height=h, **refs)
+        k = kept(lines, img)
+        runs.append({"seed": seed, "kept": round(k, 4)})
+        pics[seed] = (img, k)
+        if best is None or k > best[0]:
+            best = (k, seed, img)
+    k, seed, img = best
+    out = {"prompt": prompt, "model": model, "guide": guide_input if model in EDIT_MODELS else "lines", "lines": used, "size": [w, h], "seeds": runs, "chosen_seed": seed, "kept": round(k, 4),
+           "refined": False}
     name = f"render_{tag}" if tag else "render"
+    if keep_seeds:
+        out["candidates"] = []
+        for s, (im, ks) in pics.items():
+            im, did, ks, info = refined_of(s, im, ks)
+            file = f"{name}_s{s}.png"
+            Image.fromarray(np.asarray(im, dtype=np.uint8)).save(guide / file)
+            out["candidates"].append({"seed": s, "kept": round(ks, 4), "refined": did, "file": file})
+            if s == seed:
+                img, out["refined"], out["kept"] = im, did, round(ks, 4)
+                if info:
+                    out["refine"] = info
+    else:
+        img, out["refined"], kr, info = refined_of(seed, img, k)
+        if info:
+            out["refine"] = info
+        out["kept"] = round(kr, 4)
     Image.fromarray(np.asarray(img, dtype=np.uint8)).save(guide / f"{name}.png")
     out["seconds"] = round(time.time() - t0, 1)
     (guide / f"{name}.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
@@ -131,6 +155,8 @@ def main(argv=None) -> int:
     ap.add_argument("--style", required=True, help="the style line that goes into every prompt")
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--refine", action="store_true")
+    ap.add_argument("--keep-seeds", action="store_true", help="write every seed's picture as render_<tag>_s<seed>.png and list them "
+                    "in render_<tag>.json (candidates), for an inspector to pick from")
     ap.add_argument("--model", default="zimage", choices=("zimage", *EDIT_MODELS),
                     help="the edit models take the lines image as their guide; --refine paints them again at the larger size")
     ap.add_argument("--ref", action="append", default=[], metavar="VIEW=IMAGE",
@@ -198,7 +224,7 @@ def main(argv=None) -> int:
     for guide, prompt, files in todo:
         images = [np.asarray(Image.open(f).convert("RGB")) for f in files]
         r = paint_view(client, guide, prompt, seeds=a.seeds, refine=a.refine, model=a.model, refs=images or None,
-                       guide_input=a.input, tag=a.tag, lines_name=a.lines)
+                       guide_input=a.input, tag=a.tag, lines_name=a.lines, keep_seeds=a.keep_seeds)
         print(f"{guide.name}: kept {r['kept']:.3f} seed {r['chosen_seed']} refined {r['refined']} {r['seconds']} s")
     return 0
 
