@@ -14,7 +14,9 @@ You get, in the job file:
 - for each section sheet: the overlay (the drawing's lines blue; the model's cut faces dark grey, what lies behind the
   cut lighter: walls white, floors and ceilings light grey, roof pink, glass blue), the difference picture, the sheet's
   own picture, zoom tiles and texts, `zero_y` and the sheet's scale (a level is `(y - zero_y) * scale`), how well the
-  tie points fit, and a table of each storey's floor level in the model beside the nearest level mark of the sheet.
+  tie points fit, a table of each storey's floor level in the model beside the nearest level mark of the sheet, and the
+  list of openings the cut line crosses (storey, id, kind, where on the sheet in x, and the sill and head the model has,
+  in metres above that storey's floor and as levels).
 
 Read levels off the level marks (KOT) first; where no mark stands at a line, measure the line's y. Go through each
 section from the ground up: the ground line on both sides, the basement, every floor slab (top and thickness), the
@@ -27,13 +29,27 @@ for some kinds `name`, and `set` with only the fields that change:
 
 - `"what": "storey"`, `name` as the job file gives it: `level` (the floor's top, metres against 0.00), `height` (from
   that level to the next floor's top; for the top storey to the top of its walls).
-- `"what": "roof"` (a roof of one form): `eaves`, `top`, `pitch` (degrees), `overhang`, `parapet`, `form`, `ridge`.
+- `"what": "roof"` (a roof of one form): `eaves`, `top`, `pitch` (degrees), `overhang`, `end_overhang`, `parapet`, `form`,
+  `ridge`. `end_overhang` is how far a gable, shed or barrel roof goes past the walls at the two ends of the ridge
+  (metres, 0 or more); `overhang` is the same along the eaves. Use it when the section cut along the ridge draws the
+  roof's end past the wall (or flush with it, then 0) and the model's is not like that.
   A mansard (a steep lower slope that turns into a shallow upper one) also has `break` (the level of the line where
   the slope turns) and `break_in` (how far that line lies inside the eaves edge, measured level, in metres).
 - `"what": "plane"`, `name` the plane's id: `low` (the level of its lowest edge, at the top of the roof's surface),
   `high` (its highest edge), `pitch` (degrees). A section cuts a plane along or across its fall: say in `ev` which.
 - `"what": "flat"`, `name` its id: `level` (a tower's or flat roof's top; a terrace's floor).
-- `"what": "extra"`, `name` its id: `kind`, `z0`, `z1`.
+- `"what": "extra"`, `name` its id: `kind`, `z0`, `z1`. Or, when the extra is not there at all, `"set": {"drop": true}`
+  (nothing else in `set`): the part leaves the model. Example: `{"id": "s4", "what": "extra", "name": "x2", "set": {"drop": true}}`
+  when x2 is a gable the cut goes through and the section draws a flat roof there. Do not drop a part that is only too
+  high or of the wrong kind: fix `kind`, `z0` or `z1`. Do not drop a part because the cut misses it: the elevations
+  decide then.
+- `"what": "opening"`, `storey` as the job file gives it, `name` the opening's id from the job file's list of openings
+  the cut crosses: `sill` and `height` (metres above that storey's floor; give one or both). Example:
+  `{"id": "s5", "what": "opening", "storey": "1.NORMAL KAT", "name": "P3", "set": {"sill": 1.5, "height": 0.6}}`
+  for a high strip window. Only when the section dimensions or draws that opening's sill or head and the model's differs
+  by 0.15 m or more. The head is `sill + height`: work it out. Do not use it for an opening that is not in the list, for
+  a size you only guess from the picture, or to undo the elevations without a drawn dimension: a fix here wins over what
+  the elevations set.
 - `"what": "build"` (sizes used all over the building, when the sections show them the same wherever they are cut):
   `slab` (floor slab thickness), `sill` and `head` (window sill and head above the floor), `door_head`, `guard`
   (balcony and terrace guard height above the floor), `roof_slab` (thickness of the sloping roof).

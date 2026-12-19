@@ -585,6 +585,14 @@
           ],
           "description": "m"
         },
+        "end_overhang": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "gable, shed and barrel roofs: m, how far the roof goes past the walls at the ridge ends (0 or more); null: the build's own"
+        },
         "parapet": {
           "type": [
             "number",
