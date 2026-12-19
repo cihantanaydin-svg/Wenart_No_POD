@@ -387,3 +387,25 @@ def test_a_void_the_look_writes_goes_into_the_brief_and_the_cut_shows_it_open(ho
     at = int(v[0]), int(u[0])
     assert not pl.top_view(prisms, st["level"] + pl.CUT_M, fr)["sky"][at]   # roofed over before
     assert pl.top_view(after, st["level"] + pl.CUT_M, fr)["sky"][at]        # open to the sky now
+
+
+def test_a_stair_has_a_line_at_every_step_and_its_flight_above_the_cut_is_light(house):
+    brief, _, prisms = house
+    b = copy.deepcopy(brief)
+    b["storeys"][0]["stairs"] = [{"outline": [[100, 100], [340, 100], [340, 600], [100, 600]], "up": [0, 1], "form": "u",
+                                  "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}]   # x -4.0..-1.6, y -3.0..2.0 m; first flight on x > -2.8
+    sp = recipe.to_json(recipe.build(b).prisms)
+    fr = el.Frame(-7.0, 7.0, -6.0, 6.0)
+    v = pl.top_view(sp, 1.2, fr, "ZEMİN KAT")
+    col = lambda x: int(fr.uv(x, 0.0)[0])                                  # noqa: E731
+    rows = slice(int(fr.uv(0.0, 1.9)[1]), int(fr.uv(0.0, -2.9)[1]))        # along the stair, from its far end to its foot
+    first, second = col(-2.2), col(-3.4)
+    low = v["cls"][rows, first] == pl.CLASSES.index("stair")
+    assert low.sum() > 100 and (v["edges"][rows, first] & low).sum() >= 5            # the first flight's steps below the cut
+    assert v["up"][rows, second].all() and (v["rgb"][rows, second] == pl.STAIR_UP).all()   # the second flight is all above the cut: light
+    assert v["up_edges"][rows, second].sum() >= 6                                     # with its own step lines
+    assert not pl.top_view(sp, 1.2, fr)["up"].any()                                   # without a storey: nothing above the cut is shown
+    plain = pl.top_view(prisms, 1.2, fr, "ZEMİN KAT")
+    assert not plain["up"].any() and not plain["up_edges"].any()                      # a storey without a stair: no change
+    same = pl.top_view(sp, 1.2, fr)
+    assert (v["cut"] == same["cut"]).all() and (v["cls"] == same["cls"]).all()       # the numbers' masks do not change

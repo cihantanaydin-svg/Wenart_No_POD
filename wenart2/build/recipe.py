@@ -181,6 +181,10 @@ def _build(brief: dict) -> Model:
     Pe = lambda q: (q[0] * u - ox, q[1] * u - oy)   # noqa: E731 the extras' plan points
     skies = _skies(brief, storeys, [footprint_of(s)[0] for s in storeys], plan_of, Pe, notes)
 
+    def stairwell(j, fp):   # storey j's stairs that rise to the storey above: the slab over them is open, inside the outer walls
+        g = [ring(st["outline"], storeys[j]) for st in plan_of(storeys[j]).get("stairs") or [] if not _partial(st)]
+        return unary_union(g).intersection(fp.buffer(-OUTER_WALL, join_style=2)) if g else None
+
     def sky_over(i):   # what the plan looks open to the sky over storey i (void extras): no ceiling, no terrace roof, no roof
         g = [g for k, g in skies if k <= i]
         return unary_union(g) if g else None
@@ -257,22 +261,24 @@ def _build(brief: dict) -> Model:
         # a panel that runs up from a storey below also cuts this storey's walls and its slab edge
         edge_cuts = [c["rect"] for c in carry if c["z0"] <= level - SLAB + 1e-6 and c["z1"] >= level - 1e-6]
         carry_rects = unary_union(edge_cuts) if edge_cuts else None
-        slab = fp  # floor slab, with a hole where the storey below has its stairs, inside the walls only
+        slab = fp  # floor slab, with a hole over the stairs of the storey below (the stairwell) and over a well that goes on
         wells = voids_of(s, ("lightwell",))   # open to the sky: no ceiling, no terrace roof, no roof over them
         if sky_over(i) is not None:
             wells = sky_over(i) if wells is None else wells.union(sky_over(i))
         if i > 0:
             enclosed = fp.intersection(room_union.buffer(SHELL, join_style=2)) if room_union is not None else fp
-            holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []
-                     if not _partial(st)]   # steps that climb from base to top (outside) leave the slab whole
+            well = stairwell(i - 1, fp)   # steps that climb from base to top (outside) leave the slab whole
+            holes = [well] if well is not None else []
             down, here = voids_of(storeys[i - 1]), voids_of(s)
-            if down is not None and here is not None:   # a well or shaft that goes on from the storey below
-                holes.append(down.intersection(here))
+            if down is not None and here is not None:   # a well or shaft that goes on from the storey below, inside the walls only
+                holes.append(down.intersection(here).intersection(enclosed))
             if holes:
-                slab = fp.difference(unary_union(holes).intersection(enclosed))
+                slab = fp.difference(unary_union(holes))
         _slab(out, "floor", slab, fp, level - SLAB, level, name, carry_rects)
         if inroof and surf.covers is not None:   # a roof of planes: what no plane, tower, flat roof or cut-in terrace covers keeps its ceiling
-            _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name, surf.covers if wells is None else surf.covers.union(wells))
+            up_well = stairwell(i, fp) if nxt is not None else None   # open over a stair that rises to the storey above
+            cut = surf.covers if wells is None else surf.covers.union(wells)
+            _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name, cut if up_well is None else cut.union(up_well))
         elif inroof:   # the roof is its ceiling
             pass
         elif nxt is None:

@@ -123,3 +123,27 @@ def test_outside_steps_stay_one_solid_run_whatever_the_form():
     assert [(p["polygon"].wkt, p["z0"], p["z1"]) for p in u] == [(p["polygon"].wkt, p["z0"], p["z1"]) for p in straight]
     assert all(p["z0"] == -0.5 for p in u) and max(p["z1"] for p in u) == 0.0
     assert sum(p["polygon"].area for p in u) == pytest.approx(2.4 * 5.0)
+
+
+def test_the_floor_above_a_stair_is_open_over_it_even_where_no_room_is_drawn():
+    b = json.loads((FIX / "house.json").read_text())
+    b["storeys"][1]["rooms"][0]["outline"] = rect(360, 25, 975, 775)   # the plan above draws no room over the stairwell
+    plain = recipe.build(copy.deepcopy(b))
+    b["storeys"][0]["stairs"] = [{"outline": rect(100, 100, 340, 600), "up": [0, 1], "form": "u",
+                                  "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}]
+    m = recipe.build(b)
+    floor = next(p for p in m.prisms if p["id"] == "1. KAT:floor")
+    assert len(floor["polygon"].interiors) == 1                            # the stairwell
+    assert not floor["polygon"].contains(Point(-2.8, -0.5)) and floor["polygon"].contains(Point(2.0, 0.0))
+    assert floor["polygon"].contains(Point(-4.85, -0.5))                   # the slab stays under the outer wall
+    assert all(len(p["polygon"].interiors) == 0 for p in plain.prisms if p["cls"] in ("floor", "ceiling"))   # no stair: no hole
+    assert pieces(m)                                                       # the stair itself is built as before
+
+
+def test_a_stair_on_the_top_storey_opens_nothing():
+    b = json.loads((FIX / "house.json").read_text())
+    b["storeys"][1]["stairs"] = [{"outline": rect(100, 100, 340, 600), "up": [0, 1], "form": "u",
+                                  "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}]
+    m = recipe.build(b)
+    assert not [p for p in m.prisms if p["cls"] == "stair"] and "stair with no storey above, not built: 1. KAT:stair0" in m.notes
+    assert all(len(p["polygon"].interiors) == 0 for p in m.prisms if p["cls"] in ("floor", "ceiling"))

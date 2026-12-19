@@ -13,6 +13,9 @@ at the floor (a glazed door): a balcony with green glass in the wall behind it h
 means nothing is built over it: it is open to the sky (a terrace, a courtyard, a light well's bottom). No tint means a
 floor or a roof lies over it. So a light well is open when its floor is tinted, and roofed over when it is not. A roof slope the cut goes through is dark like a wall:
 under a pitched roof that is right where the plan shows the roof.
+A stair is pale yellow with a line at every step. Where the storey's own stair rises above the cut it is lighter, with grey
+step lines, as a plan draws the flight beyond its break line. From the storey above, the stair below is seen through the
+stairwell (the hole in the floor over it).
 
 Go through each storey from the outside in:
 1. The outline: does the model's outer wall run where the drawing's does, all round? Steps, recesses, bays, a part that
