@@ -47,6 +47,8 @@ BLOCKS = ("every grey block on the floor is one piece of the plan's furniture: p
 ONLY_FRONTS = "only what the fronts' words and the lines show: no other windows, doors, balconies or ornament"
 ROOFS = {"flat": "a flat roof", "terrace": "a roof terrace with a parapet", "gable": "a gable roof", "hip": "a hip roof",
          "shed": "a single-pitch roof", "mansard": "a mansard roof", "barrel": "a barrel-vaulted roof"}
+PITCHED = ("gable", "hip", "shed", "mansard")
+TILED = " with a solid tiled surface"    # an elevation that draws its roof as a bare outline was painted as sky inside a line
 RAILINGS = {"solid": "solid parapets", "glass": "glass railings", "bars": "metal bar railings", "balusters": "turned-baluster railings"}
 SHAPES = (("arch", "arched windows"), ("round", "small round windows"), ("pointed_arch", "pointed-arch windows"),
           ("tall_pointed_arch", "a tall pointed-arch glass panel"))
@@ -270,9 +272,12 @@ def exterior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None
     rails = _railings(model, brief)
     if rails:
         parts.append("balconies with " + _list(rails))
-    roof = (brief.get("roof") or {}).get("form")
-    if roof in ROOFS:
-        parts.append(ROOFS[roof])
+    rf = brief.get("roof") or {}
+    roof = rf.get("form")
+    if rf.get("planes"):                 # the roof plan's own slopes: no single form
+        parts.append("a pitched roof of several slopes" + TILED)
+    elif roof in ROOFS:
+        parts.append(ROOFS[roof] + (TILED if roof in PITCHED else ""))
     return fit(parts, tail)
 
 

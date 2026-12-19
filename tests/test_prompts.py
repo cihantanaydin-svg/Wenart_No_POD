@@ -250,3 +250,15 @@ def test_a_room_the_plan_leaves_empty_keeps_the_stock_furniture_beside_the_reade
     bare = prompts.view_prompt(house, cam, "warm", words="A French window in the far wall.", furnished=False)
     assert "a sofa" in bare.lower() and "A French window in the far wall." in bare and "furnished as the plan draws it" not in bare
     assert "a sofa" in stock.lower()
+
+
+def test_a_pitched_roof_is_named_with_its_surface_and_planes_as_several_slopes(house):
+    model = recipe.build(house)
+    cam = cameras.exterior_cameras(model)[0]
+    assert "gable roof with a solid tiled surface" in prompts.view_prompt(house, cam, "", model).lower()
+    flat = {**house, "roof": {**house["roof"], "form": "flat"}}
+    low = prompts.view_prompt(flat, cam, "", recipe.build(flat)).lower()
+    assert "a flat roof" in low and "tiled" not in low
+    planes = {**house, "roof": {**house["roof"], "planes": [{"id": "r1"}]}}                 # the prompt only asks whether there are planes
+    low = prompts.view_prompt(planes, cam, "", model).lower()
+    assert "a pitched roof of several slopes with a solid tiled surface" in low and "gable roof" not in low
