@@ -46,6 +46,19 @@ def test_interior_prompt_of_the_fixture_house(house):
     assert "kitchen" in kitchen and "sofa" not in kitchen
 
 
+def test_interior_prompt_names_the_grey_blocks_when_the_brief_has_the_rooms_furniture(house):
+    model = recipe.build(house)
+    cam = cameras.interior_cameras(model, "salon")[0]
+    piece = {"id": "salon_f1", "storey": cam["storey"], "room": "salon", "kind": "sofa", "outline": [[50, 50], [250, 50], [250, 140], [50, 140]]}
+    with_blocks = prompts.view_prompt({**house, "furniture": [piece]}, cam, "", model, words="A three-seat sofa on the left wall.")
+    assert "furnished as the plan draws it" in with_blocks and "three-seat sofa on the left wall" in with_blocks
+    said = prompts.BLOCKS[1:]                                                         # the first letter is put in upper case
+    assert said in with_blocks and "a TV unit" not in with_blocks                    # the stock list is gone
+    other_room = prompts.view_prompt({**house, "furniture": [{**piece, "room": "mutfak"}]}, cam, "", model)
+    assert said not in other_room and "sofa, armchairs" in other_room                # this room has no drawn piece: as before
+    assert prompts.words(with_blocks) <= prompts.MAX_WORDS
+
+
 def test_exterior_prompt_of_the_fixture_house(house):
     model = recipe.build(house)
     cam = cameras.exterior_cameras(model)[0]

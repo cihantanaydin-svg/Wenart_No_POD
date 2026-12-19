@@ -42,6 +42,8 @@ PHOTO_OUT = "architecture photograph, natural colours, sharp focus"
 ELEVATIONS = ("The other images are the architect's elevations of the fronts in view: keep the building of the first image "
               "exactly (shape, openings, camera) and give its facades what they show")
 ONLY_DRAWN = "only the windows, doors and balconies that are drawn; plain walls stay plain"
+BLOCKS = ("every grey block on the floor is one piece of the plan's furniture: paint each as that piece, where it stands, as large as it "
+          "is and facing the way its back shows; add no other furniture and take none away")
 ONLY_FRONTS = "only what the fronts' words and the lines show: no other windows, doors, balconies or ornament"
 ROOFS = {"flat": "a flat roof", "terrace": "a roof terrace with a parapet", "gable": "a gable roof", "hip": "a hip roof",
          "shed": "a single-pitch roof", "mansard": "a mansard roof", "barrel": "a barrel-vaulted roof"}
@@ -135,6 +137,9 @@ def interior_prompt(brief: dict, cam: dict, style: str = "", model: Model | None
     parts = [f"{what[0].upper()}{what[1:]} with {stuff}"]
     if words and words.strip():
         parts = [f"{what[0].upper()}{what[1:]}, furnished as the plan draws it" if furnished else parts[0], words.strip()]
+    blocks = room is not None and any(f.get("room") == room["id"] and f.get("storey") == storey for f in brief.get("furniture") or [])
+    if blocks:                              # the model holds the plan's furniture as plain solids: the painter dresses them
+        parts = [f"{what[0].upper()}{what[1:]}, furnished as the plan draws it"] + ([words.strip()] if words and words.strip() else []) + [BLOCKS]
     if glass:
         parts.append("Real glazed windows with daylight coming in: " + _list(_phrases(cam, glass, balconies)))
     if doors:
