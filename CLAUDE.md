@@ -135,8 +135,24 @@ and lean 30 degrees off its wall: lay parts out square to the wall, never along 
 be measured as the building: `without_frame`. Paint calls are jobs that are polled, so a slow model is not cut by the pod
 proxy. The proxy answers 404 for a new pod for some seconds after its first good answer: the painter waits through it.
 Rooms: one living room per flat type (`read/rooms.py`); a room without openings in the brief renders black and is
-skipped. Open: a top storey inside a pitched roof (dormers, roof terraces) is still built as a box; a hip on a wing is
-built as a gable; roofs of several parts are one roof; `wenart2/ai.py` has never met the live API.
+skipped. Open after Step 4: `wenart2/ai.py` has never met the live API.
+Found in Steps 6 and 7 (the user: "focus on structural precision" and "having a 3d blender model"; furniture is built
+and parked): the roof is where the model was least like the drawing. A reader reads every slope off the roof plan as a
+plane (outline, fall, slope, levels: pass 8, prompt_roof.md) and the roof is built from the planes; a gate keeps them
+when the outline match is not worse (kept in 3 of 4 projects, about 2 % closer; the fourth lost by 0.002 and the judges
+took it 4 to 0 on both sheets, so it is pinned with `"judged": "kept"`). Planes replace the extras they cover. A lower
+roof without a level mark is left to the extras. A top storey whose ceiling is above the eaves ends under the roof, with
+a dormer at each opening that reaches above it. The inspector also fixes the roof's levels, a storey's height and an
+extra's kind (`hip`) (stage `structure`, prompt_structure.md); its gate drops one fix at a time, because fixes to one
+roof depend on each other. An elevation's outward direction is square to its wall (`mapping.wall_directions`): with the
+north arrow's, a side front counted as facing the street camera and its words and lines went into that picture. The
+extras prompt also asks for parts on a roof face (dormers lie inside the outline and show no red). Judges on model
+pairs, square-on beside the elevation: the new model wins 4 to 0 on every judged sheet of 5 projects; real13 is split
+(one side each), real17 a tie before its plane roof. Every project gets `results/run/<p>/<p>.blend` and `.glb`
+(storeys as collections, cameras, materials by class). All seeds of a painted view are kept and an inspector picks
+(stage `pick`). Open: a wall behind a terrace cut into the roof gets a tall dormer box; dormers are flat-topped; an
+overhang past 0.6 m beyond the storey below is cut (`ROOF_REACH`) unless planes give the edge; a project without fitted
+elevations cannot gate its planes; a second extras look after the model changed is merged by hand.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
