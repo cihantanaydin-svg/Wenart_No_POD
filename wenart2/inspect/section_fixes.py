@@ -96,6 +96,17 @@ def opening_lines(brief, model, section) -> list[str]:
                   for r in rows]
 
 
+def seen_lines(brief, model, section) -> list[str]:
+    """The openings the section shows in elevation behind the cut, for the job file (inspect/section.py:openings_seen)."""
+    rows = section_mod.openings_seen(brief, section, model)
+    if not rows:
+        return ["- openings seen behind the cut: none"]
+    out = ["- openings seen behind the cut, in walls that face it (storey, id, kind, x on the sheet from - to, sill and head above that "
+           "storey's floor, levels, how far behind the cut; one far behind may be hidden by a nearer wall):"]
+    return out + [f"  - {r['storey']}, {r['id']}, {r['kind']}, x {_x(r['x0'])} to {_x(r['x1'])}, sill {r['sill']:g}, head {r['head']:g} "
+                  f"(levels {r['z0']:g} to {r['z1']:g}), {r['behind']:g} m behind" for r in rows]
+
+
 def part_lines(brief, model, section) -> list[str]:
     """The parts (extras) the section shows, for the job file (inspect/section.py:parts_shown)."""
     rows = section_mod.parts_shown(brief, section, model)
@@ -134,7 +145,7 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
         if sid in cuts:
             from wenart2.build import recipe          # looked up per call
             model = model or recipe.build(brief)
-            lines += opening_lines(brief, model, cuts[sid]) + part_lines(brief, model, cuts[sid])
+            lines += opening_lines(brief, model, cuts[sid]) + seen_lines(brief, model, cuts[sid]) + part_lines(brief, model, cuts[sid])
         lines += [f"- note: {n}" for n in r.get("notes") or []]
         blocks.append("\n".join(lines))
     skipped = [f"- {k['sheet']} {k.get('name')}: {k['why']}" for k in data.get("skipped") or []]

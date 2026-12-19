@@ -16,7 +16,8 @@ You get, in the job file:
   own picture, zoom tiles and texts, `zero_y` and the sheet's scale (a level is `(y - zero_y) * scale`), how well the
   tie points fit, a table of each storey's floor level in the model beside the nearest level mark of the sheet, and the
   list of openings the cut line crosses (storey, id, kind, where on the sheet in x, and the sill and head the model has,
-  in metres above that storey's floor and as levels), and the list of parts (extras) the sheet shows: which one the cut
+  in metres above that storey's floor and as levels), the same for the openings seen behind the cut (the section draws
+  them in elevation), and the list of parts (extras) the sheet shows: which one the cut
   goes through and which stand behind it, each with its place in x and its levels, so you can tell which part is which.
 
 Read levels off the level marks (KOT) first; where no mark stands at a line, measure the line's y. Go through each
@@ -48,8 +49,9 @@ for some kinds `name`, and `set` with only the fields that change:
   when x2 is a gable the cut goes through and the section draws a flat roof there. Do not drop a part that is only too
   high or of the wrong kind: fix `kind`, `z0` or `z1`. Do not drop a part because the cut misses it: the elevations
   decide then.
-- `"what": "opening"`, `storey` as the job file gives it, `name` the opening's id from the job file's list of openings
-  the cut crosses: `sill` and `height` (metres above that storey's floor; give one or both). Example:
+- `"what": "opening"`, `storey` as the job file gives it, `name` the opening's id from the job file's two lists (the
+  openings the cut crosses, and the openings seen behind the cut in walls that face it: find yours there by its x and
+  its levels): `sill` and `height` (metres above that storey's floor; give one or both). Example:
   `{"id": "s5", "what": "opening", "storey": "1.NORMAL KAT", "name": "P3", "set": {"sill": 1.5, "height": 0.6}}`
   for a high strip window. Only when the section dimensions or draws that opening's sill or head and the model's differs
   by 0.15 m or more. The head is `sill + height`: work it out. Do not use it for an opening that is not in the list, for

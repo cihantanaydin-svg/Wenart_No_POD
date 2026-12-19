@@ -31,6 +31,8 @@ CUT_TOL_M = 2e-3         # a pixel this close to the cut plane is on a cut face
 EPS = 1e-9
 FAR_M = 1000.0           # the half-plane that keeps the `looks` side reaches this far
 JOG_M = 0.01             # a cut line whose corners lie this far off its first-to-last line is a jogged line
+SEEN_REACH_M = 12.0      # openings this far behind the cut are listed as seen (the first wall behind the cut and the next)
+SEEN_ALONG = 0.7         # a wall runs along the cut when the cosine between them is at least this
 LEVEL = re.compile(r"^\s*([+\-±])\s*(\d+[.,]\d+)")     # a signed number with decimals at the text's start
 
 
@@ -297,6 +299,34 @@ def openings_crossed(brief, section, model, origin=None):
                      "width": round(float(o["width"]), 2), "sill": round(o["z0"] - floor, 2), "head": round(o["z1"] - floor, 2),
                      "z0": round(o["z0"], 2), "z1": round(o["z1"], 2)})
     return sorted(rows, key=lambda r: (r["x"], r["z0"]))
+
+
+def openings_seen(brief, section, model, origin=None, reach=SEEN_REACH_M):
+    """The model's openings in walls that face the cut from behind it (the wall runs along the cut line, on the `looks`
+    side, at most `reach` m back): the section draws them in elevation. Per opening: storey, id, kind, `x0`..`x1` on the
+    sheet, `sill`, `head`, `z0`, `z1`, `behind` (m). Nearest first. One further back may be hidden by a wall in front."""
+    try:
+        m = SectionMap(brief, section, origin if origin is not None else model.origin)
+    except SectionError:
+        return []
+    line = m.plan_to_world(section["line"])
+    length = float(np.hypot(*(line[-1] - line[0])))
+    level = {s["name"]: float(s["level"]) for s in brief["storeys"]}
+    rows = []
+    for o in model.openings:
+        mid, d, half = np.asarray(o["mid"], float), np.asarray(o["dir"], float), o["width"] / 2
+        if abs(float(d @ m.t)) < SEEN_ALONG:                   # a wall across the cut is seen end-on
+            continue
+        back = -float((mid - m.anchor) @ m.n)
+        along = sorted(float((mid + sg * d * half - m.anchor) @ m.t) for sg in (-1, 1))
+        if not CROSS_TOL_M < back <= reach or along[1] < -CROSS_TOL_M or along[0] > length + CROSS_TOL_M:
+            continue
+        xs = sorted(float(m.side_to_sheet(a, 0.0)[0]) for a in along)
+        floor = level.get(o["storey"], 0.0)
+        rows.append({"storey": o["storey"], "id": o["id"], "kind": o["kind"], "x0": round(xs[0], _places(m)), "x1": round(xs[1], _places(m)),
+                     "sill": round(o["z0"] - floor, 2), "head": round(o["z1"] - floor, 2), "z0": round(o["z0"], 2), "z1": round(o["z1"], 2),
+                     "behind": round(back, 2)})
+    return sorted(rows, key=lambda r: (r["behind"], r["x0"], r["z0"]))
 
 
 def parts_shown(brief, section, model, origin=None):

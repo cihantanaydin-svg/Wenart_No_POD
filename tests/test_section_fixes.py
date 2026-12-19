@@ -369,7 +369,7 @@ def test_job_file_gives_the_model_the_sizes_and_each_section(tmp_path, capsys):
     assert text.index("prompt_sections.md") < text.index("Storeys") < text.index("### K")
     got = text.split("- openings the cut crosses")[1].split("\n\n")[0].splitlines()
     assert got[1:] == ["  - K, w1, window, x 2000, sill 0.9, head 2.1 (levels 0.9 to 2.1)", "  - K, d1, door, x 3000, sill 0, head 2.1 (levels 0 to 2.1)",
-                       "- parts (extras) the cut goes through or shows behind it: none"]
+                       "- openings seen behind the cut: none", "- parts (extras) the cut goes through or shows behind it: none"]
     assert "w2" not in text.split("### K")[1] and "w3" not in text.split("### K")[1]
     assert "lines)" in capsys.readouterr().out
 
@@ -421,3 +421,18 @@ def test_parts_shown_lists_what_the_cut_goes_through_and_what_stands_behind_it(t
     rows = sc.parts_shown(b, sec, model)
     assert [(r["id"], r["kind"], r["where"]) for r in rows] == [("x1", "box", "cut"), ("x2", "gable", 2.0)]
     assert rows[0]["x1"] - rows[0]["x0"] == pytest.approx(100.0) and (rows[0]["z0"], rows[0]["z1"]) == (3.0, 4.0)
+
+
+def test_openings_seen_lists_the_openings_in_walls_that_face_the_cut_from_behind(tmp_path):
+    from wenart2.inspect import section as sc
+    b = job_project(tmp_path)
+    model, sec = recipe.build(b), b["sections"][0]
+    m = sc.SectionMap(b, sec, model.origin)
+    face = {"id": "f1", "kind": "window", "storey": "K", "mid": tuple(m.anchor + m.t * 4.0 - m.n * 3.0), "dir": tuple(m.t), "width": 2.0, "z0": 1.0, "z1": 2.5}
+    front = {**face, "id": "f2", "mid": tuple(m.anchor + m.t * 4.0 + m.n * 3.0)}            # on the side the cut takes away
+    far = {**face, "id": "f3", "mid": tuple(m.anchor + m.t * 4.0 - m.n * 30.0)}             # further back than the reach
+    model.openings += [face, front, far]
+    rows = sc.openings_seen(b, sec, model)
+    assert [r["id"] for r in rows if r["id"].startswith("f")] == ["f1"]
+    r = next(r for r in rows if r["id"] == "f1")
+    assert r["x1"] - r["x0"] == pytest.approx(200.0) and (r["sill"], r["head"], r["behind"]) == (1.0, 2.5, 3.0)
