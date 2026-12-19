@@ -74,7 +74,7 @@ What is still not the drawing (from the inspectors' notes, the most visible firs
   boxes, cornices and beams under slabs are not built; outer walls are one layer, so the drawn outer face is often 0.1
   to 0.3 m outside the model's; dormers are flat-topped where the drawings draw small gables.
 
-The checks I ran: 665 tests pass. Every change to the build was measured on all eight projects before it was kept; none
+The checks I ran: 664 tests pass. Every change to the build was measured on all eight projects before it was kept; none
 made a project's summed outline match worse by more than 0.002.
 
 ## Where it stands
