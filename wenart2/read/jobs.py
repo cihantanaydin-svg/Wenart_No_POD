@@ -162,7 +162,8 @@ def set_job(read: Path, ingest: Path, sh: Sheets, building: dict | None = None) 
             "## Facts\n- `unit_m` is not known yet: find it as the pass says.\n"
             "- The set may draw several plans or details in one ingest sheet; give each its own id, role and region.\n")
     done = [f"{out} is valid JSON with only the keys the pass lists (project, unit_m, sheets, storeys, anchor_axes, site, buildings, needs, unread).",
-            "every sheet image above is in `sheets` (or covered by a part with its own id and region).",
+            "every sheet image above is in `sheets` (or covered by a part with its own id and region), or draws another building "
+            "(then it is only in `buildings`, or, in a job that reads one building, left to that other building's own project).",
             "`unit_m` is a number; `storeys` run bottom to top; every sheet, storey and site item has ev, conf and by.",
             "`anchor_axes` is there, or `unread` says why not."]
     text = _job("01_set", "set", f"Pass 1: read the whole set, project {ingest.parent.name}.", body,
