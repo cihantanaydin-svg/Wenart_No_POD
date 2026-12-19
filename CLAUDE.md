@@ -241,7 +241,8 @@ write `needs` (the question for the client, what the model assumed) and `results
 the client's answer comes back as a client note. A plan that draws no windows gets guessed ones (one per room on an outer wall, `by` "inferred") and the need "windows"
 (user decision, 19 Dec 2026: "Guess and flag them"). A window the plan draws inside the outline under the roof slope (it
 leads out and stands in no wall) gets a dormer where it is drawn: its front on the window's line, the slope going on below
-it; an opening's `rooms` say whether it is between rooms, the distance from the edge only when they do not. Rule for the orchestrator: on an unseen set never add a hint to a job;
+it; the dormer takes the window's form, as wide as it, a gable over a pointed window (its roof follows the head, ridge at
+the apex), a flat lid without overhang over a level head; an opening's `rooms` say whether it is between rooms, the distance from the edge only when they do not. Rule for the orchestrator: on an unseen set never add a hint to a job;
 a place where a person had to step in is a fault of the system to fix for every set.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
