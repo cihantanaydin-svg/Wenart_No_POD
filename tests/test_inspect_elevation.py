@@ -188,3 +188,15 @@ def test_a_sheet_border_is_not_the_buildings_outline():
     got = el.without_frame(np.vstack([house, border, porch]), m, 0.0, 10.0, 6.0)
     assert len(got) == len(house) + len(porch)
     assert el.without_frame(np.vstack([house, porch]), m, 0.0, 10.0, 6.0).shape == (6, 4)             # nothing to drop: unchanged
+
+
+def test_a_sides_outward_direction_is_square_to_its_wall_whatever_the_north_arrow_says():
+    """real13's north arrow leans 30 degrees off the plan's axes: the side elevation then counted as facing the street
+    camera, and its words went into that view's prompt."""
+    from wenart2.inspect.mapping import wall_directions
+    brief = make_brief()
+    side = next(s for s in brief["facade"]["sides"] if s["sheet"] == "e1")
+    brief["site"] = {**(brief.get("site") or {}), "north": 30.0}
+    n, t = wall_directions(brief, {**side, "side": "south"}, "down")
+    assert abs(float(n @ t)) < 1e-9 and abs(float(np.hypot(*n)) - 1) < 1e-9
+    assert np.allclose(n, (0.0, -1.0), atol=1e-6)               # the south wall of the box runs along x: its view is along y

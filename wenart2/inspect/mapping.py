@@ -35,7 +35,9 @@ def world_anchor(brief, origin):
 
 
 def wall_directions(brief, sheet_side, plan_side):
-    """(outward normal n, direction along the wall t) of the wall an elevation shows, as check.facade used them."""
+    """(outward normal n, direction along the wall t) of the wall an elevation shows. t is as check.facade used it; n is
+    square to t. (It used to follow the north arrow: a side elevation then counted as facing the street camera, and its
+    words went into that view's prompt.)"""
     n, why = fac.side_normal(sheet_side["side"], brief.get("site") or {})
     if n is not None:
         nm = min(fac.AXES, key=lambda k: -(fac.AXES[k][0] * n[0] + fac.AXES[k][1] * n[1]))
@@ -54,7 +56,8 @@ def wall_directions(brief, sheet_side, plan_side):
                 d = b - a
                 tsum += d if np.dot(d, t0) >= 0 else -d
     t = tsum / np.hypot(*tsum) if np.hypot(*tsum) > 0 else t0
-    return n, t
+    square = np.array([t[1], -t[0]])            # an elevation is drawn square to its wall: the view runs across t, whatever the
+    return (square if float(square @ n) >= 0 else -square), t      # north arrow says (it leans 30 degrees on real13, 27 on real07)
 
 
 class SideMap:
