@@ -1576,3 +1576,15 @@ def test_end_overhang_replaces_the_default_at_the_ridge_ends(brief):
     assert length(form="barrel", rise=1.0, end_overhang=0.7) == pytest.approx(11.4)
     assert length(form="gable", end_overhang=None) == pytest.approx(10.8)
     assert length(form="hip", end_overhang=0.1) == pytest.approx(11.0)    # a hip has no ridge ends: the overhang all round
+
+
+def test_a_terrace_slab_on_the_ground_takes_its_place_out_of_the_ground(brief):
+    b = copy.deepcopy(brief)
+    b["storeys"][0].setdefault("balconies", []).append({"kind": "terrace", "outline": [[1000, 100], [1200, 100], [1200, 300], [1000, 300]],
+                                                           "railing": "none", "ev": {"sheet": "S1"}, "conf": 0.8, "by": "model"})
+    validate(b)
+    m = recipe.build(b)
+    slab = next(p for p in m.prisms if p["cls"] == "balcony" and p["storey"] == b["storeys"][0]["name"] and p["z1"] == pytest.approx(m.ground_z))
+    pt = slab["polygon"].representative_point().coords[0]
+    assert not solid_at(m, "ground", pt, m.ground_z - 0.05)                 # two solids in one place render black
+    assert solid_at(m, "ground", (pt[0] + 3.0, pt[1]), m.ground_z - 0.05)

@@ -273,6 +273,7 @@ def _build(brief: dict) -> Model:
         _extra(m, x, lambda q: (q[0] * u - ox, q[1] * u - oy))
     ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
     low = [f for lv, f in fps if lv <= gl + 0.05]
+    low += [q["polygon"] for q in out if q["cls"] == "balcony" and q["z0"] < gl + 1e-6 and q["z1"] > gl - 0.3]   # a terrace slab lying in the ground
     if low:
         ground = ground.difference(unary_union(low))
     _add(out, "ground", ground, gl - 0.3, gl, "site", "ground")
