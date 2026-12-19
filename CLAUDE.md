@@ -227,6 +227,17 @@ in new rounds, where an older answer counts only for an item the planfix did not
 Open: light wells and sunk yards as pits, ramps, winding stairs, one gabled dormer per door group (the build makes a flat
 one per opening), the facts the build does not use yet (parapet, plinth, garden wall, pool, chimney, boxed eaves' fascia),
 a roof plan the set reader calls "other" (real06).
+Found in Step 11 (the user: "the purpose is to have a generative system that can build any project that is given ... aim is
+not fixing the individual projects"): a fix that lives in one project's files is not a fix. What had been done by hand became
+the system: a plan look's reading faults go back to the reader inside stage `plans` (prompt_planfix.md), client notes reach
+the inspectors as settled facts, a part taken from a plan ends under the roof, a level site is flat. Then drawing sets no
+stage had ever seen went through the runner, every reader given only the line the runner prints. What they showed, each built
+as a general feature: one DWG can hold several buildings (the set reader lists them and each becomes a sibling project,
+`<p>+2`); a light well (AYDINLIK) is a void open to the sky through every floor and the roof, not a room with a slab; a set
+can lack what a model needs (one typical floor and no word on how many floors, no section, no windows drawn): the readers
+write `needs` (the question for the client, what the model assumed) and `results/run/<p>/needs.md` goes out beside the clay;
+the client's answer comes back as a client note. Rule for the orchestrator: on an unseen set never add a hint to a job;
+a place where a person had to step in is a fault of the system to fix for every set.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
