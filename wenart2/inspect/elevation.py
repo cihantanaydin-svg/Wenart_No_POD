@@ -36,6 +36,7 @@ COLOURS = {"wall": (255, 255, 255), "floor": (255, 255, 255), "ceiling": (255, 2
            "railing": (150, 150, 150), "stair": (250, 250, 250)}
 FRAME_M, FRAME_TRIES = 1.5, 3    # a sheet border: an outermost long line this far beside or above the model
 BACKGROUND, EARTH, INK = (236, 236, 236), (214, 214, 214), (40, 40, 40)
+TAG_MIN_M, TAG_MAX_M, TAG_SEGS, TAG_TEXT = 0.15, 0.8, 8, 2   # a tag: a ring this wide, of at least so many pieces, round a text this short
 ORANGE, BLUE, GREY = (255, 128, 0), (0, 80, 255), (70, 70, 70)
 DIFF_MISSING, DIFF_EXTRA, DIFF_BOTH, DIFF_LINE = (225, 40, 40), (255, 170, 60), (205, 205, 205), (30, 30, 30)
 
@@ -199,12 +200,43 @@ def model_picture(r, fr, with_ground_line=True):
 
 # ---------------------------------------------------------------- the drawing
 
-def sheet_segments(ingest_dir, brief, m: SideMap):
-    """The sheet's segments (n,4) as (X0, H0, X1, H1) in metres on the elevation axis, kept to the sheet's region."""
+def tag_pieces(f, unit_m) -> np.ndarray:
+    """True for the segments of a tag: one drawn entity that is a small ring (a circle round a flat or axis number) with a
+    short text in it. A tag is the sheet's own mark, not a part of the building: painted, it becomes a round window."""
+    z = np.load(f.segments)
+    seg, ent = z["seg"], z["seg_ent"] if "seg_ent" in z.files else None
+    tag = np.zeros(len(seg), bool)
+    if ent is None or not len(seg) or not f.json.is_file():
+        return tag
+    texts = [t for t in (f.data().get("texts") or []) if isinstance(t, dict) and len(str(t.get("text", "")).strip()) <= TAG_TEXT]
+    if not texts:
+        return tag
+    at = np.array([[t["x"], t["y"]] for t in texts], float)
+    order = np.argsort(ent, kind="stable")
+    es = ent[order]
+    starts = np.flatnonzero(np.r_[True, es[1:] != es[:-1]])
+    for a, c in zip(starts, np.r_[starts[1:], len(es)]):
+        if c - a < TAG_SEGS:
+            continue
+        sg = seg[order[a:c]]
+        x0, x1, y0, y1 = sg[:, [0, 2]].min(), sg[:, [0, 2]].max(), sg[:, [1, 3]].min(), sg[:, [1, 3]].max()
+        w, h = x1 - x0, y1 - y0
+        if not (TAG_MIN_M <= w * unit_m <= TAG_MAX_M and TAG_MIN_M <= h * unit_m <= TAG_MAX_M and abs(w - h) <= 0.2 * max(w, h)):
+            continue
+        if ((at[:, 0] >= x0 - w / 2) & (at[:, 0] <= x1 + w / 2) & (at[:, 1] >= y0 - h / 2) & (at[:, 1] <= y1 + h / 2)).any():
+            tag[order[a:c]] = True
+    return tag
+
+
+def sheet_segments(ingest_dir, brief, m: SideMap, tags: bool = True):
+    """The sheet's segments (n,4) as (X0, H0, X1, H1) in metres on the elevation axis, kept to the sheet's region.
+    tags=False leaves out the sheet's tags (`tag_pieces`)."""
     f = sheet_files(ingest_dir, m.sheet, m.region)
     if f is None or not f.segments.is_file():
         return np.zeros((0, 4))
     seg = np.load(f.segments)["seg"]
+    if not tags:
+        seg = seg[~tag_pieces(f, m.unit_m)]
     if m.region:
         x0, y0, x1, y1 = m.region
         g = 0.01 * max(x1 - x0, y1 - y0)

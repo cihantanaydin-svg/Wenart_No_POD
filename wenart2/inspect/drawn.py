@@ -99,7 +99,7 @@ class Side:
         else:
             self.dist = np.full(mask.shape, np.inf, np.float32)
             self.coords, self.lab = np.zeros((0, 2), int), np.zeros(mask.shape, np.int32)
-        segs = el.sheet_segments(ingest_dir, brief, m)
+        segs = el.sheet_segments(ingest_dir, brief, m, tags=False)     # the sheet's tags (a ring round a flat number) are not the building
         self.n_segments = int(len(segs))
         self.dropped = {k: 0 for k in REASONS}
         self.A, self.B = self._pieces(segs)                # (k,3) world points of the pieces that lie on the model

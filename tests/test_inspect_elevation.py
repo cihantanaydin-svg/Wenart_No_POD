@@ -131,6 +131,27 @@ def write_project(tmp_path, built, segs):
     return tmp_path
 
 
+def test_a_tag_is_a_small_ring_round_a_short_text_and_can_be_left_out(tmp_path, built):
+    """A flat-number circle is the sheet's own mark: the paint guide leaves it out, the same ring without a text stays."""
+    import math
+    brief, model, _ = built
+    m = el.SideMap(brief, CHECK, "e1", model.origin)
+
+    def ring(cx, cy, r=20.0, n=16):                                # drawing units of 1 cm: a circle of 0.4 m
+        p = [(cx + r * math.cos(2 * math.pi * k / n), cy + r * math.sin(2 * math.pi * k / n)) for k in range(n + 1)]
+        return [[*p[k], *p[k + 1]] for k in range(n)]
+
+    box = drawn_segments()
+    segs = np.array(list(box) + ring(300300, ZERO_Y + 150) + ring(300700, ZERO_Y + 150))
+    ent = np.array([0] * len(box) + [1] * 16 + [2] * 16, np.int32)
+    root = write_project(tmp_path, built, segs)
+    np.savez(root / "ingest" / "e1.segments.npz", seg=segs, seg_ent=ent)
+    (root / "ingest" / "e1.json").write_text(json.dumps({"id": "e1", "texts": [
+        {"text": "3", "x": 300295.0, "y": ZERO_Y + 145.0}, {"text": "ÖN GÖRÜNÜŞ", "x": 300700.0, "y": ZERO_Y + 150.0}]}))
+    assert len(el.sheet_segments(root / "ingest", brief, m)) == len(segs)
+    assert len(el.sheet_segments(root / "ingest", brief, m, tags=False)) == len(segs) - 16      # only the ring round "3" goes
+
+
 def test_cli_pictures_offsets_and_silhouettes(tmp_path, built, capsys):
     root = write_project(tmp_path, built, drawn_segments())
     out = tmp_path / "out"
