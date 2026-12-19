@@ -205,16 +205,53 @@ def test_plans_merge_puts_the_parts_into_extras_once_and_keeps_the_other_items(t
     capsys.readouterr()
     assert cli.main(["plans-merge", str(read)]) == 0
     out = capsys.readouterr().out.strip().splitlines()
-    assert len(out) == 1 and "2 parts" in out[0] and "2 other items kept" in out[0]
+    assert len(out) == 1 and "2 parts added" in out[0] and "0 already there" in out[0] and "3 other items kept" in out[0]
     once = (read / "extras.json").read_text(encoding="utf-8")
     got = json.loads(once)
-    assert got["extras"][:2] == others and got["unread"] == ["u"]                # the elevation items keep their flags
-    assert [(i["id"], i.get("plan")) for i in got["extras"][2:]] == [("p1", True), ("plan_p2", True)]   # p9 replaced; p2 taken: renamed
+    assert got["extras"][:3] == others + [old_plan] and got["unread"] == ["u"]   # every earlier item keeps its flags
+    assert [(i["id"], i.get("plan")) for i in got["extras"][3:]] == [("p1", True), ("p10", True)]   # p2 taken: the next free p<n>
+    capsys.readouterr()
     assert cli.main(["plans-merge", str(read)]) == 0
     assert (read / "extras.json").read_text(encoding="utf-8") == once            # idempotent
+    assert "0 parts added" in capsys.readouterr().out
     (read / "plan_look.json").write_text(json.dumps({"differences": [], "parts": [], "agrees": []}), encoding="utf-8")
     assert cli.main(["plans-merge", str(read)]) == 0
-    assert json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"] == others
+    assert (read / "extras.json").read_text(encoding="utf-8") == once            # a look with no parts takes nothing away
+
+
+def test_a_second_plan_look_adds_to_the_earlier_parts(tmp_path):
+    read = tmp_path / "read"
+    read.mkdir()
+    col = lambda i, x: {"id": i, "kind": "box", "cls": "wall", "sheet": "S1", "outline": [[x, 0], [x + 30, 0], [x + 30, 30], [x, 30]],   # noqa: E731
+                        "z0": 0.0, "z1": 3.0, "what": "column"}
+    earlier = [dict(col("p1", 0), plan=True, judged="kept"), dict(col("p2", 100), plan=True, dropped=True, dropped_why="w"),
+               dict(col("plan_p4", 200), plan=True), {"id": "e1", "kind": "gable", "sheet": "E1", "x": [0, 1], "levels": [0, 1]}]
+    (read / "extras.json").write_text(json.dumps({"extras": earlier}), encoding="utf-8")
+    void = {"id": "p1", "kind": "void", "sheet": "S1", "outline": [[0, 500], [300, 500], [300, 800], [0, 800]], "what": "terrace"}
+    look = {"parts": [dict(col("p7", 100), what="the same column again"), void, dict(col("e1", 400)), dict(col("e1", 500))]}
+    (read / "plan_look.json").write_text(json.dumps(look), encoding="utf-8")
+    line = pl.merge_parts(read)
+    assert "3 parts added" in line and "1 already there" in line and "3 other items kept" in line
+    got = json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"]
+    assert got[:4] == earlier                                                    # the earlier parts stay with their flags
+    assert [(i["id"], i["kind"], i["plan"]) for i in got[4:]] == [("p5", "void", True), ("plan_e1", "box", True), ("plan_e1_2", "box", True)]
+    assert sum(i.get("outline") == col("p", 100)["outline"] for i in got) == 1   # the same column is not doubled
+    assert "0 parts added" in pl.merge_parts(read)                               # merged again: nothing changes
+    assert json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"] == got
+
+
+def test_the_plan_cut_counts_a_sloped_roof_only_when_asked():
+    fr = el.Frame(-1.0, 5.0, -1.0, 5.0)
+    roof = {"cls": "roof", "storey": "roof", "id": "r", "z0": 0.2, "z1": 2.4, "ext": [[0, 0], [4, 0], [4, 4], [0, 4]], "holes": [],
+            "z0_plane": [0.2, 0.5, 0.0], "z1_plane": [0.4, 0.5, 0.0]}               # a slab 0.2 m thick rising 0.5 m a metre along x
+    assert not pl.wall_cut([roof], 1.2, fr).any()
+    m = pl.wall_cut([roof], 1.2, fr, ("wall", "roof"))
+    xs = fr.x0 + (np.nonzero(m.any(axis=0))[0] + 0.5) / fr.ppm
+    assert m.any() and xs.min() > 1.55 and xs.max() < 2.05                       # the slab crosses 1.2 m between x 1.6 and 2.0
+    dist = np.where(m, 0.0, np.inf).astype(np.float32)
+    frames = {"S1": ("K", fr, dist)}
+    assert pl.wall_shares(frames, [roof], {"K": 0.0})["S1"]["usable"] is False
+    assert pl.wall_shares(frames, [roof], {"K": 0.0}, ("wall", "roof"))["S1"] == {"iou": 1.0, "usable": True}
 
 
 def test_the_gates_measure_counts_the_plan_sheets(house, tmp_path):

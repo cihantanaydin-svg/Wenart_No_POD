@@ -72,22 +72,24 @@ class Sides:
             if all(s["sheet"] != x["sheet"] for x in self.sections):
                 self.sections.append(s)
 
-    def scores(self, model) -> dict:
+    def scores(self, model, sky=False) -> dict:
+        """With `sky` only the plan rows, where the cut counts the roof beside the walls: the measure of a void (a section's
+        outline takes the air over a terrace for building when the roof is seen beyond it)."""
         from wenart2.build import recipe          # looked up per call
         out, prisms = {}, recipe.to_json(model.prisms)
-        for sid in self.fitted:
+        for sid in [] if sky else self.fitted:
             m = SideMap(self.brief, self.check, sid, model.origin)
             if sid not in self.cache:
                 self.cache[sid] = el.sheet_segments(self.ingest_dir, self.brief, m)
             out[sid] = {**el.score(prisms, m, self.cache[sid]), "kind": "side"}
-        for sec in self.sections:
+        for sec in [] if sky else self.sections:
             out[sec["sheet"]] = {**self.section_score(prisms, sec, model.origin), "kind": "section"}
         from wenart2.inspect import plan as pl
         origin = tuple(round(float(v), 6) for v in model.origin)
         if self.cache.get("plans", (None,))[0] != origin:              # the frames of the first model scored (same origin: same frames)
             self.cache["plans"] = (origin, pl.gate_frames(self.brief, self.ingest_dir, prisms, model.origin))
         levels = {s["name"]: s["level"] for s in model.storeys}
-        for sid, row in pl.wall_shares(self.cache["plans"][1], prisms, levels).items():
+        for sid, row in pl.wall_shares(self.cache["plans"][1], prisms, levels, ("wall", "roof") if sky else ("wall",)).items():
             out["plan " + sid] = {**row, "kind": "plan"}
         return out
 
@@ -140,7 +142,9 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
     brief, check = _load(Path(check_dir) / "brief.json"), _load(Path(check_dir) / "check.json")
     extras = brief.get("extras") or []
     sides = Sides(brief, check, ingest_dir)
-    with_all = sides.scores(recipe.build(brief)) if extras else {}
+    model = recipe.build(brief) if extras else None
+    with_all = sides.scores(model) if extras else {}
+    sky_all = sides.scores(model, sky=True) if any(x.get("kind") == "void" for x in extras) else {}   # a void: the plans alone
     read = Path(read_dir)
     f = read / "extras.json"
     judged = {it.get("id") for it in _load(f).get("extras", []) if it.get("judged") == "kept"} if f.is_file() else set()
@@ -151,7 +155,9 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
             res[x["id"]] = dict(row, verdict="kept", why="by the judges")
             print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): kept (by the judges)")
             continue
-        row.update(compare(with_all, sides.scores(recipe.build({**brief, "extras": [y for y in extras if y is not x]}))))
+        without = recipe.build({**brief, "extras": [y for y in extras if y is not x]})
+        void = x.get("kind") == "void"
+        row.update(compare(sky_all if void else with_all, sides.scores(without, sky=void)))
         res[x["id"]] = row
         print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): {row['verdict']}"
               + measured(row) + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))

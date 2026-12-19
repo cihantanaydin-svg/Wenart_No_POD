@@ -233,7 +233,9 @@ the system: a plan look's reading faults go back to the reader inside stage `pla
 the inspectors as settled facts, a part taken from a plan ends under the roof, a level site is flat. Then drawing sets no
 stage had ever seen went through the runner, every reader given only the line the runner prints. What they showed, each built
 as a general feature: one DWG can hold several buildings (the set reader lists them and each becomes a sibling project,
-`<p>+2`); a light well (AYDINLIK) is a void open to the sky through every floor and the roof, not a room with a slab; a set
+`<p>+2`); a light well (AYDINLIK) is a void open to the sky through every floor and the roof, not a room with a slab; a later plan look adds to the
+earlier parts and never doubles one; a void is measured on the plans alone, where the cut counts the roof too (a section's
+outline takes the air over a terrace for building when the roof is seen beyond it); a set
 can lack what a model needs (one typical floor and no word on how many floors, no section, no windows drawn): the readers
 write `needs` (the question for the client, what the model assumed) and `results/run/<p>/needs.md` goes out beside the clay;
 the client's answer comes back as a client note. A plan that draws no windows gets guessed ones (one per room on an outer wall, `by` "inferred") and the need "windows"

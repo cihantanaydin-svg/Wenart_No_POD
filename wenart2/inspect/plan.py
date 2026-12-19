@@ -16,6 +16,7 @@ units) is at world ((q + shift) * unit_m - origin), `shift` as `check.roof.stack
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -248,11 +249,12 @@ def cut_numbers(view, dist, fr: el.Frame, wall_class="wall"):
 
 # ---------------------------------------------------------------- the plans' part of a gate's measure
 
-def wall_cut(prisms, cut, fr: el.Frame):
-    """Mask of the walls the level `cut` goes through. Only those are drawn, so a gate can ask it of every variant."""
+def wall_cut(prisms, cut, fr: el.Frame, classes=("wall",)):
+    """Mask of the solids of these classes (the walls) the level `cut` goes through. Only those are drawn, so a gate can ask it
+    of every variant."""
     m = np.zeros((fr.h, fr.w), bool)
     for p in prisms:
-        if p["cls"] != "wall" or p["z0"] >= cut - EPS:
+        if p["cls"] not in classes or p.get("z0", -np.inf) >= cut - EPS:
             continue
         s = _spans(p, fr)
         if s is not None:
@@ -277,12 +279,13 @@ def gate_frames(brief, ingest_dir, prisms, origin) -> dict:
     return out
 
 
-def wall_shares(frames, prisms, levels) -> dict:
-    """{plan sheet: {"iou": the share of the faces of the storey's cut walls that lie on a drawn line, "usable"}} for a
-    model's prisms and its storey levels ({name: level}). The share stands where a side has its outline's IoU in a gate's sum."""
+def wall_shares(frames, prisms, levels, classes=("wall",)) -> dict:
+    """{plan sheet: {"iou": the share of the faces of the storey's cut walls (solids of `classes`) that lie on a drawn line,
+    "usable"}} for a model's prisms and its storey levels ({name: level}). The share stands where a side has its outline's IoU
+    in a gate's sum."""
     out = {}
     for sheet, (name, fr, dist) in frames.items():
-        wall = wall_cut(prisms, levels[name] + CUT_M, fr) if name in levels else np.zeros((1, 1), bool)
+        wall = wall_cut(prisms, levels[name] + CUT_M, fr, classes) if name in levels else np.zeros((1, 1), bool)
         ok = bool(wall.any())
         if ok:      # the faces of the cut walls, not their area: a thick solid the plan draws (a column) has its core far from every line
             face = wall & (cv2.erode(wall.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0)
@@ -404,27 +407,56 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer, notes=None) -> str:
 
 # ---------------------------------------------------------------- the inspector's parts into read/extras.json
 
+SAME_KEYS = ("kind", "cls", "sheet", "outline", "z0", "z1")
+
+
+def _same_part(a, b) -> bool:
+    """Two plan parts are one when these values are equal (a missing key equals a missing key)."""
+    return all(a.get(k, SAME_KEYS) == b.get(k, SAME_KEYS) for k in SAME_KEYS)
+
+
+def _free_id(id_, taken) -> str:
+    """`id_` if no item has it; else for `p<n>` the next `p<number>` after every `p<n>` and `plan_p<n>` taken, else `plan_<id>`
+    (then `plan_<id>_2`, `_3`...)."""
+    if id_ not in taken:
+        return id_
+    if re.fullmatch(r"p\d+", id_):
+        nums = [int(m.group(1)) for t in taken if isinstance(t, str) and (m := re.fullmatch(r"(?:plan_)?p(\d+)", t))]
+        return f"p{max(nums) + 1}"
+    new, k = f"plan_{id_}", 1
+    while new in taken:
+        k += 1
+        new = f"plan_{id_}_{k}"
+    return new
+
+
 def merge_parts(read_dir) -> str:
     """The `parts` of read/plan_look.json (boxes and voids) go into read/extras.json as items with `"plan": true`
-    (check/extras.py places them by their outline). Earlier plan items are replaced; every other item stays with its flags. A part whose id an other item
-    already has gets the id `plan_<id>`. Returns one line."""
+    (check/extras.py places them by their outline). A later look adds to the earlier ones: every item already there stays
+    with its flags, and a part that is the same as an earlier plan item (same kind, cls, sheet, outline, z0, z1) is that item,
+    so merging one look twice changes nothing. A new part whose id is taken gets a free one (`_free_id`). Returns one line."""
     read = Path(read_dir)
     look, f = read / "plan_look.json", read / "extras.json"
     if not look.is_file():
         return "plans-merge: no plan_look.json, nothing merged"
     parts = [x for x in json.loads(look.read_text(encoding="utf-8")).get("parts") or [] if isinstance(x, dict)]
     data = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {"extras": []}
-    others = [i for i in data.get("extras") or [] if not i.get("plan")]
-    if not parts and len(others) == len(data.get("extras") or []):
-        return f"plans-merge: no parts in plan_look.json, extras.json unchanged ({len(others)} other items)"
-    taken, items = {i.get("id") for i in others}, []
+    items = list(data.get("extras") or [])
+    earlier = [i for i in items if i.get("plan")]
+    taken, added, there = {i.get("id") for i in items}, [], set()
     for x in parts:
-        id_ = str(x.get("id") or f"p{len(items) + 1}")
-        items.append({**x, "id": id_ if id_ not in taken else f"plan_{id_}", "plan": True})
-        taken.add(items[-1]["id"])
-    data["extras"] = others + items
-    f.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-    return f"plans-merge: {len(items)} parts from plan_look.json into extras.json ({len(others)} other items kept)"
+        old = next((i for i in earlier if _same_part(i, x)), None)
+        if old is not None:
+            there.add(id(old))
+            continue
+        new = {**x, "id": _free_id(str(x.get("id") or f"p{len(added) + 1}"), taken), "plan": True}
+        added.append(new)
+        taken.add(new["id"])
+    if added:
+        data["extras"] = items + added
+        f.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    return (f"plans-merge: {len(added)} parts added from plan_look.json into extras.json, {len(there)} already there, "
+            f"{len(items) - len(there)} other items kept")
 
 
 # ---------------------------------------------------------------- the reading faults back to the plan's reader

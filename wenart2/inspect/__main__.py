@@ -24,7 +24,7 @@ python -m wenart2.inspect planfix-jobs <check dir> <ingest dir> <inspect dir> <r
 The reader's jobs read/jobs/planfix_<sheet>.md: the plan look's differences outside with cause reading or unsure, per sheet
 (prompt wenart2/read/prompt_planfix.md; answer: read/planfix_<sheet>.json).
 python -m wenart2.inspect plans-merge <read dir>
-Put the `parts` of read/plan_look.json into read/extras.json as items placed by their plan outline (`"plan": true`).
+Add the `parts` of read/plan_look.json to read/extras.json as items placed by their plan outline (`"plan": true`); earlier items stay.
 python -m wenart2.inspect roof-gate <check dir> <ingest dir> <read dir>
 Keep the roof plan's planes only when the model built with them matches the elevations better; writes roof_gate.json.
 python -m wenart2.inspect pick-job <build dir> <check dir> <ingest dir> --rooms DIR --kind exterior|interior --tag TAG --out <job.md> --answer <pick.json>

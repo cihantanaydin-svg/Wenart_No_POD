@@ -2,6 +2,7 @@
 test_inspect_elevation (10 x 6 x 3.5 m, the drawing's units 1 cm)."""
 import json
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -213,5 +214,31 @@ def test_the_gate_measures_a_void_with_and_without(tmp_path, built):
     over = lambda model: [p["cls"] for p in model.prisms if p["cls"] in ("roof", "ceiling") and p["polygon"].contains(Point(2.5, 0.5))]   # noqa: E731
     assert over(built[1]) and not over(m) and not any(p["storey"] == "extras" for p in m.prisms)   # the deck and the ceiling are open
     g = extras.gate(root / "check", root / "ingest", read)["extras"]["v1"]
-    assert g["verdict"] in ("kept", "dropped", "unmeasured") and g["sides"] == 1
-    assert g["iou_with"] == pytest.approx(g["iou_without"], abs=extras.GATE_MIN)   # a cut in a flat roof inside its parapet: the outline holds
+    assert g["verdict"] == "unmeasured" and "iou_with" not in g             # a void is measured on the plans alone: this set has no plan lines
+
+
+def test_the_gate_measures_a_void_on_the_plans_with_the_roof_and_a_box_everywhere(tmp_path, built, monkeypatch, capsys):
+    """A void over a terrace: the side's and the section's outline fall with it (the roof seen beyond the terrace), the plan's cut
+    with the roof counted rises (the slab no longer crosses the cut where the plan draws no line). A box is gated as before."""
+    void = {"id": "v1", "kind": "void", "plan": True, "sheet": "p", "outline": [[0, 0], [1, 0], [1, 1]]}
+    box = dict(extra("b1", 10.0, 10.5))
+    root, read = project(tmp_path, built, drawn_box(0.0, 10.5), [void, box])
+    monkeypatch.setattr(recipe, "build", lambda b: SimpleNamespace(ids={x["id"] for x in b.get("extras") or []}))
+    asked = []
+
+    def scores(self, model, sky=False):
+        asked.append(sky)
+        v, b = "v1" in model.ids, "b1" in model.ids
+        if sky:
+            return {"plan p": {"iou": 0.7 if v else 0.2, "usable": True, "kind": "plan"}}
+        return {"e1": {"iou": 0.8 - 0.1 * v + 0.1 * b, "usable": True, "kind": "side"},
+                "s1": {"iou": 0.6 - 0.1 * v, "usable": True, "kind": "section"},
+                "plan p": {"iou": 0.5 + 0.05 * b, "usable": True, "kind": "plan"}}
+    monkeypatch.setattr(extras.Sides, "scores", scores)
+    g = extras.gate(root / "check", root / "ingest", read)["extras"]
+    assert g["v1"]["verdict"] == "kept" and (g["v1"]["sides"], g["v1"]["sections"], g["v1"]["plans"]) == (0, 0, 1)
+    assert g["v1"]["iou_with"] == 0.7 and g["v1"]["iou_without"] == 0.2
+    assert g["b1"]["verdict"] == "kept" and (g["b1"]["sides"], g["b1"]["sections"], g["b1"]["plans"]) == (1, 1, 1)
+    assert sorted(asked) == [False, False, True, True]                     # the sky scores of the whole model once, for the void
+    assert not any(i.get("dropped") for i in json.loads((read / "extras.json").read_text())["extras"])
+    assert "(0 sides, 0 sections, 1 plans)" in capsys.readouterr().out
