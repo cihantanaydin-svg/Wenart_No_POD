@@ -8,3 +8,7 @@
 | 2026-12-18 | Step 3 bake-off: Z-Image, FLUX.2 klein and Qwen-Image-Edit on the views of five golden projects | 0nedg8yyszf37v (RTX PRO 6000) | 3 | 0.14 | 1.04 |
 | 2026-12-18 | Step 3 bake-off: Z-Image, FLUX.2 klein and Qwen-Image-Edit on the views of five golden projects | pmifxoo6rgksg5 (RTX PRO 6000) | 52 | 2.31 | 3.35 |
 | 2026-12-18 | Change round 2: renders guided by the drawing's own lines (Z-Image, FLUX.2 klein, Qwen) on five golden projects | 7pyniybpdb8ojf (A100 PCIe) | 115 | 3.99 | 7.34 |
+| 2026-12-18 | paint real26 real19 real02 real04 | 0yh6f7q7h9csey (A100 PCIe) | 21 | 0.75 | 8.09 |
+| 2026-12-18 | paint real26 real19 real07 real06 real15 real10 | wz5996dskoh5id (RTX PRO 6000) | 0 | 0.02 | 8.11 |
+| 2026-12-19 | paint real26 real19 real07 real06 real15 real10 real17 real13 | 9orjbnvbj5yltz (RTX PRO 6000) | 59 | 2.65 | 10.76 |
+| 2026-12-19 | paint real26 | sdbibgvqxpa1sy (A100 PCIe) | 13 | 0.46 | 11.22 |

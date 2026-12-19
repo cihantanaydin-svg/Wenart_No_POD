@@ -23,6 +23,7 @@ from wenart2.paint.prompts import make_model                     # noqa: E402
 
 GOLDEN = "real13 real19 real10 real02 real04 real06 real26 real17 real15 real07".split()
 TAG = {"exterior": "zdrawn", "interior": "qwords"}
+EXT_VIEWS = ("ext_front", "ext_street_l")
 
 
 def side_by_side(files, height=1400):
@@ -56,6 +57,8 @@ def main(argv):
                 skipped.append((p, view, "not painted"))
                 continue
             if kind == "exterior":
+                if view not in EXT_VIEWS:                      # the two on the result sheet: the front and the corner
+                    continue
                 if not sides:
                     skipped.append((p, view, "no elevation to judge against"))
                     continue
@@ -67,10 +70,12 @@ def main(argv):
             if not drawings or not all(Path(d).is_file() for d in drawings):
                 skipped.append((p, view, "no drawing"))
                 continue
-            before = ROOT / "out" / p / "build4" / "views" / view / f"render_{TAG[kind]}.png"
+            befores = [("round2", ROOT / "out" / p / "build4" / "views" / view / f"render_{TAG[kind]}.png"),
+                       ("tags", build / "views" / view / "render_ztags.png")]        # the same guide with the sheet's tags still in it
             item = {"project": p, "view": view, "kind": kind, "drawings": drawings, "what": what}
-            if before.is_file():
-                pairs.append({**item, "a": {"tag": "round2", "file": str(before)}, "b": {"tag": "step4", "file": str(new)}})
+            tag, before = next(((t, b) for t, b in befores if b.is_file()), (None, None))
+            if before is not None:
+                pairs.append({**item, "a": {"tag": tag, "file": str(before)}, "b": {"tag": "step4", "file": str(new)}})
             else:
                 singles.append({**item, "file": str(new)})
     Path(str(out) + "_pairs.json").write_text(json.dumps(pairs, indent=1, ensure_ascii=False))

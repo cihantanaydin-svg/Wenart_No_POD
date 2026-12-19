@@ -104,8 +104,9 @@ def tally(out, write=None):
     rows, score = [], Counter()
     for pid, vs in sorted(wins.items()):
         k, c = key[pid + "/x"], Counter(vs)
-        win = "step4" if c["step4"] >= 3 else "round2" if c["round2"] >= 3 else "tie"
-        score[(k["kind"], win)] += 1
+        other = next(t for t in (k["A"], k["B"]) if t != "step4")
+        win = "step4" if c["step4"] >= 3 else other if c[other] >= 3 else "tie"
+        score[(k["kind"], f"against {other}: {win}")] += 1
         rows.append({"project": k["project"], "view": k["view"], "kind": k["kind"], "votes": dict(c), "winner": win})
         print(f"{k['project']:7s} {k['view']:28s} {dict(c)} -> {win}")
     print("pairs:", {f"{a} {b}": n for (a, b), n in sorted(score.items())})
@@ -116,8 +117,8 @@ def tally(out, write=None):
         ok = sum(xs) * 4 >= len(xs) * 3
         views.append({"project": p, "view": v, "accepted": ok, "accept_votes": f"{sum(xs)} of {len(xs)}"})
         print(f"{p:7s} {v:28s} accept {sum(xs)} of {len(xs)}{'  ACCEPTED' if ok else ''}")
-    before = {(p, v): xs for (p, v, tag), xs in acc.items() if tag == "round2"}
-    print("round 2's pictures in the same pairs:", {f"{p} {v}": f"{sum(xs)} of {len(xs)}" for (p, v), xs in sorted(before.items())})
+    before = {(p, v, tag): xs for (p, v, tag), xs in acc.items() if tag != "step4"}
+    print("the other picture of each pair:", {f"{p} {v} {t}": f"{sum(xs)} of {len(xs)}" for (p, v, t), xs in sorted(before.items())})
     (kdir / "tally.json").write_text(json.dumps({"pairs": rows, "views": views}, indent=1, ensure_ascii=False))
     if write:
         w = Path(write)

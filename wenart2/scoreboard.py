@@ -275,7 +275,10 @@ def markdown(rows):
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
           "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",
           "- Views: from `results/judges.json`: views that at least 3 of 4 blind votes accept. Since the change round after Checkpoint 2 the judges are asked "
-          "about geometry against the drawing first (the first round's verdicts, asked more loosely, are in `results/judges_round1.json`). $ and min: the `COSTS.md` rows that name the project (a shared row counts for each project it names).", ""]
+          "about geometry against the drawing first (the first round's verdicts, asked more loosely, are in `results/judges_round1.json`; the second round's in "
+          "`results/judges_round2.json`). The file now holds the Step 4 round: the front and the corner view of every project with elevations and every painted interior view. "
+          "An accept vote is not an absolute mark: the same picture drew 8 of 8 in one round and 2 of 4 in the next, and a picture is refused more often beside a better one. "
+          "The pair verdicts in `REPORT.md` are steadier. $ and min: the `COSTS.md` rows that name the project (a shared row counts in full for each project it names).", ""]
     return "\n".join(L)
 
 
