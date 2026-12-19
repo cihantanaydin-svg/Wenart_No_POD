@@ -235,3 +235,39 @@ def test_the_check_puts_a_plan_part_into_the_brief_and_the_schema_takes_it(tmp_p
     (tmp_path / "read" / "extras.json").write_text(json.dumps({"extras": [plan_item(sheet="s01", outline=ring, cls="balcony", z1=0.3)]}))
     _, errors, load = run_check(tmp_path)
     assert errors == [] and load("brief.json")["extras"][0]["outline"] == ring and load("brief.json")["extras"][0]["cls"] == "balcony"
+
+
+def void_item(**k):
+    return {"id": "v1", "kind": "void", "sheet": "S1", "outline": [[650, 500], [950, 500], [950, 775], [650, 775]],
+            "what": "TERAS, open to the sky", "conf": 0.7, "plan": True, **k}
+
+
+def test_a_void_from_a_plan_lands_in_the_stacked_frame_without_levels(tmp_path):
+    import copy
+    b = house()
+    b["sheets"].append({**copy.deepcopy(b["sheets"][0]), "id": "S2", "title": "1. KAT PLANI"})
+    s0, s1 = b["storeys"]
+    s0["anchor"] = {"name": "A", "at": [0.0, 0.0], "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}
+    s1.update(sheet="S2", anchor={**s0["anchor"], "at": [50.0, 30.0]})
+    drawn = [[q[0] + 50, q[1] + 30] for q in void_item()["outline"]]           # the same place, drawn on S2
+    (e,), notes = ex.convert(b, {"sides": {}}, read_dir(tmp_path, void_item(sheet="S2", outline=drawn)))
+    assert notes == [] and e == {"id": "v1", "kind": "void", "outline": void_item()["outline"], "plan": True,
+                                 "what": "TERAS, open to the sky", "sheet": "S2", "conf": 0.7, "by": "model"}
+
+
+def test_a_bad_void_is_left_out_with_a_note(tmp_path):
+    bad = [void_item(id="a", sheet="S9"), void_item(id="b", outline=[[0, 0], [10, 0]]), void_item(id="c", outline=[[0, 0], [10, 0], [20, 0]])]
+    out, notes = ex.convert(house(), {"sides": {}}, read_dir(tmp_path, *bad, void_item(id="ok")))
+    assert [e["id"] for e in out] == ["ok"] and len(notes) == 3 and all(n.startswith(i + ":") for n, i in zip(notes, "abc"))
+    assert "S9" in notes[0] and "fewer than 3" in notes[1] and "without area" in notes[2]
+
+
+def test_the_check_puts_a_void_into_the_brief_and_the_schema_takes_it(tmp_path):
+    from test_check import OX as X
+    from test_check import OY as Y
+    run_check(tmp_path)
+    ring = [[X, Y], [X + 200, Y], [X + 200, Y + 200], [X, Y + 200]]
+    (tmp_path / "read" / "extras.json").write_text(json.dumps({"extras": [void_item(sheet="s01", outline=ring)]}))
+    _, errors, load = run_check(tmp_path)
+    (e,) = load("brief.json")["extras"]
+    assert errors == [] and e["kind"] == "void" and e["outline"] == ring and not {"z0", "z1", "cls"} & set(e)

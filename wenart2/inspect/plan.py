@@ -400,8 +400,8 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer, notes=None) -> str:
 # ---------------------------------------------------------------- the inspector's parts into read/extras.json
 
 def merge_parts(read_dir) -> str:
-    """The `parts` of read/plan_look.json go into read/extras.json as items with `"plan": true` (check/extras.py places them
-    by their outline). Earlier plan items are replaced; every other item stays with its flags. A part whose id an other item
+    """The `parts` of read/plan_look.json (boxes and voids) go into read/extras.json as items with `"plan": true`
+    (check/extras.py places them by their outline). Earlier plan items are replaced; every other item stays with its flags. A part whose id an other item
     already has gets the id `plan_<id>`. Returns one line."""
     read = Path(read_dir)
     look, f = read / "plan_look.json", read / "extras.json"

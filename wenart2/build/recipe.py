@@ -178,6 +178,13 @@ def _build(brief: dict) -> Model:
 
     site = brief.get("site") or {}
     notes = []
+    Pe = lambda q: (q[0] * u - ox, q[1] * u - oy)   # noqa: E731 the extras' plan points
+    skies = _skies(brief, storeys, [footprint_of(s)[0] for s in storeys], plan_of, Pe, notes)
+
+    def sky_over(i):   # what the plan looks open to the sky over storey i (void extras): no ceiling, no terrace roof, no roof
+        g = [g for k, g in skies if k <= i]
+        return unary_union(g) if g else None
+    sky = sky_over(len(storeys))
     gnd = _ground(site, byname, Pof, notes)
     gl = gnd.level
     m = Model(ground_z=gl, street_side=site.get("street_side"), origin=(ox, oy), ground=gnd, notes=notes)
@@ -197,7 +204,7 @@ def _build(brief: dict) -> Model:
         m.notes.append(f"roof planes left out: no storey named {rf.get('planes_storey')!r}")
     ceil = alive[-1][0]["level"] + alive[-1][0]["height"] if alive else None
     if alive and planes_P is not None:   # a roof of planes: the top storey is in it when a plane over it starts low enough
-        ps = roof_surface(rf, alive[-1][1], ceil, P=planes_P)
+        ps = roof_surface(rf, alive[-1][1], ceil, P=planes_P, sky=sky)
         surf = ps if ps.zb < ceil - IN_ROOF_MIN else None
     elif alive and rf.get("eaves") is not None and rf["eaves"] < ceil - IN_ROOF_MIN:
         top_fp, under_fp = alive[-1][1], alive[-2][1] if len(alive) > 1 else None
@@ -247,6 +254,8 @@ def _build(brief: dict) -> Model:
         carry_rects = unary_union(edge_cuts) if edge_cuts else None
         slab = fp  # floor slab, with a hole where the storey below has its stairs, inside the walls only
         wells = voids_of(s, ("lightwell",))   # open to the sky: no ceiling, no terrace roof, no roof over them
+        if sky_over(i) is not None:
+            wells = sky_over(i) if wells is None else wells.union(sky_over(i))
         if i > 0:
             enclosed = fp.intersection(room_union.buffer(SHELL, join_style=2)) if room_union is not None else fp
             holes = [ring(st["outline"], storeys[i - 1]) for st in plan_of(storeys[i - 1]).get("stairs") or []
@@ -304,12 +313,14 @@ def _build(brief: dict) -> Model:
     m.top_z = top["level"] + top["height"]
     below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
     holes = unary_union(openings_up) if openings_up else None
-    wells = voids_of(byname[top["name"]], ("lightwell",))   # the top storey's light wells: the roof is open over them
+    wells = voids_of(byname[top["name"]], ("lightwell",))   # the top storey's light wells and the voids: the roof is open over them
+    if sky is not None:
+        wells = sky if wells is None else wells.union(sky)
     if wells is not None:
         holes = wells if holes is None else holes.union(wells)
     built = pitched = None   # pitched: the roof's surface over planes, for the parts the plans add
     if planes_P is not None:
-        pitched = _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, holes, wells)
+        pitched = _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, holes, wells, sky)
     else:
         if flats_P is not None:   # a roof of one form with the roof plan's flats: open over each terrace or deck cut into it
             cut = _cut_in(rf, flats_P, m.top_z, ("terrace", "flat_roof"))
@@ -319,7 +330,7 @@ def _build(brief: dict) -> Model:
         built = _roof(out, brief.get("roof"), base or top["footprint"], m.top_z, top["name"], below, surf, holes,
                       unary_union(over) if over else None, wells)
         if built is not None:
-            _gables(m, built, in_roof)   # gable ends and knee walls up to the slabs' underside
+            _gables(m, built, in_roof, sky)   # gable ends and knee walls up to the slabs' underside
             if built.note:
                 m.notes.append(built.note)
     if wells is not None and (pitched or built) is not None and top["name"] not in in_roof:
@@ -328,8 +339,9 @@ def _build(brief: dict) -> Model:
         m.notes.append("in the roof: " + ", ".join(in_roof))
     if built is None and (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
         _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
-    Pe = lambda q: (q[0] * u - ox, q[1] * u - oy)   # noqa: E731 the extras' plan points
     for x in brief.get("extras") or []:   # parts the elevations and the plans show beyond the plain model
+        if x.get("kind") == "void":       # built above as openings in the roof and the ceilings
+            continue
         if x.get("plan") and (x.get("cls") or ("wall" if x.get("kind") == "box" else "roof")) == "wall" and (pitched or built) is not None:
             x = _under_roof_top(m, x, Pe, pitched or built)   # a wall the plan draws ends under the roof over it
         if x is not None:
@@ -438,6 +450,28 @@ def _void(r):
     if t == "shaft" and any(w in (r.get("name") or "").upper() for w in WELL_WORDS):
         return "lightwell"
     return t if t in ("lightwell", "shaft") else None
+
+
+def _skies(brief, storeys, fps, plan_of, Pe, notes):
+    """[(storey index, plan)] of the void extras (the plan draws the place open to the sky, the model has a roof over it):
+    each on the highest storey whose plan sheet it is drawn on (no such storey: the top one), less the footprints of the
+    storeys above that one (a place under a storey above is not open). A void without area is left out with a note."""
+    res = []
+    for x in brief.get("extras") or []:
+        if x.get("kind") != "void":
+            continue
+        pts = [Pe(q) for q in x.get("outline") or []]
+        g = Polygon(pts).buffer(0) if len(pts) >= 3 else Polygon()
+        if g.is_empty or g.area < 1e-4:
+            notes.append(f"extra left out: {x.get('id')}: a void without area")
+            continue
+        on = [i for i, s in enumerate(storeys) if x.get("sheet") is not None and plan_of(s).get("sheet") == x["sheet"]]
+        k = on[-1] if on else len(storeys) - 1
+        over = [f for f in fps[k + 1:] if f is not None]
+        g = g.difference(unary_union(over)) if over else g
+        if g.area > 1e-4:
+            res.append((k, g))
+    return res
 
 
 def _well_sides(m, surf, wells, top):
@@ -1113,19 +1147,21 @@ def _cut_in(roof, P, ceil, kinds=("terrace",)):
     return unary_union(cut) if cut else Polygon()
 
 
-def _planes_surface(roof, fp, ceil, P):
+def _planes_surface(roof, fp, ceil, P, sky=None):
+    """`sky`: the plan looks' voids, cut into the planes as the roof plan's terraces are."""
     planes, flats = roof_planes(roof, P, ceil), roof_flats(roof, P, ceil)
-    regions, taken = [], Polygon()
+    regions, taken = [], Polygon() if sky is None else sky
     for _, _, pieces, _, _ in planes:           # each point of the plan under one plane: the first one the reader wrote
         for q, pl in pieces:
-            r = q.difference(taken)
-            if r.area > 1e-6:
-                regions.append((r, pl if isinstance(pl, tuple) else (pl, 0.0, 0.0)))
+            for r in _parts(q.difference(taken)):   # a void can cut a plane in two
+                if r.area > 1e-6:
+                    regions.append((r, pl if isinstance(pl, tuple) else (pl, 0.0, 0.0)))
             taken = taken.union(q)
     lows = [low for _, g, _, low, _ in planes if g.intersection(fp).area > 0.01]
     covers = unary_union([g for _, g, _, _, _ in planes] + [g for _, _, g, _, _ in flats])
     # a terrace cut into the roof is open (no ceiling); its walls end under the slope beside them, the nearest first
     cut_in = _cut_in(roof, P, ceil).difference(covers)
+    cut_in = cut_in if sky is None else cut_in.union(sky)
     near, left = [], cut_in
     for step in (1, 2, 3):
         for r, pl in regions:
@@ -1137,7 +1173,7 @@ def _planes_surface(roof, fp, ceil, P):
                        [(g, base) for _, _, g, base, _ in flats], covers.union(cut_in), ROOF_SLAB, near=near)
 
 
-def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None, wells=None):
+def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None, wells=None, sky=None):
     """Each plane a slab ROOF_SLAB thick under its surface (`roof:plane:<id>`; flat under a cap at the roof's top), open
     over the dormers (`holes`); the outer walls under the planes rise to their underside (`_gables`); a tower as a ring of
     walls OUTER_WALL thick (a stair inside) with a roof slab on top; a flat roof as a slab under its level, open over the
@@ -1147,7 +1183,7 @@ def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None, wells=None):
         for q, top in pieces:
             _add_sloped(m.prisms, "roof", q.difference(holes) if holes is not None else q, _lower(top, ROOF_SLAB), top,
                         storey, f"roof:plane:{pid}")
-    surf = _planes_surface(roof, m.storeys[-1]["footprint"], ceil, P) if built else None
+    surf = _planes_surface(roof, m.storeys[-1]["footprint"], ceil, P, sky) if built else None
     if surf is not None:
         _gables(m, surf, in_roof)
     left = [p["id"] for p in roof.get("planes") or []]
@@ -1162,7 +1198,7 @@ def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None, wells=None):
     return surf
 
 
-def _gables(m, surf, in_roof):
+def _gables(m, surf, in_roof, sky=None):
     """Gable and knee walls: under each part of the roof (of planes, or the slopes of a roof of one form), the outer wall ring (OUTER_WALL wide) of the highest
     storey whose top is not above the part's highest point rises from that top (the top of its ceiling slab; a storey in
     the roof: of its walls) to the planes' underside, where that is GABLE_MIN above it (`<storey>:gable`). Not inside a
@@ -1187,17 +1223,20 @@ def _gables(m, surf, in_roof):
                 ring = ring.intersection(ring.buffer(-GABLE_MIN, join_style=2).buffer(GABLE_MIN, join_style=2))
             if above:
                 ring = ring.difference(unary_union(above))
+            if sky is not None:   # no gable wall stands over a void (the plan looks'): the roof is open there
+                ring = ring.difference(sky)
             _add_sloped(m.prisms, "wall", _half(ring, under, z + GABLE_MIN, True), z, under, s["name"], f"{s['name']}:gable")
 
 
-def roof_surface(roof, fp, zb, below=None, P=None, attic=None):
+def roof_surface(roof, fp, zb, below=None, P=None, attic=None, sky=None):
     """The pitched roof over `fp` starting at level `zb` (the top of the top storey), or None for a flat or terrace roof.
     The one place that turns the brief's roof into numbers: `_roof` builds its mesh from this, and the walls of a storey
     inside the roof are cut under its slopes. A roof with `planes` (and `P`, the map of their plan points): the surface of
     the planes; its `zb` is the lowest start of a plane over `fp`. `attic`: the footprint of the top storey inside a mansard
-    that sits on the storey below; an end of the ridge where it stands on the edge of `fp` is a gable (`_gable_ends`)."""
+    that sits on the storey below; an end of the ridge where it stands on the edge of `fp` is a gable (`_gable_ends`). `sky`:
+    the plan looks' voids, open in a roof of planes as its terraces are (a roof of one form is cut by `_roof`'s holes)."""
     if (roof or {}).get("planes") and P is not None:
-        return _planes_surface(roof, fp, zb, P)
+        return _planes_surface(roof, fp, zb, P, sky)
     form = (roof or {}).get("form", "flat")
     if form in ("flat", "terrace"):
         return None

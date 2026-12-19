@@ -46,6 +46,14 @@ each part as a box from its outline and its two levels, so a part needs:
 - `what`: what it is, in a few words, and `conf`: 0.0 to 1.0.
 Never a part for something inside the outer walls, except columns. Never a part for furniture, cars, trees, planting,
 dimension lines or axis lines. A part the model has, but in the wrong shape, is a difference with cause "build", not a part.
+
+A part can also be the opposite, a void: a place the plan draws open to the sky (a TERAS on the top storey, an open
+courtyard, an AYDINLIK) where the model's cut shows it roofed over (no yellow tint on it). Code opens the roof, a flat roof's
+deck and the top storey's ceiling over its outline, and builds nothing. A void needs `id`, `kind`: "void", `sheet`,
+`outline` (3 or more [x, y] points on that sheet round the open place), `what` and `conf`; no `cls`, `z0` or `z1`. Only where
+the plan itself shows the place open: its name, a floor drain or fall lines, a parapet or guard at its edge, no roof line or
+roof edge drawn over it. Never a void for a balcony or a terrace under the storey above, and never where the tint is
+already there.
 When the plan draws no such part, `parts` is an empty list.
 
 Your whole answer is one JSON object with the keys `differences`, `parts` and `agrees`, and nothing else:
@@ -56,5 +64,7 @@ Your whole answer is one JSON object with the keys `differences`, `parts` and `a
      "parts": [{"id": "p1", "kind": "box", "cls": "wall", "sheet": "s16", "outline": [[724210, 4487850], [724240, 4487850],
                 [724240, 4487880], [724210, 4487880]], "z0": 0.0, "z1": 3.0, "what": "a square column 30 x 30 at the entrance", "conf": 0.8},
                {"id": "p2", "kind": "box", "cls": "roof", "sheet": "s16", "outline": [[724180, 4487820], [724330, 4487820],
-                [724330, 4487880], [724180, 4487880]], "z0": 2.85, "z1": 3.0, "what": "the entrance canopy under +3.00", "conf": 0.6}],
+                [724330, 4487880], [724180, 4487880]], "z0": 2.85, "z1": 3.0, "what": "the entrance canopy under +3.00", "conf": 0.6},
+               {"id": "p3", "kind": "void", "sheet": "s23", "outline": [[724160, 4487870], [724310, 4487870], [724310, 4489050],
+                [724160, 4489050]], "what": "TERAS 22 M2, open: fall lines to a drain, a guard at its edge", "conf": 0.7}],
      "agrees": ["s16: outline, all 16 openings and the four terraces"]}

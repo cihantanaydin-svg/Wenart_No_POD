@@ -70,7 +70,8 @@ def model_now(brief) -> list[str]:
     extras = brief.get("extras") or []
     if extras:
         out += ["", "Parts added before (extras: id, kind, from level to level, what):"]
-        out += [f"- {x['id']}: {x['kind']}, {_r(x['z0'])} to {_r(x['z1'])}, {x.get('what') or ''}" for x in extras]
+        out += [f"- {x['id']}: {x['kind']}, " + ("open to the sky" if x["kind"] == "void" else f"{_r(x['z0'])} to {_r(x['z1'])}")
+                + f", {x.get('what') or ''}" for x in extras]
     sill, h = recipe.DEFAULTS["window"]
     out += ["", "Sizes the build uses everywhere (metres):",
             f"- slab {recipe.SLAB}, window sill {sill}, window head {round(sill + h, 2)}, door head {recipe.DEFAULTS['door'][1]}, "

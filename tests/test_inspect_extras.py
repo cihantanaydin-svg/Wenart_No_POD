@@ -6,7 +6,7 @@ import re
 import numpy as np
 import pytest
 from PIL import Image
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 
 from test_inspect_elevation import C, CHECK, OX, OY, U, ZERO_Y, built, make_brief, write_project   # noqa: F401 (built is a fixture)
 from wenart2.build import recipe
@@ -203,3 +203,15 @@ def test_gate_leaves_an_extra_inside_the_outline_to_the_judges(tmp_path, built, 
     g = json.loads((read / "extras_gate.json").read_text())["extras"]["inside"]
     assert g["verdict"] == "unmeasured" and "judges" in g["why"] and abs(g["iou_with"] - g["iou_without"]) <= extras.GATE_MIN
     assert "dropped" not in json.loads((read / "extras.json").read_text())["extras"][0]
+
+
+def test_the_gate_measures_a_void_with_and_without(tmp_path, built):
+    void = {"id": "v1", "kind": "void", "plan": True, "sheet": "p", "what": "an open courtyard", "conf": 0.7, "by": "model",
+            "outline": [[OX + 600, OY + 200], [OX + 900, OY + 200], [OX + 900, OY + 500], [OX + 600, OY + 500]]}
+    root, read = project(tmp_path, built, drawn_box(0.0, 10.0), [void])
+    m = recipe.build(dict(built[0], extras=[void]))
+    over = lambda model: [p["cls"] for p in model.prisms if p["cls"] in ("roof", "ceiling") and p["polygon"].contains(Point(2.5, 0.5))]   # noqa: E731
+    assert over(built[1]) and not over(m) and not any(p["storey"] == "extras" for p in m.prisms)   # the deck and the ceiling are open
+    g = extras.gate(root / "check", root / "ingest", read)["extras"]["v1"]
+    assert g["verdict"] in ("kept", "dropped", "unmeasured") and g["sides"] == 1
+    assert g["iou_with"] == pytest.approx(g["iou_without"], abs=extras.GATE_MIN)   # a cut in a flat roof inside its parapet: the outline holds

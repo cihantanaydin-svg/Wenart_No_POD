@@ -1000,14 +1000,25 @@
     },
     "extra": {
       "type": "object",
-      "description": "a solid the elevations show beyond the plain model (a porch roof, a cross gable, a chimney, a canopy, a dormer), in plan coordinates like everything else: the check makes it from the inspector's reading (read/extras.json, in elevation coordinates)",
+      "description": "a solid the elevations show beyond the plain model (a porch roof, a cross gable, a chimney, a canopy, a dormer), in plan coordinates like everything else: the check makes it from the inspector's reading (read/extras.json, in elevation coordinates); or (kind void, from the plan look) a place the plan draws open to the sky that the model roofs over",
       "required": [
         "id",
         "kind",
-        "outline",
-        "z0",
-        "z1"
+        "outline"
       ],
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "void"
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "z0",
+          "z1"
+        ]
+      },
       "properties": {
         "id": {
           "type": "string"
@@ -1017,9 +1028,10 @@
             "box",
             "gable",
             "lean_to",
-            "hip"
+            "hip",
+            "void"
           ],
-          "description": "box: a prism of the outline from z0 to z1. gable: a ridge roof over the outline, eaves at z0, ridge at z1, the ridge along axis. lean_to: a thin roof slab over the outline that falls along axis from z1 to z0. hip: a roof over the outline that slopes up from its front and its two ends (the side at the wall, against `axis`, stays upright), eaves at z0, top at z1"
+          "description": "void: no solid; the roof and the ceilings over the outline are open to the sky (no z0, z1, cls). box: a prism of the outline from z0 to z1. gable: a ridge roof over the outline, eaves at z0, ridge at z1, the ridge along axis. lean_to: a thin roof slab over the outline that falls along axis from z1 to z0. hip: a roof over the outline that slopes up from its front and its two ends (the side at the wall, against `axis`, stays upright), eaves at z0, top at z1"
         },
         "cls": {
           "enum": [

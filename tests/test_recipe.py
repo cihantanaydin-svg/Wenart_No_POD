@@ -1792,3 +1792,60 @@ def test_a_light_well_under_a_roof_of_planes_is_open(brief):
     assert not roofed(m, MID)
     assert roofed(m, (-3.0, -2.0))
     assert solid_at(m, "wall", (1.4, 2.4), 6.3)
+
+
+# ---------------------------------------------------------------- a void of the plan look: open to the sky over its outline
+
+def with_void(b, outline=WELL, sheet="S1", id_="v1"):
+    b = copy.deepcopy(b)
+    b["extras"] = (b.get("extras") or []) + [{"id": id_, "kind": "void", "plan": True, "outline": outline, "sheet": sheet,
+                                              "what": "TERAS", "conf": 0.7, "by": "model"}]
+    validate(b)
+    return b
+
+
+@pytest.mark.parametrize("form", ["gable", "flat", "planes"])
+def test_a_void_opens_the_roof_and_the_top_ceiling_over_it_and_builds_nothing(brief, form):
+    b = with_planes(brief, gable_planes()) if form == "planes" else copy.deepcopy(brief)
+    if form == "flat":
+        b["roof"] = {**b["roof"], "form": "flat"}
+    before, m = recipe.build(b), recipe.build(with_void(b))
+    assert roofed(before, MID) and solid_at(before, "ceiling", MID, 5.9)          # the model had a roof over it
+    assert not roofed(m, MID) and not any(solid_at(m, "ceiling", MID, z) for z in (5.8, 5.9, 6.0))
+    assert roofed(m, (-3.0, -2.0)) and solid_at(m, "ceiling", (-3.0, -2.0), 5.9)  # the roof and the ceiling are whole elsewhere
+    assert solid_at(m, "floor", MID, 2.9)                                          # the top storey's floor stays
+    assert not any(p["storey"] == "extras" for p in m.prisms)                       # no solid of its own
+    if form != "flat":                                                             # its sides close the attic up to the roof
+        assert solid_at(m, "wall", (1.4, 2.4), 6.3) and not solid_at(m, "wall", MID, 6.3)
+
+
+def test_a_void_in_a_roof_of_planes_the_top_storey_stands_in_is_cut_in_like_a_terrace(brief):
+    b = with_planes(brief, gable_planes(low=4.0, high=7.0))
+    edge = rect(650, 500, 1050, 850)                                                # the north east corner and past the walls
+    before, m = recipe.build(b), recipe.build(with_void(b, edge))
+    assert m.notes[-1] == "in the roof: 1. KAT"
+    assert roofed(before, (4.8, 3.8), 3.0) and not roofed(m, (4.8, 3.8), 3.0)
+    assert roofed(m, (-3.0, -2.0), 3.0)
+    surf = recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], 6.0, P=plane_P(m), sky=Polygon([(1.5, 1.0), (5.5, 1.0), (5.5, 4.5), (1.5, 4.5)]))
+    assert surf.covers.contains(Point(MID)) and all(not r.contains(Point(MID)) for r, _ in surf.regions)   # no ceiling, no slope over it
+    assert surf.near and surf.z(3.0, 1.2) < math.inf and surf.z(3.0, 3.0) == math.inf   # a band beside the slope, open further in
+    assert not solid_at(before, "wall", (4.95, 3.0), 5.5, "1. KAT")                 # the east wall ended under the slope;
+    assert solid_at(m, "wall", (4.95, 3.0), 5.5, "1. KAT")                          # in the void it stands as a terrace's wall does
+
+
+def test_a_void_under_a_storey_above_opens_nothing_and_a_bad_void_is_left_out_with_a_note(brief):
+    b = copy.deepcopy(brief)
+    b["sheets"].append({**copy.deepcopy(b["sheets"][0]), "id": "S0", "title": "ZEMİN KAT PLANI"})
+    b["storeys"][0]["sheet"] = "S0"
+    plain = [sig(p) for p in recipe.build(b).prisms]
+    assert [sig(p) for p in recipe.build(with_void(b, sheet="S0")).prisms] == plain   # 1. KAT stands over it: not open to the sky
+    m = recipe.build(with_void(b, outline=[[650, 500], [950, 500], [950, 500]]))
+    assert [sig(p) for p in m.prisms] == plain and "extra left out: v1: a void without area" in m.notes
+
+
+def test_the_schema_takes_a_void_without_levels_and_still_wants_them_of_a_box(brief):
+    validate(with_void(brief))
+    b = copy.deepcopy(brief)
+    b["extras"] = [{"id": "x", "kind": "box", "outline": WELL}]
+    with pytest.raises(jsonschema.ValidationError):
+        validate(b)

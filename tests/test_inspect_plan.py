@@ -321,3 +321,32 @@ def test_what_is_open_to_the_sky_is_tinted(house):
     inside = v["sky"] & (cls[np.clip(v["cls"], 0, None)] == "floor")
     assert not inside.any()                                                # the roof lies over every room's floor
     assert v["sky"].any()                                                  # the balcony (or the lower roof) outside is open
+
+
+def test_the_prompt_names_the_void_part():
+    text = pl.PROMPT.read_text(encoding="utf-8")
+    for words in ('"kind": "void"', "open to the sky", "no yellow tint", "TERAS", "AYDINLIK", "courtyard", "under the storey above",
+                  "drain", "no `cls`, `z0` or `z1`"):
+        assert words in text, words
+
+
+def test_a_void_the_look_writes_goes_into_the_brief_and_the_cut_shows_it_open(house, tmp_path):
+    from wenart2.check import extras as ex
+    brief, model, prisms = house
+    read = tmp_path / "read"
+    read.mkdir()
+    void = {"id": "p1", "kind": "void", "sheet": "S1", "outline": [[650, 500], [950, 500], [950, 775], [650, 775]],
+            "what": "AYDINLIK, open", "conf": 0.7}
+    (read / "plan_look.json").write_text(json.dumps({"differences": [], "parts": [void], "agrees": []}), encoding="utf-8")
+    assert "1 parts" in pl.merge_parts(read)
+    found, notes = ex.convert(brief, {"sides": {}}, read)
+    assert notes == [] and [(x["kind"], x["outline"], x["plan"]) for x in found] == [("void", void["outline"], True)]
+    b = {**brief, "extras": found}
+    st = b["storeys"][-1]
+    m = recipe.build(b)
+    after = recipe.to_json(m.prisms)
+    fr = pl.frame_of(b, st, after, pl.PlanMap(b, st, m.origin))
+    u, v = fr.uv(np.array([3.0]), np.array([2.4]))                       # the void's middle in the model's metres
+    at = int(v[0]), int(u[0])
+    assert not pl.top_view(prisms, st["level"] + pl.CUT_M, fr)["sky"][at]   # roofed over before
+    assert pl.top_view(after, st["level"] + pl.CUT_M, fr)["sky"][at]        # open to the sky now

@@ -137,7 +137,9 @@ def apply_late(brief, read_dir, replaced=()):
         if why is None and x is None:
             why = (f"the extra {fix.get('name')!r} is replaced by the roof plan's planes" if what == "extra" and fix.get("name") in replaced
                    else f"no {what} with the id {fix.get('name')!r}")
-        if why is None and what == "extra" and "drop" not in fix["set"]:
+        if why is None and what == "extra" and "drop" not in fix["set"] and x["kind"] == "void":
+            why = "a void has no levels or kind to fix, only drop"
+        elif why is None and what == "extra" and "drop" not in fix["set"]:
             new = {**{k: x[k] for k in EXTRA_KEYS}, **fix["set"]}
             if new["z1"] <= new["z0"]:
                 why = f"z1 {new['z1']} is not above z0 {new['z0']}"
