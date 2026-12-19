@@ -3,6 +3,44 @@
 19 December 2026. Branch `claude/pensive-archimedes-kbvvpr`. Client drawings and renders are not in this file or in
 git: the sheets are in `results/run/<project>/` on the working machine.
 
+## Step 11: a system for any drawing set (after Step 10)
+
+You said: "The purpose is to have a generative system that can build any project that is given ... aim is not fixing the
+individual projects." So this step fixed nothing in a project's own files. No pod ran; nothing was spent ($13.75 of $60).
+
+What I had done by hand in Step 10 is now the system's own work:
+- a plan look's reading faults go back to the reader of that sheet inside stage `plans`, and the corrected plan is checked
+  again (it ran by itself on real20, real21+2, real09 and real19);
+- a client's statement reaches the inspectors as settled (real19's plan look left the stacking alone without being told);
+- a part taken from a plan ends under the roof (the two real04 columns I had removed by hand are back, cut by that rule).
+
+Then drawing sets that no stage was ever built on went through the runner, every reader given only the job file the runner
+wrote. The scoreboard has a second table for them.
+
+| unseen set | what it is | result |
+|---|---|---|
+| real09 | a full permit set: 4 plans, 2 sections, 3 elevations, 5 storeys | sections 97 %, elevations 98 % (2 of 3 measurable), 60 of 60 elevation openings matched to plan openings, cut walls on plan lines 86 % |
+| real21 | one building of a DWG that holds two; one typical floor plan, no section or elevation | 12 of 12 rooms within 5 % of their area texts, cut walls on plan lines 97 %; one storey, 5 questions for the client |
+| real21+2 | the second building of that DWG, made a project of its own by the runner | 32 of 34 rooms within 5 %, plans 98 %; one storey, 7 questions for the client |
+
+What the unseen sets showed, each built as a general feature and tested:
+1. One DWG can hold several buildings: the set reader lists them and each becomes its own project (`<p>+2`).
+2. A light well is a void open to the sky through every floor and the roof, not a small room with a slab.
+3. A set can lack what a model needs (how many floors, a roof, the ground, windows). The readers write these as questions
+   with what the model assumed, and `results/run/<p>/needs.md` goes out beside the clay; the answer comes back as a client note.
+4. A plan that draws no windows gets guessed ones, flagged (your decision), and every balcony a glazed door behind it.
+5. A plan look can say a terrace or courtyard is open to the sky where the model has roofed it over (part kind `void`).
+6. The plan-cut pictures tint what is open to the sky and draw a glazed door apart from a window: two looks had reported
+   faults that were only the picture's.
+
+real19 keeps the client's note (your decision). Its plans were read again under the windows rule and it ran through every
+stage by itself; it has 8 questions for the client.
+
+Not done: the other seven unseen sets; a second run of real09 from scratch with today's prompts (its plans were read before
+the light-well change, so the look found its wells solid and its attic terraces roofed over; the `void` part has not met
+a real set yet); the ten golden projects have not been run again through the new stages; the outline measure still cannot
+fill real09's south elevation; dormers per door group; the detail facts the build does not use.
+
 ## Steps 9 and 10: the ground, the floor plans and the detail sheets (after Step 8)
 
 You said: "floor sections seems not counted into for these clays, for example real04 is nothing like the floor drawings also

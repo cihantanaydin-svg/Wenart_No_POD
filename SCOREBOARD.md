@@ -6,7 +6,7 @@ texts and the user's truth files. A blank cell means there is nothing to count y
 | project | rooms within 5 % of area text: as read | after the snap | storey levels on a level mark | facade openings matched | v1 corrections that hold | 3D model against elevations: outline match; covers, outside, top | 3D model cut along the sections: outline match; floors on their marks | 3D model cut level through each storey: cut walls on a drawn plan line | views accepted by judges | $ | min |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | real13 | 54 of 59 | 51 of 59 (+7 where the text disagrees with the drawing's dimensions) | 7 of 8 | 74 of 83 | 0 of 0 (4 untestable) | 95%; 99%, 4%, 0 m (4 of 4 sides) | 90% (4 of 4 sections); floors 28 of 32 | 87% (8 plans; lowest 57% on s03a) | 2 of 8 | 3.55 | 133 |
-| real19 | 61 of 62 | 61 of 62 (+1 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (1 untestable) | no usable side | no usable section | 93% (4 plans; lowest 80% on s04) | 0 of 2 | 5.05 | 127 |
+| real19 | 60 of 62 | 60 of 62 (+2 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (1 untestable) | no usable side | no usable section | 99% (4 plans; lowest 99% on s06) | 0 of 2 | 5.05 | 127 |
 | real10 | 1 of 1 | 1 of 1 | 10 of 10 | 205 of 206 | 69 of 73 (57 untestable) | 90%; 100%, 9%, 1.21 m (2 of 4 sides) | 95% (2 of 2 sections); floors 20 of 20 | 96% (4 plans; lowest 95% on s05) | 2 of 4 | 3.57 | 133 |
 | real02 | 20 of 26 | 20 of 26 (+6 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 |  | no usable side | 99% (1 of 1 sections) | 94% (3 plans; lowest 93% on p1) | 1 of 2 | 2.38 | 68 |
 | real04 | 20 of 26 | 20 of 26 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 | 0 of 0 (2 untestable) | no usable side | 99% (1 of 1 sections) | 95% (3 plans; lowest 93% on s12) | 1 of 2 | 0.75 | 21 |
@@ -15,6 +15,15 @@ texts and the user's truth files. A blank cell means there is nothing to count y
 | real17 | 55 of 55 | 55 of 55 | 6 of 6 | 59 of 59 | 0 of 0 (9 untestable) | 97%; 99%, 2%, 0.22 m (3 of 3 sides) | 98% (2 of 2 sections); floors 12 of 12 | 95% (5 plans; lowest 88% on s02) | 3 of 4 | 2.65 | 59 |
 | real15 | 28 of 30 | 28 of 30 (+1 where the text disagrees with the drawing's dimensions) | 2 of 2 | 41 of 44 | 2 of 3 (2 untestable) | 92%; 97%, 6%, 0.62 m (4 of 4 sides) | 92% (4 of 4 sections); floors 8 of 8 | 96% (2 plans; lowest 95% on s10) | 2 of 4 | 4.30 | 106 |
 | real07 | 12 of 17 | 12 of 17 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 22 of 22 | 4 of 6 (12 untestable) | 87%; 90%, 4%, 0.4 m (4 of 4 sides) | 88% (2 of 2 sections) | 95% (2 plans; lowest 93% on s09) | 1 of 4 | 3.57 | 84 |
+
+Unseen drawing sets (`golden/UNSEEN.txt`): never used while the system was built; each ran through the runner with every reader
+given only the job file the runner wrote. A name with `+2` is a second building of the same DWG.
+
+| project | rooms within 5 % of area text: as read | after the snap | storey levels on a level mark | facade openings matched | v1 corrections that hold | 3D model against elevations: outline match; covers, outside, top | 3D model cut along the sections: outline match; floors on their marks | 3D model cut level through each storey: cut walls on a drawn plan line | views accepted by judges | $ | min |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| real09 |  | 0 of 0 | 1 of 5 | 60 of 60 | 6 of 6 (27 untestable) | 98%; 98%, 0%, 0.21 m (2 of 3 sides) | 97% (2 of 2 sections) | 86% (4 plans; lowest 80% on s05) |  |  |  |
+| real21 | 12 of 12 | 12 of 12 | no level marks | 0 of 0 |  | no usable side | no usable section | 97% (1 plans; lowest 97% on s03) |  |  |  |
+| real21+2 | 32 of 34 | 32 of 34 (+2 where the text disagrees with the drawing's dimensions) | no level marks | 0 of 0 |  | no usable side | no usable section | 98% (1 plans; lowest 98% on s07) |  |  |  |
 
 real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
 

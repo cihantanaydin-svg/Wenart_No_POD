@@ -1,5 +1,5 @@
 """python -m wenart2.scoreboard [--out-root out] [--golden golden]
-Writes SCOREBOARD.md and results/scoreboard.json: one row per project in <golden>/GOLDEN.txt. Everything is counted by code
+Writes SCOREBOARD.md and results/scoreboard.json: one row per project in <golden>/GOLDEN.txt, and a second table for <golden>/UNSEEN.txt. Everything is counted by code
 from the check's outputs (<out-root>/<p>/check/brief.json, check.json), the drawing's own texts (<out-root>/<p>/ingest) and
 the user's truth (<golden>/truth). No thresholds of its own beyond the ones named here."""
 import argparse
@@ -293,11 +293,16 @@ HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "
         "3D model cut level through each storey: cut walls on a drawn plan line", "views accepted by judges", "$", "min"]
 
 
-def markdown(rows):
+def markdown(rows, unseen=()):
     L = ["# Scoreboard", "", "Written by `python -m wenart2.scoreboard`. Every number is counted by code from the check's outputs, the drawing's own",
          "texts and the user's truth files. A blank cell means there is nothing to count yet.", "",
          "| " + " | ".join(HEAD) + " |", "|" + "---|" * len(HEAD)]
     L += ["| " + " | ".join([r["project"]] + cells(r)) + " |" for r in rows]
+    if unseen:
+        L += ["", "Unseen drawing sets (`golden/UNSEEN.txt`): never used while the system was built; each ran through the runner with every reader",
+              "given only the job file the runner wrote. A name with `+2` is a second building of the same DWG.", "",
+              "| " + " | ".join(HEAD) + " |", "|" + "---|" * len(HEAD)]
+        L += ["| " + " | ".join([r["project"]] + cells(r)) + " |" for r in unseen]
     for r in rows:
         c = r.get("corrections")
         if c and (c["failed"] or c["untestable"]):
@@ -343,7 +348,11 @@ def main(argv=None):
     a = ap.parse_args(argv)
     names = [x.strip() for x in (Path(a.golden) / "GOLDEN.txt").read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
     rows = [project_row(p, a.out_root, a.golden, a.judges, a.costs) for p in names]
-    Path(a.md).write_text(markdown(rows), encoding="utf-8")
+    f = Path(a.golden) / "UNSEEN.txt"       # drawing sets no stage was built on: run through the runner with no hints
+    unseen = [x.strip() for x in f.read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")] if f.is_file() else []
+    more = [dict(project_row(p, a.out_root, a.golden, a.judges, a.costs), unseen=True) for p in unseen]
+    Path(a.md).write_text(markdown(rows, more), encoding="utf-8")
+    rows = rows + more
     Path(a.json).parent.mkdir(parents=True, exist_ok=True)
     Path(a.json).write_text(json.dumps({"rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     for r in rows:
