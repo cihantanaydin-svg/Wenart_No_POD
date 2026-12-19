@@ -61,6 +61,7 @@ def merge(read_dir):
     notes = {"unread": {}, "merge": []}
     if s.get("unread"):
         notes["unread"]["set"] = s.pop("unread")
+    s.pop("needs", None)                        # the readers' needs reach the brief through needs.py, with where each came from
     brief = s
     plans = {}
     for f in sorted(rd.glob("plan_*.json")):
@@ -106,7 +107,7 @@ def merge(read_dir):
             notes["merge"].append(f"plan_{sheet}.json matches storey {st['name']!r}, which is `like` {st['like']!r}; ignored")
             continue
         used.add(cands[0])
-        extra = {k: v for k, v in p.items() if k not in PLAN_KEYS + ("storey", "sheet", "unit_m", "unread")}
+        extra = {k: v for k, v in p.items() if k not in PLAN_KEYS + ("storey", "sheet", "unit_m", "unread", "needs")}
         if extra:
             notes.setdefault("extra", {})[f"plan_{sheet}"] = extra
         st.setdefault("sheet", sheet)

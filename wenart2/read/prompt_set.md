@@ -11,6 +11,7 @@ Write this JSON:
      "anchor_axes": {"up": "3", "across": "C", "ev": {"sheet", "handles", "text"}},
      "site":    {"north", "street_side", "streets", "ground_level", "ev", "conf", "by"},
      "buildings": [ {"name", "sheets", "why"} ],
+     "needs":   [ {"what", "ask", "assumed", "why"} ],
      "unread":  [ "..." ]}
 
 - `sheets`: one per drawn sheet. `role` is plan, section, elevation, site, area_table or other (details, legends,
@@ -50,3 +51,11 @@ Write this JSON:
   (`name` as the drawing names it; `sheets`: the ingest sheet ids that draw it, a stray drawing by its region
   [xmin, ymin, xmax, ymax]; `why`: what makes it a building of its own). Each is read later as its own project. Two blocks
   that are one mirrored pair under one roof are one building. With one building leave `buildings` out.
+- `needs`: what the 3D model depends on and no sheet gives, as questions for the client. For example only one typical
+  floor plan, no section and no elevation, so the number of floors is unknown:
+  `{"what": "storey count", "ask": "How many floors does the building have, and is there a basement?", "assumed": "one storey, 3.0 m high", "why": "the set has one typical floor plan, no section and no elevation"}`.
+  Others: storey height (no section and no level marks), the roof (no roof plan, section or elevation draws it). `assumed`
+  is what you wrote in its place, so the model can be built. A need is only such a fact; what you could not read stays in
+  `unread`. When a client note answers a need, use the note (it is evidence) and do not list the need again; a note that
+  gives a floor count for a set with one typical floor plan is that many storeys sharing the plan (the first with its
+  `sheet`, the others `like` it). Leave `needs` out when the sheets give everything.

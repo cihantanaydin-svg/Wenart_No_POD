@@ -158,6 +158,13 @@
           "$ref": "#/$defs/detail"
         }
       }
+    },
+    "needs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/need"
+      },
+      "description": "what the 3D model depends on and no sheet gives (the readers' `needs` of set.json and the plan files, wenart2/check/needs.py): a question for the client each, with what the model assumed; the client's answers come back as client notes"
     }
   },
   "$defs": {
@@ -1327,6 +1334,41 @@
         "ev": {},
         "conf": {},
         "by": {}
+      }
+    },
+    "need": {
+      "type": "object",
+      "required": [
+        "what",
+        "ask",
+        "assumed"
+      ],
+      "additionalProperties": false,
+      "description": "one fact the model needs and the drawings do not give",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "the brief's: where the need was written, set or the plan's sheet id (several joined by commas)"
+        },
+        "what": {
+          "type": "string",
+          "minLength": 1,
+          "description": "the fact, in a few words: storey count, storey height, windows"
+        },
+        "ask": {
+          "type": "string",
+          "minLength": 1,
+          "description": "the question for the client"
+        },
+        "assumed": {
+          "type": "string",
+          "minLength": 1,
+          "description": "what the model is built with until the client answers"
+        },
+        "why": {
+          "type": "string",
+          "description": "why no sheet gives it"
+        }
       }
     }
   }

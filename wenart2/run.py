@@ -2,6 +2,7 @@
 
     python -m wenart2 run real06 real10 [--root .] [--until STAGE] [--redo STAGE] [--pod [--max-minutes 120] [--max-usd 5] [--min-vram 44]]
     python -m wenart2 status real06 [--root .]
+    python -m wenart2 needs real06 [--root .]
 
 Folders under --root: golden/<p>/ (the one *.dwg, optional client_notes.md), out/<p>/{ingest,read,check,second,overlay,inspect,build,rooms},
 results/run/<p>/. A stage whose outputs are there is skipped, so the command can be run again at any time. out/<p>/run.json keeps per
@@ -23,6 +24,9 @@ when the model then matches the elevations and sections better. plans: the model
 sheet; the inspector names the solids the plans draw and the model lacks (columns, canopies, steps), and they go through the extras gate; the
 look's reading faults outside go back to each sheet's reader (planfix), and a corrected reading sends the run back to check once. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
 pick: every seed of a painted view is kept and an inspector says which one stays.
+needs: what the model depends on and no sheet gives (the readers' `needs`, collected by the check into check/needs.json) goes beside
+the model as results/run/<p>/needs.md, one question for the client per need with what the model assumed (no needs: no file). The
+client's answers go into golden/<p>/client_notes.md, and the readers use them on the next run. `status` shows the count on the check line.
 
 A set that draws more than one building: the set reader of <p> reads one and lists the others in set.json `buildings`.
 Each becomes a sibling project <p>+2, <p>+3, ... (out/<p>+2/, results/run/<p>+2/): its ingest folder links to <p>'s
@@ -438,11 +442,41 @@ def s_views(p: Project) -> None:
 
 
 def save_model_files(p: Project) -> None:
-    """The 3D model, as Blender and glTF files, beside the sheets: results/run/<p>/<p>.blend and <p>.glb."""
+    """The 3D model, as Blender and glTF files, beside the sheets: results/run/<p>/<p>.blend and <p>.glb, with the client's questions."""
     p.results.mkdir(parents=True, exist_ok=True)
     for ext in MODEL_FILES:
         if (p.build / f"model.{ext}").is_file():
             shutil.copyfile(p.build / f"model.{ext}", p.results / f"{p.name}.{ext}")
+    write_needs(p)
+
+
+def open_needs(p: Project) -> list[dict] | None:
+    """check/needs.json: what the model depends on and no sheet gives; None before the check wrote it."""
+    f = p.check / "needs.json"
+    try:
+        rows = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+    except ValueError:
+        return None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def write_needs(p: Project) -> Path | None:
+    """results/run/<p>/needs.md: one question for the client per need, with what the model assumed. No needs: no file."""
+    rows, f = open_needs(p) or [], p.results / "needs.md"
+    if not rows:
+        f.unlink(missing_ok=True)
+        return None
+    lines = [f"# {p.name}: questions for the client", "",
+             "The drawings do not say these things, so the 3D model was built with the assumption under each question.",
+             f"Answer them in the client notes ({p.golden / 'client_notes.md'}) and run the project again.", ""]
+    end = lambda s: str(s or "").strip().rstrip(".") + "."                                          # noqa: E731
+    for i, r in enumerate(rows, 1):
+        lines += [f"{i}. {r.get('ask') or r.get('what')}", f"   Assumed: {end(r.get('assumed'))}"]
+        lines += [f"   Why: {end(r['why'])}"] if r.get("why") else []
+        lines += [f"   ({r.get('what')}; from {r.get('from') or 'the reader'})", ""]
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(lines), encoding="utf-8")
+    return f
 
 
 def words_missing(p: Project) -> list[str]:
@@ -822,6 +856,8 @@ def status_lines(p: Project) -> list[str]:
             more = "  waits for: " + "; ".join(f"{role} {job} -> {', '.join(outs)}" for role, job, outs in waits) if waits else ""
         elif state == "failed":
             more = f"  {r.get('error', '')}"
+        if stage == "check" and open_needs(p) is not None:
+            more += f"  needs {len(open_needs(p))} open"
         pm = f", pod {r['pod_minutes']} min" if "pod_minutes" in r else ""
         lines.append(f"{p.name} {stage:<12} {state:<8} {r.get('seconds', 0):>7} s{pm}{more}")
     return lines
@@ -832,7 +868,8 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="take projects from the DWG to the sheets")
     s = sub.add_parser("status", help="one line per stage")
-    for x in (r, s):
+    nd = sub.add_parser("needs", help="write results/run/<p>/needs.md: the questions for the client, from check/needs.json")
+    for x in (r, s, nd):
         x.add_argument("projects", nargs="+")
         x.add_argument("--root", default=".", help="where golden/, out/ and results/ live")
     r.add_argument("--until", choices=STAGES, help="stop after this stage")
@@ -847,5 +884,12 @@ def main(argv=None) -> int:
             p = Project(a.root, n)
             for q in [p] + [Project(a.root, f"{n}+{k}") for k in range(2, len(buildings(p)) + 2)]:
                 print("\n".join(status_lines(q)))
+        return 0
+    if a.cmd == "needs":
+        for n in a.projects:
+            p = Project(a.root, n)
+            for q in [p] + [Project(a.root, f"{n}+{k}") for k in range(2, len(buildings(p)) + 2)]:
+                f = write_needs(q)
+                print(f"{q.name}: {len(open_needs(q) or [])} needs" + (f" -> {f}" if f else ", no file"))
         return 0
     return run_projects(a.projects, a.root, a.until, a.redo, a.pod, a.max_minutes, a.max_usd, a.min_vram)

@@ -105,6 +105,10 @@ The line guide carries a guard's shape, not its material. The geometry-kept numb
 writes its JSON to one file (tools Read, Write). Plans of one set are stacked on a shared axis crossing (`anchor`).
 A project may come with client notes (`golden/<p>/client_notes.md`: the client's own statements, for example which
 untitled plan is which floor); the reader gets them and they count as evidence (user decision, 18 Dec 2026).
+What the model depends on and no sheet gives (how many floors, a storey's height, windows a plan does not draw) the readers
+write as `needs`, each a question with what the model assumed; the check collects them (`check/needs.json`, `brief.needs`),
+and `needs <p>` and the sheets stage write them beside the model as `results/run/<p>/needs.md`. The client's answers go into
+the client notes, and on the next run the readers build from them and stop asking.
 Readers run as session subagents until a key is added (user decision, 18 Dec 2026).
 Found in Step 2: the reader names the real sheets (a part of an ingest sheet, or several joined); `ingest resheet`
 gives each its own picture, texts and segments. A set without axes stacks on a shared point the set reader names (a
