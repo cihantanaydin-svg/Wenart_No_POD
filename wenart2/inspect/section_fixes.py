@@ -13,6 +13,7 @@ from pathlib import Path
 
 from wenart2.check.roof import ceiling, plane_levels, run_m
 from wenart2.check.sheetfiles import sheet_files
+from wenart2.inspect import section as section_mod
 from wenart2.inspect import structure
 
 HERE = Path(__file__).resolve().parent
@@ -73,6 +74,16 @@ def model_now(brief) -> list[str]:
     return out
 
 
+def opening_lines(brief, model, section) -> list[str]:
+    """The openings the section's cut line crosses, for the job file (inspect/section.py:openings_crossed)."""
+    rows = section_mod.openings_crossed(brief, section, model)
+    if not rows:
+        return ["- openings the cut crosses: none"]
+    out = ["- openings the cut crosses (storey, id, kind, x on the sheet, sill and head above that storey's floor, the same as levels, in metres):"]
+    return out + [f"  - {r['storey']}, {r['id']}, {r['kind']}, x {r['x']:g}, sill {r['sill']:g}, head {r['head']:g} (levels {r['z0']:g} to {r['z1']:g})"
+                  for r in rows]
+
+
 def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
     brief = _load(Path(check_dir) / "brief.json")
     ins = Path(inspect_dir).resolve()
@@ -80,6 +91,8 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
     data = _load(f) if f.is_file() else {"sections": {}, "skipped": []}
     regions = {s["id"]: s.get("region") for s in brief.get("sheets", [])}
     blocks = []
+    cuts = {c["sheet"]: c for c in reversed(brief.get("sections") or [])}       # the first section of a sheet is the one laid over it
+    model = None
     for sid, r in data.get("sections", {}).items():
         sil, files = r["silhouette"], sheet_files(ingest_dir, sid, regions.get(sid))
         lines = [f"### {sid}  ({r.get('name')})", f"- overlay: {ins / (sid + '_overlay.png')}",
@@ -96,6 +109,10 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
                   f"highest point: the model {sil.get('model_top_m')} m, the drawing {sil.get('drawing_top_m')} m",
                   "- levels (storey: the model's floor, the nearest level mark of the sheet, the difference):"]
         lines += [f"  - {x['storey']}: {x['model_floor_m']}, {x['mark_m']}, {x['diff_m']}" for x in r.get("levels") or []]
+        if sid in cuts:
+            from wenart2.build import recipe          # looked up per call
+            model = model or recipe.build(brief)
+            lines += opening_lines(brief, model, cuts[sid])
         lines += [f"- note: {n}" for n in r.get("notes") or []]
         blocks.append("\n".join(lines))
     skipped = [f"- {k['sheet']} {k.get('name')}: {k['why']}" for k in data.get("skipped") or []]

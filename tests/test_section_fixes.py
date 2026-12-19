@@ -109,6 +109,108 @@ def test_check_run_applies_both_files_and_stays_valid(tmp_path):
     jsonschema.Draft202012Validator(SCHEMA).validate(b)
 
 
+# ---------------------------------------------------------------- opening heights, a dropped extra, end_overhang
+
+def brief_oe():
+    b = brief()
+    b["storeys"][1]["openings"] = [{"id": "w1", "kind": "window", "at": [[0, 0], [100, 0]], "width": 1.0, "height": 1.2, "sill": 0.9,
+                                    "ev": EV, "conf": 0.7, "by": "code"}]
+    b["extras"] = [{"id": "x1", "kind": "gable", "cls": "roof", "outline": [[0, 0], [100, 0], [100, 100], [0, 100]], "z0": 3.0, "z1": 5.0, "ev": EV, "conf": 0.7, "by": "model"},
+                   {"id": "x2", "kind": "hip", "cls": "roof", "outline": [[0, 0], [100, 0], [100, 100], [0, 100]], "z0": 3.0, "z1": 5.0, "ev": EV, "conf": 0.7, "by": "model"}]
+    return b
+
+
+def ofix(fid, storey="T", name="w1", **s):
+    return {**sfix(fid, "opening", name, **s), "storey": storey}
+
+
+def test_opening_fix_sets_sill_and_height_and_keeps_before(tmp_path):
+    write(tmp_path, section=[ofix("s1", sill=1.5, height=0.6), ofix("s2", name="w1", sill=1.4)])
+    b = brief_oe()
+    before, notes = st.apply_late(b, tmp_path)
+    op = b["storeys"][1]["openings"][0]
+    assert notes == [] and (op["sill"], op["height"], op["by"]) == (1.4, 0.6, "model") and "section fix s:s1: sill, height" in op["ev"]["text"]
+    assert before == {"s:s1": {"opening": "w1", "storey": "T", "values": {"sill": 0.9, "height": 1.2}},
+                      "s:s2": {"opening": "w1", "storey": "T", "values": {"sill": 1.5}}}
+    back = structure._state(b, before, {"s:s1", "s:s2"})["storeys"][1]["openings"][0]
+    assert (back["sill"], back["height"]) == (0.9, 1.2)
+    only = structure._state(b, before, {"s:s1"})["storeys"][1]["openings"][0]
+    assert (only["sill"], only["height"]) == (1.4, 1.2)                 # the later fix still sets the sill
+
+
+def test_opening_fix_refused_when_it_cannot_be_applied(tmp_path):
+    bad = [ofix("a", name="nope", sill=1.0), ofix("b", storey="NOPE", sill=1.0), ofix("c", sill=-0.1), ofix("d", height=0.0),
+           ofix("e", width=2.0), ofix("f", sill="high"), {**ofix("g", sill=1.0), "storey": None}, sfix("h", "opening", "w1", sill=1.0)]
+    write(tmp_path, section=bad)
+    b = brief_oe()
+    before, notes = st.apply_late(b, tmp_path)
+    assert before == {} and b == brief_oe() and [n.split(":")[1] for n in notes] == list("abcdefgh") and all(n.endswith("not applied") for n in notes)
+    assert "no opening with the id 'nope' on 'T'" in notes[0] and "no storey 'NOPE'" in notes[1]
+
+
+def test_drop_an_extra_takes_it_out_and_the_gate_puts_it_back(tmp_path):
+    write(tmp_path, section=[sfix("s1", "extra", "x1", z1=4.5), sfix("s2", "extra", "x1", drop=True), sfix("s3", "extra", "x1", z1=4.0)])
+    b = brief_oe()
+    before, notes = st.apply_late(b, tmp_path)
+    assert [x["id"] for x in b["extras"]] == ["x2"] and len(notes) == 2
+    assert "the extra x1 (gable) is not there in the sections; taken out" in notes[0] and "no extra with the id 'x1'" in notes[1]
+    assert list(before) == ["s:s1", "s:s2"] and before["s:s2"]["index"] == 0 and before["s:s2"]["dropped"]["z1"] == 4.5
+    back = structure._state(b, before, {"s:s2"})
+    assert [(x["id"], x["z1"], x["kind"], x["z0"]) for x in back["extras"]] == [("x1", 4.5, "gable", 3.0), ("x2", 5.0, "hip", 3.0)]
+    both = structure._state(b, before, {"s:s1", "s:s2"})
+    assert [(x["id"], x["z1"]) for x in both["extras"]] == [("x1", 5.0), ("x2", 5.0)]
+    assert [x["id"] for x in b["extras"]] == ["x2"]
+
+
+def test_drop_stands_alone_and_needs_an_extra(tmp_path):
+    write(tmp_path, section=[sfix("a", "extra", "x1", drop=True, z1=4.0), sfix("b", "extra", "x1", drop=False), sfix("c", "extra", "zz", drop=True),
+                             sfix("d", "extra", "x1", drop=1)])
+    b = brief_oe()
+    before, notes = st.apply_late(b, tmp_path, replaced=["zz"])
+    assert before == {} and len(b["extras"]) == 2 and [n.split(":")[1] for n in notes] == list("abcd")
+    assert "stands alone" in notes[0] and "replaced by the roof plan" in notes[2]
+
+
+def test_end_overhang_is_a_roof_key_of_zero_or_more(tmp_path):
+    write(tmp_path, section=[sfix("a", "roof", end_overhang=0.5), sfix("b", "roof", end_overhang=0), sfix("c", "roof", end_overhang=-0.2),
+                             sfix("d", "roof", end_overhang="long")])
+    b = brief()
+    b["roof"]["form"] = "gable"
+    before, notes = st.apply(b, tmp_path)
+    assert b["roof"]["end_overhang"] == 0 and list(before) == ["s:a", "s:b"] and before["s:b"] == {"roof": {"end_overhang": 0.5}}
+    assert [n.split(":")[1] for n in notes] == ["c", "d"] and "below 0" in notes[0]
+    jsonschema.Draft202012Validator({"$defs": SCHEMA["$defs"], **SCHEMA["properties"]["roof"]}).validate(b["roof"])
+    bad = dict(b["roof"], end_overhang=-1)
+    assert list(jsonschema.Draft202012Validator({"$defs": SCHEMA["$defs"], **SCHEMA["properties"]["roof"]}).iter_errors(bad))
+
+
+def test_check_run_keeps_the_opening_fix_over_the_facade_and_over_a_second_run(tmp_path, monkeypatch):
+    run_check(tmp_path)
+    read = tmp_path / "read"
+    write(read, section=[{**ofix("f1", "ZEMİN KAT", "o1", sill=1.5, height=0.6)}, sfix("f2", "extra", "none", drop=True)])
+    orig = check_main.fac.apply
+
+    def facade_writes(brief):                                   # the facade matching sets the heights from the elevation
+        res = orig(brief)
+        for s in brief["storeys"]:
+            for o in s.get("openings", []):
+                o["sill"], o["height"] = 0.9, 2.1
+        return res
+    monkeypatch.setattr(check_main.fac, "apply", facade_writes)
+    seen = []
+    for _ in range(2):                                         # the second run starts from the same files and ends the same
+        totals, errors = check_main.run(tmp_path / "ingest", read, tmp_path / "out")
+        b = json.loads((tmp_path / "out" / "brief.json").read_text())
+        op = b["storeys"][0]["openings"][0]
+        seen.append((op["sill"], op["height"], op["by"]))
+        assert errors == [] and totals["valid"]
+    assert seen == [(1.5, 0.6, "model")] * 2
+    check = json.loads((tmp_path / "out" / "check.json").read_text())
+    assert check["structure"]["s:f1"] == {"opening": "o1", "storey": "ZEMİN KAT", "values": {"sill": 0.9, "height": 2.1}}
+    assert json.loads((tmp_path / "out" / "notes.json").read_text())["structure"] == ["s:f2: no extra with the id 'none'; not applied"]
+    jsonschema.Draft202012Validator(SCHEMA).validate(b)
+
+
 # ---------------------------------------------------------------- the gate takes each new kind back
 
 def test_without_takes_each_new_kind_back():
@@ -184,6 +286,46 @@ def test_sections_gate_keeps_a_good_fix_drops_a_bad_one_and_measures_a_build_fix
     assert not (read / "structure_gate.json").exists()
 
 
+def tall_extra(top):
+    return {"id": "x1", "kind": "box", "cls": "wall", "outline": [[OX + 100, OY + 250], [OX + 900, OY + 250], [OX + 900, OY + 350], [OX + 100, OY + 350]],
+            "z0": 0.0, "z1": top, "what": "a tower", **ITEM}
+
+
+def gate_run(tmp_path, b, drawn_top, fixes, before, capsys):
+    tmp_path.mkdir(exist_ok=True)
+    b = section_project(tmp_path, b, drawn_top)
+    (tmp_path / "check" / "check.json").write_text(json.dumps({"structure": before}))
+    write(tmp_path / "read", section=fixes)
+    assert cli.main(["sections-gate", str(tmp_path / "check"), str(tmp_path / "ingest"), str(tmp_path / "read")]) == 0
+    capsys.readouterr()
+    return json.loads((tmp_path / "read" / "section_fixes_gate.json").read_text())["fixes"]
+
+
+def test_gate_keeps_a_drop_that_helps_and_drops_one_that_hurts(tmp_path, capsys):
+    top = extent(recipe.to_json(recipe.build(section_brief()).prisms))[1]
+    gone = {"extra": "x1", "values": {}, "dropped": tall_extra(top + 1.0), "index": 0}
+    # the sheet draws no tower: the model without it (the drop applied) is closer
+    g = gate_run(tmp_path / "a", section_brief(), top, [sfix("s1", "extra", "x1", drop=True)], {"s:s1": gone}, capsys)
+    assert g["s1"]["verdict"] == "kept" and g["s1"]["sections"] == 1
+    # the sheet draws the tower (to 6.0 m): dropping it loses
+    g = gate_run(tmp_path / "b", section_brief(), top + 1.0, [sfix("s1", "extra", "x1", drop=True)], {"s:s1": gone}, capsys)
+    assert g["s1"]["verdict"] == "dropped"
+    fixes = json.loads((tmp_path / "b" / "read" / "section_fixes.json").read_text())["fixes"]
+    assert fixes[0]["dropped"] is True
+
+
+def test_gate_measures_an_opening_fix_and_leaves_end_overhang_unmeasured(tmp_path, capsys):
+    b = section_brief()
+    b["storeys"][0]["openings"] = [{"id": "w1", "kind": "window", "at": [[OX, OY + 450], [OX, OY + 550]], "width": 1.0, "height": 0.6, "sill": 1.5,
+                                    **ITEM}]
+    b["roof"]["end_overhang"] = 0.5
+    top = extent(recipe.to_json(recipe.build(b).prisms))[1]
+    before = {"s:s1": {"opening": "w1", "storey": "K", "values": {"sill": 0.9, "height": 1.2}}, "s:s2": {"roof": {"end_overhang": None}}}
+    g = gate_run(tmp_path, b, top, [ofix("s1", "K", "w1", sill=1.5, height=0.6), sfix("s2", "roof", end_overhang=0.5)], before, capsys)
+    assert g["s2"]["verdict"] == "unmeasured" and g["s2"]["sections"] == 1          # the build does not read end_overhang here
+    assert "iou_with" in g["s1"] and g["s1"]["verdict"] in ("kept", "dropped", "unmeasured")     # an opening fix is measured like the rest
+
+
 # ---------------------------------------------------------------- the job file
 
 def job_project(tmp_path):
@@ -194,6 +336,12 @@ def job_project(tmp_path):
                  "flats": [{"id": "t1", "kind": "tower", "outline": [[OX, OY], [OX + 100, OY], [OX + 100, OY + 100], [OX, OY + 100]], "level": 7.0, **ITEM}]}
     b["extras"] = [{"id": "x1", "kind": "box", "cls": "wall", "outline": [[OX, OY - 200], [OX + 100, OY - 200], [OX + 100, OY - 100], [OX, OY - 100]],
                     "z0": 0.0, "z1": 2.5, "what": "a porch", **ITEM}]
+    wall = lambda i, kind, a, c, **k: {"id": i, "kind": kind, "at": [a, c], "width": 1.0, **ITEM, **k}      # noqa: E731
+    b["storeys"][0]["openings"] = [
+        wall("w1", "window", [OX, OY + 250], [OX, OY + 350], height=1.2, sill=0.9),                 # the west wall: the cut crosses it
+        wall("d1", "door", [OX + 1000, OY + 250], [OX + 1000, OY + 350], height=2.1, sill=0.0),     # the east wall: crossed
+        wall("w2", "window", [OX, OY + 450], [OX, OY + 550], height=1.2, sill=0.9),                 # the west wall, off the cut line
+        wall("w3", "window", [OX + 450, OY], [OX + 550, OY], height=1.2, sill=0.9)]                 # the south wall: runs along the cut
     b = section_project(tmp_path, b, 3.5)
     from wenart2.inspect import section as sc
     prisms = recipe.to_json(recipe.build(b).prisms)
@@ -219,7 +367,23 @@ def test_job_file_gives_the_model_the_sizes_and_each_section(tmp_path, capsys):
                  f"saves it as {(tmp_path / 'read' / 'section_fixes.json').resolve()}.", "JSON object and nothing else"):
         assert want in text, want
     assert text.index("prompt_sections.md") < text.index("Storeys") < text.index("### K")
+    got = text.split("- openings the cut crosses")[1].split("\n\n")[0].splitlines()
+    assert got[1:] == ["  - K, w1, window, x 2000, sill 0.9, head 2.1 (levels 0.9 to 2.1)", "  - K, d1, door, x 3000, sill 0, head 2.1 (levels 0 to 2.1)"]
+    assert "w2" not in text.split("### K")[1] and "w3" not in text.split("### K")[1]
     assert "lines)" in capsys.readouterr().out
+
+
+def test_openings_crossed_gives_sheet_x_and_heights_and_skips_what_the_cut_misses(tmp_path):
+    from wenart2.inspect import section as sc
+    b = job_project(tmp_path)
+    model = recipe.build(b)
+    rows = sc.openings_crossed(b, b["sections"][0], model)
+    assert [(r["id"], r["kind"], r["x"], r["sill"], r["head"], r["width"]) for r in rows] == [("w1", "window", 2000.0, 0.9, 2.1, 1.0), ("d1", "door", 3000.0, 0.0, 2.1, 1.0)]
+    assert rows[0]["storey"] == "K" and (rows[0]["z0"], rows[0]["z1"]) == (0.9, 2.1)
+    moved = dict(b["sections"][0], line=[[OX - 100, OY + 500], [OX + 1100, OY + 500]],      # a cut at y = OY + 500 crosses w2 only
+                 ties=[{"x": 2000.0, "plan": [OX, OY + 500]}, {"x": 3000.0, "plan": [OX + 1000, OY + 500]}], looks=[OX + 500, OY + 700])
+    assert [r["id"] for r in sc.openings_crossed(b, moved, model)] == ["w2"]
+    assert sc.openings_crossed(b, dict(b["sections"][0], ties=[]), model) == []             # no map: no list
 
 
 def test_job_file_without_a_section_asks_for_an_empty_answer(tmp_path):

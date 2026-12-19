@@ -259,6 +259,40 @@ def levels(brief, prisms, marks):
     return rows
 
 
+# ---------------------------------------------------------------- the openings the cut line crosses
+
+CROSS_TOL_M = 0.05       # an opening's wall may lie this far past the ends of the cut line and still be crossed
+
+
+def openings_crossed(brief, section, model, origin=None):
+    """The model's openings whose wall the cut line of `section` crosses, from the first of the cut to its last, as the
+    build made them (`model.openings`, wenart2/build/recipe.py). Per opening: storey, id, kind, `x` (where the cut meets it, in
+    the sheet's own x), width in m, `sill` and `head` in m above the storey's floor, and `z0`, `z1` as levels. -> list; [] when the
+    section has no map."""
+    try:
+        m = SectionMap(brief, section, origin if origin is not None else model.origin)
+    except SectionError:
+        return []
+    line = m.plan_to_world(section["line"])
+    length = float(np.hypot(*(line[-1] - line[0])))
+    level = {s["name"]: float(s["level"]) for s in brief["storeys"]}
+    rows = []
+    for o in model.openings:
+        mid, d, half = np.asarray(o["mid"], float), np.asarray(o["dir"], float), o["width"] / 2
+        a, b = mid - d * half, mid + d * half
+        da, db = float((a - m.anchor) @ m.n), float((b - m.anchor) @ m.n)
+        if da * db > 0 or abs(da - db) < EPS:                  # both ends on one side, or the wall runs along the cut
+            continue
+        along = float((a + (b - a) * da / (da - db) - m.anchor) @ m.t)
+        if not -CROSS_TOL_M <= along <= length + CROSS_TOL_M:
+            continue
+        floor = level.get(o["storey"], 0.0)
+        rows.append({"storey": o["storey"], "id": o["id"], "kind": o["kind"], "x": round(float(m.side_to_sheet(along, 0.0)[0]), 1),
+                     "width": round(float(o["width"]), 2), "sill": round(o["z0"] - floor, 2), "head": round(o["z1"] - floor, 2),
+                     "z0": round(o["z0"], 2), "z1": round(o["z1"], 2)})
+    return sorted(rows, key=lambda r: (r["x"], r["z0"]))
+
+
 # ---------------------------------------------------------------- one section
 
 def process_section(brief, prisms, ingest_dir, section, out_dir, origin=None):

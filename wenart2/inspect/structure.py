@@ -16,7 +16,7 @@ from wenart2.inspect.extras import GATE_MIN, Sides, compare, measured
 
 HERE = Path(__file__).resolve().parent
 PROMPT = HERE / "prompt_structure.md"
-ROOF_SHOWN = ("form", "pitch", "top", "eaves", "ridge", "overhang", "parapet", "rise", "break", "break_in")
+ROOF_SHOWN = ("form", "pitch", "top", "eaves", "ridge", "overhang", "end_overhang", "parapet", "rise", "break", "break_in")
 
 
 def _load(path):
@@ -75,6 +75,8 @@ def _target(rec):
     for k in ONE:
         if k in rec:
             return k, None, rec[k]
+    if "opening" in rec:                                        # an opening is found by its storey and its id
+        return "opening", (rec["storey"], rec["opening"]), rec["values"]
     if "storey" in rec:
         return "storey", rec["storey"], {k: v for k, v in rec.items() if k != "storey"}
     k = next(k for k in ("extra", "plane", "flat") if k in rec)
@@ -84,6 +86,9 @@ def _target(rec):
 def _item(b, where, name):
     if where in ONE:
         return b.get(where)
+    if where == "opening":
+        st = next((s for s in b.get("storeys") or [] if s["name"] == name[0]), None)
+        return next((o for o in (st or {}).get("openings") or [] if o["id"] == name[1]), None)
     items = b.get("storeys") if where == "storey" else b.get("extras") if where == "extra" else (b.get("roof") or {}).get(where + "s")
     return next((x for x in items or [] if x.get("name" if where == "storey" else "id") == name), None)
 
@@ -94,6 +99,10 @@ def _without(brief, before, later):
     again, and a roof it made."""
     b = copy.deepcopy(brief)
     where, name, values = _target(before)
+    if "dropped" in before:                                     # an extra the fix took out comes back where it stood
+        if _item(b, "extra", name) is None:
+            b.setdefault("extras", []).insert(before["index"], copy.deepcopy(before["dropped"]))
+        return b
     x = _item(b, where, name)
     same = [_target(o)[2] for o in later if _target(o)[:2] == (where, name)]
     for k, v in values.items():

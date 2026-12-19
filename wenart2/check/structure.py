@@ -5,7 +5,9 @@ A fix is `{"id", "what", "name" (storey, extra, plane, flat), "set": {...}, "ev"
   storey   `height` and `level` of the storey with that name
   site     `ground_level` of the site
   build    the sizes the build uses everywhere (BUILD_KEYS) in brief["build"]
-  extra    some of EXTRA_KEYS of the brief's extra with that id
+  extra    some of EXTRA_KEYS of the brief's extra with that id; or `{"drop": true}`: the extra is not there, it leaves the brief
+  opening  `sill` and `height` (m above the floor) of the opening with that id (`name`) on the storey `storey`; set after
+           the facade matching, so it wins over what the elevations wrote
   plane    `low`, `high`, `pitch` of the roof plane with that id
   flat     `level` of the roof's flat part with that id
 The extras and the planes only exist once the check has made them: `apply_late` runs after that, `apply` before.
@@ -13,26 +15,28 @@ Both return what was there before, per fix key (the id; `s:<id>` for a section f
 that the gate (wenart2/inspect/structure.py) can take one fix back and measure the model without it."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
 
 from wenart2.check.roof import _conf, _ev, ceiling, plane_levels
 
-ROOF_NUMBERS = ("pitch", "top", "eaves", "overhang", "parapet", "rise", "break", "break_in")
+ROOF_NUMBERS = ("pitch", "top", "eaves", "overhang", "end_overhang", "parapet", "rise", "break", "break_in")
 ROOF_KEYS = ("form", "ridge") + ROOF_NUMBERS
 FORMS = ("flat", "terrace", "gable", "hip", "shed", "mansard", "barrel")
 RIDGES = ("x", "y")
 EXTRA_KINDS = ("hip", "gable", "lean_to")
 EXTRA_KEYS = ("kind", "z0", "z1")
 STOREY_KEYS = ("height", "level")
+OPENING_KEYS = ("sill", "height")
 PLANE_KEYS = ("low", "high", "pitch")
 FLAT_KEYS = ("level",)
 SITE_KEYS = ("ground_level",)
 BUILD_KEYS = ("slab", "sill", "head", "door_head", "guard", "roof_slab")
 BUILD_MAX = 3.0                      # m: a build size is a positive number below this
 FILES = (("structure.json", ""), ("section_fixes.json", "s:"))     # (file, prefix of its fixes' keys), in the order they are applied
-LATE = ("extra", "plane", "flat")    # kinds applied once the check has made the parts they fix
+LATE = ("extra", "plane", "flat", "opening")    # kinds applied once the check has made the parts they fix
 
 
 def _number(v):
@@ -62,11 +66,15 @@ def _bad(fix):
                 return f"ridge {v!r} is not x or y"
             if k in ROOF_NUMBERS and not _number(v):
                 return f"{k} {v!r} is not a number"
+            if k == "end_overhang" and v < 0:
+                return f"end_overhang {v!r} is below 0"
         return None
     if what == "storey":
         why = _keys(s, STOREY_KEYS, "storey")
         return why or (f"height {s['height']!r} is not a positive number" if "height" in s and s["height"] <= 0 else None)
     if what == "extra":
+        if "drop" in s:
+            return None if len(s) == 1 and s["drop"] is True else "`drop` is true and stands alone"
         for k, v in s.items():
             if k not in EXTRA_KEYS:
                 return f"unknown extra key {k!r}"
@@ -75,6 +83,11 @@ def _bad(fix):
             if k != "kind" and not _number(v):
                 return f"{k} {v!r} is not a number"
         return None
+    if what == "opening":
+        why = _keys(s, OPENING_KEYS, "opening")
+        if why is None and ("sill" in s and s["sill"] < 0 or "height" in s and s["height"] <= 0):
+            why = "sill is 0 or more and height above 0"
+        return why or (None if isinstance(fix.get("storey"), str) and isinstance(fix.get("name"), str) else "an opening fix needs `storey` and `name`")
     if what == "plane":
         why = _keys(s, PLANE_KEYS, "plane")
         return why or (f"pitch {s['pitch']!r} is not between 0 and 90 degrees" if "pitch" in s and not 0 < s["pitch"] < 90 else None)
@@ -105,18 +118,26 @@ def _named(items, fix, key="id"):
 
 
 def apply_late(brief, read_dir, replaced=()):
-    """(before, notes) for the fixes to the extras and the roof's planes and flats. Changes `brief` in place; call it once
-    `brief["extras"]` and `brief["roof"]["planes"]` are made. `before[key]` is `{"extra" | "plane" | "flat": <its id>,
-    "values": {key: old value}}`. `replaced`: ids of extras the roof's planes took over."""
+    """(before, notes) for the fixes to the extras, the roof's planes and flats, and the openings. Changes `brief` in place; call
+    it once `brief["extras"]`, `brief["roof"]["planes"]` are made and the facade matching has set the openings' heights.
+    `before[key]` is `{"extra" | "plane" | "flat" | "opening": <its id>, "values": {key: old value}}`; an opening's also has its
+    `storey`; a dropped extra's has the whole extra as `dropped` and its place in the list as `index`. `replaced`: ids of
+    extras the roof's planes took over."""
     before, notes = {}, []
     roof = brief.get("roof") or {}
     for key, fix in _fixes(read_dir, True):
         why, what = _bad(fix), fix["what"]
-        x = _named(brief.get("extras") if what == "extra" else roof.get(f"{what}s"), fix)
+        if why is None and what == "opening":
+            st = _named(brief.get("storeys"), {"name": fix.get("storey")}, "name")
+            x = _named((st or {}).get("openings"), fix)
+            if x is None:
+                why = f"no storey {fix.get('storey')!r}" if st is None else f"no opening with the id {fix.get('name')!r} on {st['name']!r}"
+        else:
+            x = _named(brief.get("extras") if what == "extra" else roof.get(f"{what}s"), fix) if why is None else None
         if why is None and x is None:
             why = (f"the extra {fix.get('name')!r} is replaced by the roof plan's planes" if what == "extra" and fix.get("name") in replaced
                    else f"no {what} with the id {fix.get('name')!r}")
-        if why is None and what == "extra":
+        if why is None and what == "extra" and "drop" not in fix["set"]:
             new = {**{k: x[k] for k in EXTRA_KEYS}, **fix["set"]}
             if new["z1"] <= new["z0"]:
                 why = f"z1 {new['z1']} is not above z0 {new['z0']}"
@@ -127,8 +148,20 @@ def apply_late(brief, read_dir, replaced=()):
         if why:
             notes.append(f"{key}: {why}; not applied")
             continue
-        before[key] = {what: x["id"], "values": {k: x.get(k) for k in fix["set"]}}
-        x.update(fix["set"])
+        if what == "extra" and "drop" in fix["set"]:
+            i = brief["extras"].index(x)
+            before[key] = {"extra": x["id"], "values": {}, "dropped": copy.deepcopy(x), "index": i}
+            del brief["extras"][i]
+            notes.append(f"{key}: the extra {x['id']} ({x['kind']}) is not there in the sections; taken out")
+        elif what == "opening":
+            before[key] = {"opening": x["id"], "storey": st["name"], "values": {k: x.get(k) for k in fix["set"]}}
+            x.update(fix["set"])
+            ev = x["ev"] = dict(x.get("ev") or {})
+            ev["text"] = (ev.get("text", "") + " | " if ev.get("text") else "") + f"section fix {key}: {', '.join(fix['set'])}"
+            x["by"] = "model"
+        else:
+            before[key] = {what: x["id"], "values": {k: x.get(k) for k in fix["set"]}}
+            x.update(fix["set"])
     return before, notes
 
 
