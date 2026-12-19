@@ -34,9 +34,9 @@ def after(argv, flag):
 class Fake:
     """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
 
-    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False, ground_sheets=False):
+    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False, ground_sheets=False, plan_sheets=False):
         self.root, self.sides, self.packets, self.roof_plan, self.section_sheets = Path(root), sides, list(packets), roof_plan, section_sheets
-        self.ground_sheets = ground_sheets
+        self.ground_sheets, self.plan_sheets = ground_sheets, plan_sheets
         self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
@@ -114,6 +114,10 @@ class Fake:
             put(Path(argv[argv.index("--out") + 1]) / "sections.json")
         elif argv[0] == "sections-job":
             put(Path(argv[argv.index("--out") + 1]), "sections job, answer: " + str(Path(argv[argv.index("--answer") + 1]).resolve()))
+        elif argv[0] == "plans":
+            put(Path(argv[argv.index("--out") + 1]) / "plans.json", json.dumps({"sheets": {"S1": {}} if self.plan_sheets else {}}))
+        elif argv[0] == "plans-job":
+            put(Path(argv[argv.index("--out") + 1]), "plans job, answer: " + str(Path(argv[argv.index("--answer") + 1]).resolve()))
         elif argv[0] == "structure-job":
             put(Path(argv[argv.index("--out") + 1]), "structure job, answer: " + str(Path(argv[argv.index("--answer") + 1]).resolve()))
         elif argv[0] == "drawn":
@@ -200,6 +204,9 @@ class Fake:
         if job.name == "roof.md":
             put(read / "roof_planes.json")
             return
+        if job.name == "plans.md":
+            put(read / "plan_look.json")
+            return
         if job.name in ("extras.md", "structure.md", "sections.md", "section_fixes.md", "ground.md"):
             put(read / job.name.replace(".md", ".json"))
             return
@@ -248,11 +255,11 @@ def pod_up(root):
 
 
 def steps(f):
-    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "roof-gate", "structure-job", "structure-gate", "sections", "sections-job", "sections-gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
+    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "roof-gate", "structure-job", "structure-gate", "sections", "sections-job", "sections-gate", "plans", "plans-job", "plans-merge", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
 
 
 def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
-    f = make("p1", sides=True)
+    f = make("p1", sides=True, plan_sheets=True)
     monkeypatch.setattr(run, "AI", f.ai)
     pod_up(tmp_path)
     assert go(tmp_path, "p1") == 0
@@ -260,14 +267,15 @@ def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
     first = lambda *k: s.index(k)                                              # noqa: E731
     order = [("ingest",), ("read",), ("ingest", "resheet"), ("check",), ("check", "packets"), ("check", "apply"), ("check", "overlay"),
              ("check", "apply-complete"), ("build",), ("inspect", "elevations"), ("inspect", "job"), ("inspect", "gate"), ("inspect", "structure-job"),
-             ("inspect", "structure-gate"), ("build",), ("inspect", "drawn"), ("rooms",), ("paint",)]
+             ("inspect", "structure-gate"), ("inspect", "plans"), ("inspect", "plans-job"), ("inspect", "plans-merge"), ("inspect", "gate"),
+             ("build",), ("inspect", "drawn"), ("rooms",), ("paint",)]
     pos, at = [], 0
     for k in order:
         at = s.index(k, at)
         pos.append(at)
         at += 1
     assert pos == sorted(set(pos))
-    assert [e[2] for e in f.events if e[:2] == ("AI", "inspector")] == ["extras.md", "structure.md", "pick_exterior.md", "pick_interior.md"]
+    assert [e[2] for e in f.events if e[:2] == ("AI", "inspector")] == ["extras.md", "structure.md", "plans.md", "pick_exterior.md", "pick_interior.md"]
     assert ("AI", "reader", "furniture.md") in f.events and f.kinds("pick-apply")
     assert {e[1] for e in f.events if e[0] == "AI"} == {"reader", "inspector"}
     assert len(f.calls("check", "packets")) == 2 and len(f.calls("paint")) == 2           # two rounds (the second finds none); outdoors and indoors
@@ -652,3 +660,40 @@ def test_a_set_without_site_section_or_elevation_sheets_passes_the_ground_stage(
     readers_only(f, monkeypatch)
     assert go(tmp_path, "p1", until="ground") == 0
     assert run.Project(tmp_path, "p1").stages["ground"]["note"] == "no site, section or elevation sheet"
+
+
+def test_the_plans_stage_waits_for_the_inspector_then_merges_gates_and_builds(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, plan_sheets=True)
+    readers_only(f, monkeypatch)
+    p = run.Project(tmp_path, "p1")
+    for name in ("extras", "structure"):
+        put(p.read / f"{name}.json")
+    assert go(tmp_path, "p1", until="plans") == run.EXIT_WAITING
+    st = run.Project(tmp_path, "p1").stages["plans"]["waiting_for"][0]
+    assert st["role"] == "inspector" and st["job"] == str(p.read / "jobs" / "plans.md") and st["outputs"] == [str(p.read / "plan_look.json")]
+    assert str((p.read / "plan_look.json").resolve()) in (p.read / "jobs" / "plans.md").read_text() and not f.calls("inspect", "plans-merge")
+    assert len(f.calls("inspect", "plans")) == 1
+    f.events.clear()
+    put(p.read / "plan_look.json")                                              # the inspector answers
+    assert go(tmp_path, "p1", until="plans") == 0
+    s = steps(f)
+    assert not f.calls("inspect", "plans-job")                                 # the job still holds (a new answer makes the check run again first)
+    at = s.index(("inspect", "plans-merge"))
+    assert s[at:] == [("inspect", "plans-merge"), ("check",), ("build",), ("inspect", "elevations"), ("inspect", "gate"), ("check",), ("build",),
+                      ("inspect", "elevations")]
+    assert f.calls("inspect", "plans-merge")[0][2] == str(p.read) and run.Project(tmp_path, "p1").stages["plans"]["state"] == "done"
+    assert run.STAGES.index("plans") == run.STAGES.index("section_fixes") + 1 == run.STAGES.index("furniture") - 1
+    f.events.clear()
+    assert go(tmp_path, "p1", until="plans", redo="plans") == 0                  # --redo plans: the model is new, cut again, merged again
+    s = steps(f)
+    assert s[0] == ("inspect", "plans") and ("inspect", "plans-merge") in s and ("inspect", "gate") in s and not f.calls("inspect", "plans-job")
+
+
+def test_a_set_without_a_plan_picture_passes_the_plans_stage(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    for name in ("extras", "structure"):
+        put(tmp_path / "out/p1/read" / f"{name}.json")
+    assert go(tmp_path, "p1", until="plans") == 0
+    assert "no plan sheet" in run.Project(tmp_path, "p1").stages["plans"]["note"]
+    assert f.calls("inspect", "plans") and not f.calls("inspect", "plans-job") and not f.calls("inspect", "plans-merge")

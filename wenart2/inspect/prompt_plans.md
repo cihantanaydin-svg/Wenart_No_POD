@@ -30,9 +30,29 @@ Write one line per difference. Do not write what agrees. Say for each:
   terrace, a guard), or "unsure".
 Order the lines by how much each changes the look of the building, the biggest first.
 
-Your whole answer is one JSON object and nothing else:
+Then the parts. A part is a solid the plan sheet draws as built and the model's cut does not have at all: a column or a
+post, a pier beside a window, an entrance canopy, a low wall round a landing or a terrace, a block of steps. Code builds
+each part as a box from its outline and its two levels, so a part needs:
+- `id` ("p1", "p2", ...), `kind`: "box", `sheet`: the plan sheet it is drawn on,
+- `cls`: what it is made of: "wall" (a column, a post, a pier, a low wall), "roof" (a canopy), "balcony" (a landing, a
+  raised floor outside), "stair" (a block of steps),
+- `outline`: 3 or more [x, y] points on that sheet, in its drawing units, round the part as drawn. A round column is an
+  outline of 8 points.
+- `z0` and `z1`: its bottom and top in metres against 0.00. Take them from the storey's level and height (the job lists
+  them), or from a level mark on the sheet. A canopy is its slab, 0.15 thick, under its mark (z1 the mark, z0 = z1 - 0.15).
+  A low wall: from the floor it stands on to its drawn or written height.
+- `what`: what it is, in a few words, and `conf`: 0.0 to 1.0.
+Never a part for something inside the outer walls, except columns. Never a part for furniture, cars, trees, planting,
+dimension lines or axis lines. A part the model has, but in the wrong shape, is a difference with cause "build", not a part.
+When the plan draws no such part, `parts` is an empty list.
+
+Your whole answer is one JSON object with the keys `differences`, `parts` and `agrees`, and nothing else:
 
     {"differences": [{"sheet": "s23", "storey": "ÇATI KAT", "where": "x 724160-724330, y 4487870-4489050",
                       "drawing": "an open terrace 1.5 m wide along the whole west side, TERAS 22 M2, a door and a window open onto it",
                       "model": "the steep roof slope covers it and a wall block closes its south end", "side": "outside", "cause": "build"}],
+     "parts": [{"id": "p1", "kind": "box", "cls": "wall", "sheet": "s16", "outline": [[724210, 4487850], [724240, 4487850],
+                [724240, 4487880], [724210, 4487880]], "z0": 0.0, "z1": 3.0, "what": "a square column 30 x 30 at the entrance", "conf": 0.8},
+               {"id": "p2", "kind": "box", "cls": "roof", "sheet": "s16", "outline": [[724180, 4487820], [724330, 4487820],
+                [724330, 4487880], [724180, 4487880]], "z0": 2.85, "z1": 3.0, "what": "the entrance canopy under +3.00", "conf": 0.6}],
      "agrees": ["s16: outline, all 16 openings and the four terraces"]}

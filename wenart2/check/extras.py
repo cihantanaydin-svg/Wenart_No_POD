@@ -1,7 +1,9 @@
 """The inspector's reading of extras (read/extras.json, in elevation coordinates) as plan solids (brief["extras"]).
 An item stands on the wall the elevation shows: its along range comes from the sheet x. Its depth comes from `depth` (its x range on
 a neighbouring elevation: both faces are then measured, no wall needed) or else from the wall's depth plus `out` and `back` (or a
-plain guess). Its outline is turned into the plan frame recipe.build maps with zero shift."""
+plain guess). Its outline is turned into the plan frame recipe.build maps with zero shift.
+An item with `"plan": true` (a part the plan look found, inspect/plan.py) is a box drawn on a plan sheet: its outline is in that
+sheet's drawing units and only moves by the stack shift of the storey whose plan the sheet is."""
 from __future__ import annotations
 
 import json
@@ -9,9 +11,11 @@ from pathlib import Path
 
 import numpy as np
 
+from wenart2.check.roof import _num, _plan_of, _ring, stack_shift
 from wenart2.inspect.mapping import SideMap
 
 BOX_BACK, LEAN_BACK, GABLE_MIN, POST_IN = 0.6, 1.5, 1.0, 0.1
+PLAN_CLASSES = ("wall", "roof", "balcony", "stair")      # what a part from a plan may be made of
 
 
 def _footprint(model, z0):
@@ -104,6 +108,31 @@ def _one(brief, report, it, model):
     return r, note
 
 
+def _from_plan(brief, it):
+    """(extra, None) of an item placed by its outline on a plan sheet, or (None, why)."""
+    id_, sheet = it.get("id"), it.get("sheet")
+    on = [s for s in sorted(brief.get("storeys", []), key=lambda s: s["level"]) if _plan_of(brief, s).get("sheet") == sheet]
+    if not on:
+        return None, f"{id_}: sheet {sheet} is the plan of no storey"
+    if (it.get("kind") or "box") != "box":
+        return None, f"{id_}: a part from a plan is a box, not {it.get('kind')}"
+    cls = it.get("cls") or "wall"
+    if cls not in PLAN_CLASSES:
+        return None, f"{id_}: class {cls} is not one of {', '.join(PLAN_CLASSES)}"
+    if not (_num(it.get("z0")) and _num(it.get("z1"))) or it["z1"] <= it["z0"]:
+        return None, f"{id_}: z1 must be above z0"
+    ring, why = _ring(it.get("outline"), stack_shift(brief, on[0]))
+    if ring is None:
+        return None, f"{id_}: {why}"
+    r = {"id": id_, "kind": "box", "outline": [[round(float(v), 3) for v in q] for q in ring], "z0": float(it["z0"]),
+         "z1": float(it["z1"]), "cls": cls, "plan": True}
+    for k in ("what", "sheet", "ev", "conf"):
+        if it.get(k) is not None:
+            r[k] = it[k]
+    r["by"] = it.get("by") or "model"
+    return r, None
+
+
 def convert(brief, check_facade_report, read_dir):
     """(extras, notes): the plan solids of read/extras.json. No file: nothing."""
     f = Path(read_dir) / "extras.json"
@@ -113,10 +142,10 @@ def convert(brief, check_facade_report, read_dir):
     if not items:
         return [], []
     from wenart2.build import recipe
-    model = recipe.build(brief)
+    model = recipe.build(brief) if any(not i.get("plan") for i in items) else None
     out, notes = [], []
     for it in items:
-        r, note = _one(brief, check_facade_report, it, model)
+        r, note = _from_plan(brief, it) if it.get("plan") else _one(brief, check_facade_report, it, model)
         if r:
             out.append(r)
         if note:

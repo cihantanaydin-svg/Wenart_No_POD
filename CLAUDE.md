@@ -57,7 +57,7 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2 status <p>                                             # one line per stage (out/<p>/run.json)
 
 Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, ground, model, roof, extras, structure, sections,
-section_fixes, furniture, views, room_words, paint, pick, sheets. A stage whose outputs are there is skipped; `--until STAGE` stops early; `--redo STAGE`
+section_fixes, plans, furniture, views, room_words, paint, pick, sheets. A stage whose outputs are there is skipped; `--until STAGE` stops early; `--redo STAGE`
 forgets a stage and the later ones. An AI stage is answered through the Claude API when `ANTHROPIC_API_KEY` is set (`wenart2/ai.py`, not yet
 run live). Without a key the runner prints the waiting job files (role, path) and exits 3; session subagents answer
 them and the same command goes on. Exit 4: painting needs a pod (`--pod` starts one and always takes it down; at most
@@ -83,6 +83,9 @@ The same by hand, stage by stage:
     python3 -m wenart2.inspect sections out/<p>/build out/<p>/check out/<p>/ingest --out out/<p>/inspect   # the model cut along each section line, over its sheet
     python3 -m wenart2.inspect sections-job out/<p>/check out/<p>/ingest out/<p>/inspect --out out/<p>/read/jobs/section_fixes.md   # answer: read/section_fixes.json
     python3 -m wenart2.check ... ; python3 -m wenart2.inspect sections-gate out/<p>/check out/<p>/ingest out/<p>/read   # fixes from the sections: applied, then measured
+    python3 -m wenart2.inspect plans out/<p>/build out/<p>/check out/<p>/ingest --out out/<p>/inspect   # the model cut through each storey, over its plan
+    python3 -m wenart2.inspect plans-job out/<p>/check out/<p>/ingest out/<p>/inspect --out out/<p>/read/jobs/plans.md   # answer: read/plan_look.json
+    python3 -m wenart2.inspect plans-merge out/<p>/read ; python3 -m wenart2.check ... ; python3 -m wenart2.inspect gate ...   # its parts as extras, then measured
     python3 -m wenart2.inspect drawn out/<p>/build out/<p>/check out/<p>/ingest      # views/<id>/lines_drawn.png: the elevations' lines through each camera
     python3 -m wenart2.paint.views out/<p>/build --brief out/<p>/check/brief.json --style "..." --seeds 3 --refine \
         --lines lines_drawn --check out/<p>/check --ingest out/<p>/ingest --words out/<p>/read/room_words.json --tag <name>

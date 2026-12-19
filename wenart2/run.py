@@ -13,12 +13,13 @@ again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3
 Painting uses the pod of the repository's out/pod.json (where scripts/pod.py keeps it, whatever --root is) when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
 Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, ground, model, roof, extras, structure, sections, section_fixes,
-furniture, views, room_words, paint, pick, sheets. ground: a reader gives the ground's level at points round the building (site plan, sections,
+plans, furniture, views, room_words, paint, pick, sheets. ground: a reader gives the ground's level at points round the building (site plan, sections,
 elevations), and the model stands on a sloped ground through them. roof: a reader writes each slope of the roof plan as a plane; the roof is built from them when the
 model then matches the elevations at least as well. structure: the inspector's fixes to the model's own roof and top storey, each kept only when the
 model then matches the elevations better. sections: a reader says where each section sheet cuts the plans, and the model is cut along
 each line and laid over its sheet. section_fixes: the inspector's fixes from those cuts (levels, heights, roof planes, sizes), each kept only
-when the model then matches the elevations and sections better. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
+when the model then matches the elevations and sections better. plans: the model is cut through each storey and laid over its plan
+sheet; the inspector names the solids the plans draw and the model lacks (columns, canopies, steps), and they go through the extras gate. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
 pick: every seed of a painted view is kept and an inspector says which one stays.
 """
 from __future__ import annotations
@@ -45,7 +46,7 @@ MODEL_FILES = ("blend", "glb")   # the 3D model a person can open: out/<p>/build
 INT_SEEDS = 3                 # pictures of one interior view for the inspector to pick from (the edit model is slow: 80 to 120 s each)
 
 STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "ground", "model", "roof", "extras", "structure",
-          "sections", "section_fixes", "furniture", "views", "room_words", "paint", "pick", "sheets"]
+          "sections", "section_fixes", "plans", "furniture", "views", "room_words", "paint", "pick", "sheets"]
 EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
 POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
 POD_FILE = lambda: POD_SCRIPT.parents[1] / "out" / "pod.json"      # noqa: E731 scripts/pod.py keeps its pod file here, whatever --root is
@@ -320,6 +321,26 @@ def s_section_fixes(p: Project) -> None:
     build_model(p)
 
 
+def s_plans(p: Project) -> None:
+    """The model cut through each storey against its plan sheet: the inspector's parts become extras, then the extras gate keeps the
+    ones that help."""
+    if not fresh(p.inspect / "plans.json", p.build / "prisms.json"):
+        ok(call("inspect", ["plans", p.build, p.check, p.ingest, "--out", p.inspect]), "wenart2.inspect plans")
+    if not json.loads((p.inspect / "plans.json").read_text(encoding="utf-8")).get("sheets"):
+        p.rec("plans")["note"] = "no plan sheet with a cut picture: nothing to look at"
+        return
+    job, answer = p.read / "jobs" / "plans.md", p.read / "plan_look.json"
+    if not job.is_file() or str(answer.resolve()) not in job.read_text(encoding="utf-8"):
+        ok(call("inspect", ["plans-job", p.check, p.ingest, p.inspect, "--out", job, "--answer", answer]), "wenart2.inspect plans-job")
+    need([(job, [answer], "inspector")])
+    ok(call("inspect", ["plans-merge", p.read]), "wenart2.inspect plans-merge")
+    run_check(p)
+    build_model(p)
+    ok(call("inspect", ["gate", p.check, p.ingest, p.read]), "wenart2.inspect gate")
+    run_check(p)
+    build_model(p)
+
+
 def s_furniture(p: Project) -> None:
     from wenart2.read import furniture
     chosen = rooms.choose_rooms(p.brief())
@@ -555,10 +576,10 @@ PROOF = {
     "room_words": lambda p: bool(p.cameras()) and not words_missing(p),
     "paint": lambda p: bool(p.cameras()) and not sum(paint_todo(p), []),
     "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
-}                      # a stage without a proof (resheet, second_look, whole_plan, ground, roof, extras, structure, sections, section_fixes, furniture, pick) is done when run.json says so
+}                      # a stage without a proof (resheet, second_look, whole_plan, ground, roof, extras, structure, sections, section_fixes, plans, furniture, pick) is done when run.json says so
 RUN = {"ingest": s_ingest, "read_set": s_read_set, "resheet": s_resheet, "read_sheets": s_read_sheets, "check": s_check,
        "second_look": s_second_look, "whole_plan": s_whole_plan, "ground": s_ground, "model": s_model, "roof": s_roof, "extras": s_extras, "structure": s_structure,
-       "sections": s_sections, "section_fixes": s_section_fixes, "furniture": s_furniture,
+       "sections": s_sections, "section_fixes": s_section_fixes, "plans": s_plans, "furniture": s_furniture,
        "views": s_views,
        "room_words": s_room_words, "sheets": s_sheets}
 
