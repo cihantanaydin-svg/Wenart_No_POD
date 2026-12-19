@@ -109,6 +109,9 @@ def sees_window(cam: dict, room: dict, windows: list[dict], margin: float = 0.92
 
 
 STAIR_CLEAR = 0.3     # m: a camera keeps this far from the steps of a stair in its room
+FURN_FLAT = 0.1       # m: a rug and the like are no hindrance
+FURN_CLEAR = 0.25     # m: a camera keeps this far from the footprint of a piece of furniture
+TALL_M, TALL_NEAR = 1.0, 0.6   # a piece taller than this, nearer than that on the side the camera looks to: no camera
 
 def _candidates(g):
     """Points inset INSET from each corner and each wall middle of the room polygon (less if the room is narrow)."""
@@ -123,6 +126,16 @@ def _candidates(g):
         c = list(part.exterior.coords)[:-1]
         pts += c + [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(c, c[1:] + c[:1])]
     return [p for p in pts if g.contains(Point(p))]
+
+
+def _tall_ahead(tall, c, t):
+    """True when a tall piece stands within TALL_NEAR of c on the side of the view c -> t."""
+    d = (t[0] - c[0], t[1] - c[1])
+    for poly in tall:
+        q = nearest_points(poly, Point(c))[0]
+        if q.distance(Point(c)) < TALL_NEAR and (q.x - c[0]) * d[0] + (q.y - c[1]) * d[1] > 0:
+            return True
+    return False
 
 
 def view_fan(g, pos, yaw, half=math.radians(45), n=41):
@@ -225,10 +238,15 @@ def interior_cameras(model: Model, spec: str, res=None) -> list[dict]:
     steps = [Polygon(q["ext"]).buffer(STAIR_CLEAR) for q in getattr(model, "prisms", [])   # no camera on or in a flight of stairs
              if q.get("cls") == "stair" and q.get("ext") and q["z1"] > room["z"] and q["z0"] < room["z"] + room["height"]]
     spots = [c for c in _candidates(g) if not any(st.contains(Point(c)) for st in steps)]
+    pieces = [f for f in getattr(model, "furniture", []) if f["storey"] == room["storey"] and f["top"] - room["z"] > FURN_FLAT]
+    spots = [c for c in spots if not any(f["polygon"].buffer(FURN_CLEAR).contains(Point(c)) for f in pieces)] or spots
+    tall = [f["polygon"] for f in pieces if f["top"] - room["z"] > TALL_M]
     for c in spots or _candidates(g):
         far = max(corners, key=lambda q: math.dist(q, c))
         for t in [centre.coords[0], far] + [o["mid"] for o in glazing]:
             if math.dist(t, c) < 0.3:
+                continue
+            if _tall_ahead(tall, c, t):
                 continue
             cam = make("x", c, t)
             cam["score"] = score_view(room, glazing, cam)

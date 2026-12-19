@@ -678,3 +678,128 @@ def test_no_extras_changes_nothing(brief):
         b["extras"] = e
         assert [sig(p) for p in recipe.build(b).prisms] == plain
     assert not any(p["storey"] == "extras" for p in recipe.build(brief).prisms)
+
+
+# ---------------------------------------------------------------- furniture
+
+def item(kind, x0, y0, x1, y1, id_="f1", **kw):   # drawing units: 100 = 1 m; the salon of ZEMİN KAT is 25..600 x 25..775
+    return {"id": id_, "storey": "ZEMİN KAT", "room": "salon", "kind": kind,
+            "outline": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], **kw}
+
+
+def furn(brief, *items, check=True):
+    b = copy.deepcopy(brief)
+    b["furniture"] = list(items)
+    if check:
+        validate(b)   # a brief the schema refuses can still reach the build: the bad-item test turns this off
+    return recipe.build(b)
+
+
+def levels(m, id_="f1"):
+    """{part: (z0 - floor, z1 - floor)} of the item's prisms, in metres"""
+    return {p["id"].split(":")[2]: (round(p["z0"], 3), round(p["z1"], 3)) for p in m.prisms if p["id"].startswith(f"furn:{id_}:")}
+
+
+def test_class_is_in_the_pass_index():
+    from wenart2.build.classes import CLASSES, MASK_COLOURS, PASS_INDEX
+    assert "furniture" in CLASSES and MASK_COLOURS["furniture"] == (150, 60, 200)
+    assert len(set(PASS_INDEX.values())) == len(CLASSES) and PASS_INDEX["ground"] == 11   # the old indices did not move
+
+
+@pytest.mark.parametrize("kind, want", [
+    ("sofa", {"seat": (0, 0.42), "back": (0.42, 0.85), "arm_l": (0.42, 0.62), "arm_r": (0.42, 0.62)}),
+    ("armchair", {"seat": (0, 0.42), "back": (0.42, 0.85), "arm_l": (0.42, 0.62), "arm_r": (0.42, 0.62)}),
+    ("chair", {"seat": (0.41, 0.46), "leg0": (0, 0.41), "leg3": (0, 0.41), "back": (0.46, 0.90)}),
+    ("stool", {"seat": (0.41, 0.46), "leg0": (0, 0.41), "leg3": (0, 0.41)}),
+    ("table", {"top": (0.71, 0.75), "leg0": (0, 0.71), "leg3": (0, 0.71)}),
+    ("coffee_table", {"top": (0.36, 0.40), "leg0": (0, 0.36), "leg3": (0, 0.36)}),
+    ("bed", {"box": (0, 0.5), "headboard": (0.5, 1.0)}),
+    ("wardrobe", {"box": (0, 2.2)}), ("cabinet", {"box": (0, 0.9)}), ("counter", {"box": (0, 0.9)}),
+    ("tv_unit", {"box": (0, 0.5)}), ("other", {"box": (0, 0.45)}), ("rug", {"box": (0, 0.012)}),
+    ("plant", {"pot": (0, 0.4), "leaves": (0.4, 1.3)}),
+])
+def test_furniture_parts_and_levels(brief, kind, want):
+    m = furn(brief, item(kind, 200, 300, 400, 380))
+    got = levels(m)
+    assert {k: got[k] for k in want} == pytest.approx(want) and set(got) == set(want) | {k for k in got if k.startswith("leg")}
+    assert all(p["cls"] == "furniture" and p["storey"] == "ZEMİN KAT" and not p["inferred"] for p in m.prisms if p["id"].startswith("furn:f1:"))
+    assert m.furniture[0]["kind"] == kind and m.furniture[0]["top"] == pytest.approx(max(z1 for _, z1 in want.values()))
+
+
+def test_furniture_stands_on_its_storeys_level_and_takes_the_plan_transform(brief):
+    m = furn(brief, {**item("cabinet", 100, 100, 300, 160), "storey": "1. KAT", "room": "yatak"})
+    p = next(p for p in m.prisms if p["id"] == "furn:f1:box")
+    assert (p["z0"], p["z1"]) == pytest.approx((3.0, 3.9)) and p["storey"] == "1. KAT"
+    assert p["polygon"].bounds == pytest.approx((1.0 - 5.0, 1.0 - 4.0, 3.0 - 5.0, 1.6 - 4.0))   # unit_m 0.01, the building's centre as origin
+
+
+def sofa_parts(m):
+    return {p["id"].split(":")[2]: p["polygon"] for p in m.prisms if p["id"].startswith("furn:f1:")}
+
+
+@pytest.mark.parametrize("back", [(0, 1), (0, -1)])
+def test_back_follows_the_back_vector(brief, back):
+    m = furn(brief, item("sofa", 200, 300, 400, 380, back=list(back)))
+    parts = sofa_parts(m)
+    cy = parts["seat"].centroid.y
+    assert (parts["back"].centroid.y - cy) * back[1] > 0.25 and parts["back"].area == pytest.approx(0.18 * 2.0)
+    assert parts["arm_l"].area == pytest.approx(0.14 * 0.8)
+
+
+def test_back_across_the_short_side_when_the_vector_says_so(brief):
+    parts = sofa_parts(furn(brief, item("sofa", 200, 300, 400, 380, back=[1, 0])))
+    assert parts["back"].bounds[2] == pytest.approx(parts["seat"].bounds[2]) and parts["back"].area == pytest.approx(0.18 * 0.8)
+
+
+def test_without_back_a_sofa_stands_against_the_nearest_wall(brief):
+    # the salon's wall is at x = 0.25 m: a long side along it, the back there
+    m = furn(brief, item("sofa", 40, 300, 120, 500))
+    parts = sofa_parts(m)
+    assert parts["back"].centroid.x < parts["seat"].centroid.x - 0.25
+    m = furn(brief, item("sofa", 500, 300, 585, 500))   # near the east wall
+    assert sofa_parts(m)["back"].centroid.x > sofa_parts(m)["seat"].centroid.x + 0.25
+
+
+def test_a_chair_turns_its_back_away_from_the_table(brief):
+    table = item("table", 300, 300, 400, 400, id_="t")
+    for x0, sign in ((150, -1), (450, 1)):   # a chair west and east of the table
+        m = furn(brief, item("chair", x0, 330, x0 + 45, 375, id_="c"), table)
+        parts = {p["id"].split(":")[2]: p["polygon"] for p in m.prisms if p["id"].startswith("furn:c:")}
+        assert (parts["back"].centroid.x - parts["seat"].centroid.x) * (-sign) < 0 and abs(parts["back"].centroid.x - parts["seat"].centroid.x) > 0.15
+    assert levels(furn(brief, item("chair", 150, 330, 195, 375)))["back"] == (0.46, 0.90)   # no table: any side
+
+
+def test_round_table_is_a_circle_on_one_leg(brief):
+    m = furn(brief, item("table", 300, 300, 400, 400, round=True))
+    got = {p["id"].split(":")[2]: p["polygon"] for p in m.prisms if p["id"].startswith("furn:f1:")}
+    assert set(got) == {"top", "leg0"}
+    assert got["top"].area == pytest.approx(3.14159 * 0.25, rel=0.03) and got["leg0"].area == pytest.approx(0.12 * 0.12)
+    assert got["top"].bounds[2] - got["top"].bounds[0] == pytest.approx(1.0, rel=0.02)
+    square = furn(brief, item("table", 300, 300, 400, 400))
+    assert max(p["polygon"].area for p in square.prisms if p["id"].startswith("furn:f1:")) == pytest.approx(1.0)
+
+
+def test_plant_pot_and_leaves(brief):
+    m = furn(brief, item("plant", 300, 300, 380, 360))   # 0.8 x 0.6 m
+    got = {p["id"].split(":")[2]: p["polygon"] for p in m.prisms if p["id"].startswith("furn:f1:")}
+    assert got["pot"].area == pytest.approx(3.14159 * 0.2 ** 2, rel=0.05) and got["leaves"].area == pytest.approx(3.14159 * 0.3 ** 2, rel=0.05)
+
+
+def test_bad_furniture_is_left_out_with_a_note(brief):
+    bad = [{**item("sofa", 0, 0, 1, 1, id_="few"), "outline": [[100, 100], [200, 100]]},
+           item("sofa", 100, 100, 200, 100, id_="flat"),
+           {**item("sofa", 100, 100, 200, 200, id_="nostorey"), "storey": "ATTIC"}]
+    m = furn(brief, *bad, item("sofa", 200, 300, 400, 380, id_="ok"), check=False)
+    assert [f["id"] for f in m.furniture] == ["ok"] and not any(p["id"].startswith(("furn:few", "furn:flat", "furn:nostorey")) for p in m.prisms)
+    assert [n for n in m.notes if n.startswith("furniture left out")] == [
+        "furniture left out: few: fewer than 3 outline points", "furniture left out: flat: outline has no area",
+        "furniture left out: nostorey: a storey the brief does not have"]
+
+
+def test_the_build_without_furniture_is_unchanged(brief):
+    assert not any(p["cls"] == "furniture" for p in recipe.build(brief).prisms) and recipe.build(brief).furniture == []
+
+
+def test_furniture_goes_to_json_for_blender(brief):
+    js = recipe.to_json(furn(brief, item("table", 300, 300, 400, 400)).prisms)
+    assert any(p["cls"] == "furniture" and len(p["ext"]) >= 4 for p in js)

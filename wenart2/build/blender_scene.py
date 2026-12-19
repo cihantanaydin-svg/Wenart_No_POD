@@ -8,7 +8,7 @@ from mathutils import Vector, geometry
 
 from wenart2.build.classes import CLASSES, PASS_INDEX  # noqa: E402
 GREY = {"wall": 0.80, "floor": 0.55, "ceiling": 0.85, "roof": 0.45, "glass": 0.50, "frame": 0.30, "door": 0.50,
-        "balcony": 0.70, "railing": 0.35, "stair": 0.65, "ground": 0.35}
+        "balcony": 0.70, "railing": 0.35, "stair": 0.65, "ground": 0.35, "furniture": 0.60}
 
 
 def _z(spec, v):
