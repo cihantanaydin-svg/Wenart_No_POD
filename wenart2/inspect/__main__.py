@@ -74,6 +74,11 @@ def main(argv=None):
     xg = sub.add_parser("sections-gate", help="drop the fixes from the sections that do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         xg.add_argument(n)
+    lj = sub.add_parser("plans-job", help="the inspector's job: the model cut level through each storey, against the plan sheets")
+    for n in ("check_dir", "ingest_dir", "inspect_dir"):
+        lj.add_argument(n)
+    lj.add_argument("--out", required=True)
+    lj.add_argument("--answer", help="where the answer goes (default: plan_look.json beside the job's folder)")
     rg = sub.add_parser("roof-gate", help="drop the roof plan's planes when they do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         rg.add_argument(n)
@@ -124,6 +129,14 @@ def main(argv=None):
         text = section_fixes.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent.parent / "section_fixes.json")
         out.write_text(text, encoding="utf-8")
         print(f"wrote {out.resolve()} ({len(text.splitlines())} lines)")
+        return 0
+    if a.cmd == "plans-job":
+        from pathlib import Path
+        from wenart2.inspect import plan
+        out = Path(a.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(plan.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent.parent / "plan_look.json"), encoding="utf-8")
+        print(f"wrote {out.resolve()}")
         return 0
     if a.cmd == "sections-gate":
         from wenart2.inspect import section_fixes

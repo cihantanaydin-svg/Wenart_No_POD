@@ -139,3 +139,37 @@ def test_a_storey_that_is_like_another_shares_its_picture(house, tmp_path):
     got = pl.plan_storeys(b, write_ingest(tmp_path, np.zeros((0, 4))))
     assert [(s["name"], sid, same) for s, sid, same in got] == [("ZEMİN KAT", "S1", ["1. KAT"])]
     assert pl.plan_storeys(b, tmp_path / "nowhere") == []                  # no files: no picture
+
+
+def test_an_opening_the_cut_plane_misses_is_marked_where_it_stands(house):
+    brief, model, prisms = house
+    st = brief["storeys"][0]
+    fr = pl.frame_of(brief, st, prisms, pl.PlanMap(brief, st, model.origin))
+    ids = {p["id"] for p in prisms if p["storey"] == st["name"] and p["cls"] == "glass"}
+    assert ids
+    low = pl.top_view(prisms, 1.2, fr, st["name"])                         # the usual cut: through the windows and the door
+    high = pl.top_view(prisms, 2.6, fr, st["name"])                        # above every head: all of them are marked
+    assert high["off"].sum() > low["off"].sum() and high["off"].any()
+    assert (high["rgb"][high["off"]] == pl.OFF_CUT).all()
+    assert (low["cut"] == pl.top_view(prisms, 1.2, fr)["cut"]).all()       # the numbers' masks do not change
+    assert not pl.top_view(prisms, 1.2, fr)["off"].any()
+
+
+def test_the_job_names_every_plan_sheet_with_its_pictures_and_shares(house, tmp_path):
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    ingest = write_ingest(tmp_path, wall_lines(prisms, pm))
+    Image.new("RGB", (8, 8)).save(ingest / "S1.png")
+    (ingest / "S1_tiles").mkdir()
+    (ingest / "S1.json").write_text("{}", encoding="utf-8")
+    for d in ("check", "build", "read/jobs"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "check" / "brief.json").write_text(json.dumps(brief), encoding="utf-8")
+    (tmp_path / "build" / "prisms.json").write_text(json.dumps(prisms), encoding="utf-8")
+    assert cli.main(["plans", str(tmp_path / "build"), str(tmp_path / "check"), str(ingest), "--out", str(tmp_path / "ins")]) == 0
+    job = tmp_path / "read" / "jobs" / "plans.md"
+    assert cli.main(["plans-job", str(tmp_path / "check"), str(ingest), str(tmp_path / "ins"), "--out", str(job)]) == 0
+    text = job.read_text(encoding="utf-8")
+    assert "### S1  (storey ZEMİN KAT, cut at level 1.2; the storeys 1. KAT share this plan)" in text
+    assert "S1_plan_overlay.png" in text and "prompt_plans.md" in text and str(tmp_path / "read" / "plan_look.json") in text
+    assert "share of the model's cut wall area on a drawn line: 0." in text

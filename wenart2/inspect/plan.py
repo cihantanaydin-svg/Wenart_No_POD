@@ -40,6 +40,8 @@ BELOW = {"wall": (232, 232, 232), "ceiling": (232, 232, 232), "floor": (212, 212
          "door": (215, 190, 150), "roof": (240, 150, 150), "ground": (205, 230, 200)}
 DARK_WHEN_CUT = {"wall", "ceiling", "floor", "balcony", "roof"}    # other classes keep their colour in the cut
 LEFT_OUT = {"furniture"}
+OFF_CUT = (40, 90, 220)  # an opening of the storey that the cut plane misses (a high sill, a window on a landing), drawn where it stands
+PROMPT = Path(__file__).resolve().parent / "prompt_plans.md"
 CLASSES = sorted(BELOW)
 
 
@@ -134,10 +136,27 @@ def _spans(p, fr):
     return box, mask, p["z0"], p["z1"]
 
 
-def top_view(prisms, cut, fr: el.Frame):
+def _off_cut(prisms, cut, fr, storey):
+    """Mask of the storey's openings (their frames and glass) that the cut plane does not go through."""
+    span, off = {}, np.zeros((fr.h, fr.w), bool)
+    mine = [p for p in prisms if p["storey"] == storey and p["cls"] in ("frame", "glass")]
+    for p in mine:
+        a = span.setdefault(p["id"], [p["z0"], p["z1"]])
+        a[0], a[1] = min(a[0], p["z0"]), max(a[1], p["z1"])
+    for p in mine:
+        if span[p["id"]][0] < cut - EPS and span[p["id"]][1] > cut + EPS:
+            continue
+        s = _spans(p, fr)
+        if s is not None:
+            (i0, j0, i1, j1), mask = s[0], s[1]
+            off[j0:j1, i0:i1] |= mask
+    return off
+
+
+def top_view(prisms, cut, fr: el.Frame, storey=None):
     """The model below the level `cut`, seen from above. Per pixel the prism whose top is highest below the cut; a pixel is cut
-    where that prism goes on up through the cut. -> dict(idx (prism index or -1), cut (bool), top (m), cls (index or -1),
-    key, rgb, edges)."""
+    where that prism goes on up through the cut. With `storey`, that storey's openings the cut misses are marked (OFF_CUT) in
+    the picture only. -> dict(idx (prism index or -1), cut (bool), top (m), cls (index or -1), key, rgb, edges, off)."""
     H, W = fr.h, fr.w
     top = np.full((H, W), -np.inf, np.float32)
     idx = np.full((H, W), -1, np.int32)
@@ -166,13 +185,15 @@ def top_view(prisms, cut, fr: el.Frame):
         rgb[cls == ci] = BELOW[name]
         if name in DARK_WHEN_CUT:
             rgb[(cls == ci) & cutf] = CUT_DARK
+    off = _off_cut(prisms, cut, fr, storey) if storey is not None else np.zeros((H, W), bool)
+    rgb[off] = OFF_CUT
     edges = np.zeros((H, W), bool)
     for dy, dx in ((0, 1), (1, 0)):
         a, b = key[: H - dy, : W - dx], key[dy:, dx:]
         ta, tb = top[: H - dy, : W - dx], top[dy:, dx:]
         jump = have[: H - dy, : W - dx] & have[dy:, dx:] & (np.abs(np.nan_to_num(ta, neginf=0) - np.nan_to_num(tb, neginf=0)) > el.JUMP_M)
         edges[: H - dy, : W - dx] |= (a != b) | jump
-    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges}
+    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges, "off": off}
 
 
 # ---------------------------------------------------------------- the numbers
@@ -234,7 +255,7 @@ def process_storey(brief, prisms, ingest_dir, storey, sheet, same, out_dir, orig
     cut = float(storey["level"]) + CUT_M
     fr = frame_of(brief, storey, prisms, pm)
     segs = sheet_lines(ingest_dir, brief, sheet, pm)
-    view = top_view(prisms, cut, fr)
+    view = top_view(prisms, cut, fr, storey["name"])
     if not view["cut"].any():
         raise PlanError("the cut plane meets nothing of the model")
     dist = drawn_distance(segs, fr)
@@ -242,6 +263,7 @@ def process_storey(brief, prisms, ingest_dir, storey, sheet, same, out_dir, orig
     model[view["edges"]] = BLACK
     overlay = (view["rgb"].astype(np.float32) * 0.5 + 127.5).astype(np.uint8)
     overlay[view["edges"]] = el.ORANGE
+    overlay[view["off"]] = OFF_CUT
     el.draw_lines(overlay, segs, fr, el.BLUE)
     drawing = np.full((fr.h, fr.w, 3), 255, np.uint8)
     el.draw_lines(drawing, segs, fr, el.GREY)
@@ -270,3 +292,30 @@ def run(build_dir, check_dir, ingest_dir, out_dir):
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "plans.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
     return res
+
+
+# ---------------------------------------------------------------- the inspector's job
+
+def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
+    """The job file of the plan look: per plan sheet the cut pictures (`inspect plans` wrote them), the sheet's own files and
+    the two shares."""
+    brief = json.loads((Path(check_dir) / "brief.json").read_text(encoding="utf-8"))
+    ins = Path(inspect_dir).resolve()
+    res = json.loads((ins / "plans.json").read_text(encoding="utf-8"))
+    sheets, blocks = {s["id"]: s for s in brief["sheets"]}, []
+    for sid, r in res["sheets"].items():
+        f = sheet_files(ingest_dir, sid, sheets[sid].get("region"))
+        also = f"; the storeys {', '.join(r['also_for'])} share this plan" if r.get("also_for") else ""
+        blocks.append("\n".join([
+            f"### {sid}  (storey {r['storey']}, cut at level {r['cut_level_m']}{also})",
+            f"- overlay: {ins / (sid + '_plan_overlay.png')}", f"- the model's cut alone: {ins / (sid + '_plan_model.png')}",
+            f"- the drawing alone: {ins / (sid + '_plan_drawing.png')}", f"- the sheet's own picture: {f.png.resolve()}",
+            f"- zoom tiles in {f.tiles.resolve()}/ (the ticks on their margins are drawing units)",
+            f"- texts, dimensions: {f.json.resolve()}",
+            f"- share of the model's cut wall area on a drawn line: {r['cut_wall_on_line']}; "
+            f"share of the model's outer outline on a drawn line: {r['outline_on_line']}"]))
+    body = "\n\n".join(blocks) if blocks else "No plan sheet has a cut picture: answer `{\"differences\": [], \"agrees\": []}`."
+    return (f"# Job plans: the model cut through each storey, against the plan sheets, project {Path(ingest_dir).resolve().parent.name}\n\n"
+            "Do this one job, then stop. Do not read other files than the ones named here.\n\n"
+            f"## Read first\n1. {PROMPT}\n\n## Plan sheets\n\n{body}\n\n"
+            f"## Answer\nYour whole answer is one JSON object and nothing else, as the prompt says. The caller saves it as {Path(answer).resolve()}.\n")
