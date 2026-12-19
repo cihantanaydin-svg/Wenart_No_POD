@@ -1025,10 +1025,10 @@ def test_a_window_in_a_gable_end_needs_no_dormer(brief):
     assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W9" for p in m.prisms)
 
 
-def in_slope(b, rooms=None):
+def in_slope(b, rooms=None, **shape):
     """W2 drawn 0.8 m inside the outline (its wall line is y = 12.5, the outline y = 0), in the roof slope, high in the room."""
     w2 = next(o for o in b["storeys"][1]["openings"] if o["id"] == "W2")
-    w2.update(at=[[350, 80], [470, 80]], sill=1.9, height=0.8, **({"rooms": rooms} if rooms else {}))
+    w2.update(at=[[350, 80], [470, 80]], sill=1.9, height=0.8, **({"rooms": rooms} if rooms else {}), **shape)
     validate(b)
     return b
 
@@ -1043,24 +1043,57 @@ def test_a_window_drawn_in_the_roof_slope_gets_a_dormer_where_it_is_drawn(brief,
     ids = {p["id"] for p in m.prisms if ":dormer" in p["id"]}
     assert ids == {f"1. KAT:dormer0:{k}" for k in ("front", "cheek_l", "cheek_r", "roof")}
     front = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:front"]
-    for p in front:                                          # on the opening's own line, from the roof's underside up to its head
-        y0, y1 = p["polygon"].bounds[1::2]
-        assert y0 >= -3.2 - recipe.CUT_HALF_DEPTH - 1e-6 and y1 <= -3.2 + recipe.CUT_HALF_DEPTH + 1e-6
-        assert p["z1"] <= w2["z1"] + 1e-6 and p["z0"] >= 3.0 - 1e-6
-    assert max(p["z1"] for p in front) == pytest.approx(w2["z1"])
     x, zmid = w2["mid"][0], (w2["z0"] + w2["z1"]) / 2
-    assert not solid_at(m, "wall", (x, -3.2), zmid) and solid_at(m, "wall", (x + 0.75, -3.2), zmid)   # the hole, and wall beside it
+    for p in front:                                          # on the opening's own line, as wide as it, from the roof's underside to its sill
+        x0, y0, x1, y1 = p["polygon"].bounds
+        assert y0 >= -3.2 - recipe.CUT_HALF_DEPTH - 1e-6 and y1 <= -3.2 + recipe.CUT_HALF_DEPTH + 1e-6
+        assert x0 >= x - 0.6 - 1e-6 and x1 <= x + 0.6 + 1e-6
+        assert p["z1"] <= w2["z0"] + 1e-6 and p["z0"] >= 3.0 - 1e-6
+    assert not solid_at(m, "wall", (x, -3.2), zmid) and not solid_at(m, "wall", (x + 0.75, -3.2), zmid)   # the hole, no wall beside it
     assert solid_at(m, "wall", (x, -3.2), w2["z0"] - 0.02)                                          # under the sill, above the roof
     assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W2" for p in m.prisms)
     for k in ("cheek_l", "cheek_r"):                         # the cheeks run back into the slope, away from the eaves
         c = [p for p in m.prisms if p["id"] == f"1. KAT:dormer0:{k}"]
         assert c and all(p["polygon"].bounds[1] >= -3.2 - 1e-6 and p["polygon"].bounds[3] < 0.0 for p in c)
-    (slab,) = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:roof"]
+    (slab,) = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:roof"]    # a flat lid as wide as the window, no overhang
     assert (slab["z0"], slab["z1"]) == pytest.approx((w2["z1"], w2["z1"] + recipe.DORMER_ROOF))
+    assert slab["polygon"].bounds[0] == pytest.approx(x - 0.6) and slab["polygon"].bounds[2] == pytest.approx(x + 0.6)
+    assert slab["polygon"].bounds[1] == pytest.approx(-3.2 - recipe.CUT_HALF_DEPTH)
     main = [p for p in m.prisms if p["cls"] == "roof" and p["id"].startswith("roof:")]
     over = lambda pt: any(p["polygon"].contains(Point(pt)) for p in main)   # noqa: E731
     assert over((x, -3.75)) and over((x, -4.2))              # the slope stays between the dormer and the eaves
     assert not over((x, -3.2)) and not over((x, -2.6))       # and is open over the dormer
+
+
+@pytest.mark.parametrize("planes", [False, True])
+def test_a_pointed_window_in_the_roof_slope_gets_a_gabled_dormer(brief, planes):
+    b = attic(brief, "gable")
+    b = in_slope(with_planes(b, gable_planes(low=4.0, high=6.6)) if planes else b, shape="pointed_arch", arch_rise=0.7)
+    next(o for o in b["storeys"][1]["openings"] if o["id"] == "W2")["height"] = 0.85   # apex at the ceiling
+    m = recipe.build(b)
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    x, apex, spring = w2["mid"][0], w2["z1"], w2["z1"] - 0.7
+    assert apex == pytest.approx(m.storeys[-1]["z1"])
+    dorm = [p for p in m.prisms if ":dormer0" in p["id"]]
+    cheeks = {"cheek_l", "cheek_r"} if planes else set()     # the gable's slope is above the springing line behind the front
+    assert {p["id"].split(":")[-1] for p in dorm} == {"front", "roof_l", "roof_r"} | cheeks   # no flat lid
+    for p in dorm:                                           # no wider than the window
+        x0, _, x1, _ = p["polygon"].bounds
+        assert x0 >= x - 0.6 - 1e-6 and x1 <= x + 0.6 + 1e-6
+    assert all(p["z1"] <= spring + 1e-6 for p in dorm if ":cheek" in p["id"])    # the cheeks end at the springing line
+    assert all(p["z1"] <= w2["z0"] + 1e-6 for p in dorm if p["id"].endswith(":front"))   # nothing of the front over the head
+    for side, sgn in (("l", -1), ("r", 1)):                  # each face rises towards the apex and runs back level
+        faces = [p for p in dorm if p["id"].endswith(f":roof_{side}")]
+        assert faces and all(p["cls"] == "roof" and "z0_plane" in p for p in faces)
+        assert all(sgn * p["z0_plane"][1] < 0 and p["z0_plane"][2] == pytest.approx(0.0) for p in faces)
+        assert min(p["polygon"].bounds[1] for p in faces) == pytest.approx(-3.2 + recipe.FRAME_HALF_DEPTH)   # behind the frame
+        assert max(p["polygon"].bounds[3] for p in faces) > -3.2 + 0.5
+    top = max(recipe.z_at(p, x, -3.0)[1] for p in dorm if p["polygon"].buffer(1e-6).contains(Point(x, -3.0)) and ":roof" in p["id"])
+    assert top == pytest.approx(apex, abs=0.01)              # the faces' top on the window's head: the ridge at the apex
+    assert recipe.z_at(next(p for p in dorm if p["id"].endswith(":roof_l")), x - 0.6, -3.0)[1] == pytest.approx(spring, abs=0.01)
+    main = [p for p in m.prisms if p["cls"] == "roof" and p["id"].startswith("roof:")]
+    over = lambda pt: any(p["polygon"].contains(Point(pt)) for p in main)   # noqa: E731
+    assert over((x, -3.75)) and not over((x, -3.0))          # the slope stays in front of it and is open over it
 
 
 def test_a_window_between_two_rooms_inside_the_outline_gets_no_dormer(brief):

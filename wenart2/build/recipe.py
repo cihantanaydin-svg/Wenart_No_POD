@@ -635,7 +635,7 @@ def _opening(o, P, level, zt, zmax, storey, height):
             add("glass", mid, w / 2 - fw, GLASS_HALF_DEPTH, z0 + (fw if kind == "window" else 0.0), z1 - fw)
     else:
         lo, hi = _profile(shape, w, z0, z1, o.get("arch_rise"))
-        cut["z0"], cut["z1"] = min(z for _, z in lo), max(z for _, z in hi)
+        cut["z0"], cut["z1"], cut["head"] = min(z for _, z in lo), max(z for _, z in hi), hi
         zlo, zhi = cut["z0"], cut["z1"]
         # wall left standing in the cut box: above the upper edge, and below the lower edge (round openings)
         for edge, top in ((hi, True), (lo, False)):
@@ -864,7 +864,7 @@ def _dormers(surf, src, fp, zt, walls=None):
                 n = (dy, -dx)
         elif fp.contains(back) and not fp.contains(ahead):
             n = (dy, -dx)
-        t0, t1 = _front(surf, rec, None if slope else walls)
+        t0, t1 = (-w / 2, w / 2) if slope else _front(surf, rec, walls)   # in the slope: as wide as the window
         mid = (mx + dx * (t0 + t1) / 2, my + dy * (t0 + t1) / 2)
         res.append({"k": len(res), "mid": mid, "d": rec["dir"], "n": n, "w": t1 - t0, "top": min(c["z1"] + DORMER_HEAD, zt),
                     "ext": _rect(mid, rec["dir"], (t1 - t0) / 2, CUT_HALF_DEPTH), "slope": slope, "cut": c})
@@ -873,7 +873,7 @@ def _dormers(surf, src, fp, zt, walls=None):
 
 def _slope_front(out, dm, surf, level, storey):
     """The front of a dormer in the roof slope: on the opening's line, from the roof's underside (never below the floor) up
-    to the dormer's top, with the opening cut in it."""
+    to the dormer's top, with the opening cut in it. Over a window with a curved or pointed head the front ends at its head."""
     c, top, fid = dm["cut"], dm["top"], f"{storey}:dormer{dm['k']}:front"
     for region, pl in surf.under_regions:
         strip = dm["ext"].intersection(region)
@@ -882,8 +882,34 @@ def _slope_front(out, dm, surf, level, storey):
         for g, z1 in ((strip.difference(c["rect"]), top), (strip.intersection(c["rect"]), c["z0"])):   # beside it; under its sill
             _add(out, "wall", _half(g, pl, level, False), level, z1, storey, fid)
             _add_sloped(out, "wall", _half(_half(g, pl, level, True), pl, z1, False), pl, z1, storey, fid)
-        for g, zb, zu in c["fill"]:   # what an arched opening leaves standing over its curve
-            _add_sloped(out, "wall", strip.intersection(g), zb, zu, storey, fid)
+        for g, zb, zu in c["fill"]:   # what a round opening leaves standing under its curve (none over the head)
+            if not c.get("head") or isinstance(zb, (int, float)):
+                _add_sloped(out, "wall", strip.intersection(g), zb, zu, storey, fid)
+
+
+def _below(g, pl, z):
+    """The part of `g` where the plane pl is below z (a level or a plane)."""
+    if isinstance(z, (int, float)):
+        return _half(g, pl, z, False)
+    return _half(g, tuple(a - b for a, b in zip(pl, z)), 0.0, False)
+
+
+def _behind(surf, strip_of, foot, n, z):
+    """Behind a dormer's front, in the strip `strip_of(deep)` that runs back from `foot` (a point on the front) along n:
+    where the roof is lower than z (a level or a plane), back until the roof first reaches z (past the ridge the roof is
+    low again, and that is not this dormer); DORMER_DEEP deep where it never does (the dormer looks along the slope).
+    -> [(piece, the roof's plane there)]"""
+    (fx, fy), (nx, ny) = foot, n
+    low = [(_below(strip_of(DORMER_RUN).intersection(region), pl, z), pl) for region, pl in surf.regions]
+    near = [g for g in _parts(unary_union([g for g, _ in low if g is not None and not g.is_empty]))
+            if g.intersects(Point(fx, fy).buffer(CUT_HALF_DEPTH + 0.3))]
+    reach = unary_union(near) if near else Polygon()
+    if not reach.is_empty:
+        far = max((x - fx) * nx + (y - fy) * ny for g in _parts(reach) for x, y in g.exterior.coords) + 0.02
+        px, py = fx + nx * far, fy + ny * far
+        if not _zv(z, px, py) - 0.05 <= surf.z(px, py) < math.inf:
+            reach = reach.intersection(strip_of(DORMER_DEEP))
+    return [(g.intersection(reach) if g is not None and not g.is_empty else Polygon(), pl) for g, pl in low]
 
 
 def _dissolve(out, pick):
@@ -910,37 +936,48 @@ def _dissolve(out, pick):
 def _dormer_parts(out, dormers, walls, surf, fp, storey, level):
     """The two cheeks (up from the roof's underside to the dormer's top, back until the roof reaches it) and the flat roof
     slab over front and cheeks. The front is built with the walls (`_under_roof`), or on the roof slope (`_slope_front`).
-    -> each dormer's plan (front and cheeks), where the roof is left open."""
+    A dormer in the slope takes its window's form: as wide as the window, no overhang; under a curved or pointed head
+    (`head`) the cheeks end at the springing line and the roof follows the head, each piece running back level until the
+    roof closes it (a gable over a pointed window). -> each dormer's plan (front, cheeks, roof), where the roof is left open."""
     res = []
     for dm in dormers:
         (mx, my), (dx, dy), (nx, ny), top, k = dm["mid"], dm["d"], dm["n"], dm["top"], dm["k"]
+        head = dm["cut"].get("head") if dm["slope"] else None
         if dm["slope"]:
             _slope_front(out, dm, surf, level, storey)
         plan = [dm["ext"] if dm["slope"] else walls.intersection(dm["ext"])]
+        zc = min(z for _, z in head) if head else top       # the cheeks' top: the springing line under a curved head
         for sgn, side in ((-1, "l"), (1, "r")):
             off = sgn * (dm["w"] / 2 - DORMER_CHEEK / 2)
             fx, fy = mx + dx * off, my + dy * off           # the cheek's foot on the wall's centre line
 
-            def strip_of(deep):
+            def strip_of(deep, fx=fx, fy=fy):
                 run = CUT_HALF_DEPTH + deep / 2
                 return _rect((fx + nx * run, fy + ny * run), (nx, ny), deep / 2, DORMER_CHEEK / 2).intersection(fp)
 
-            strip = strip_of(DORMER_RUN)
-            low = [(_half(strip.intersection(region), pl, top, False), pl) for region, pl in surf.regions]   # where the roof is lower than the top
-            foot = Point(fx, fy).buffer(CUT_HALF_DEPTH + 0.3)
-            # a cheek ends where the roof first reaches the dormer's top: past the ridge the roof is low again, and that is not this dormer
-            near = [g for g in _parts(unary_union([g for g, _ in low if g is not None and not g.is_empty])) if g.intersects(foot)]
-            reach = unary_union(near) if near else Polygon()
-            if not reach.is_empty:
-                far = max((x - fx) * nx + (y - fy) * ny for g in _parts(reach) for x, y in g.exterior.coords) + 0.02
-                if not top - 0.05 <= surf.z(fx + nx * far, fy + ny * far) < math.inf:
-                    reach = reach.intersection(strip_of(DORMER_DEEP))   # the roof never rises to the dormer's top behind it (it looks along the slope)
-            for g, pl in low:
-                piece = g.intersection(reach) if g is not None and not g.is_empty else Polygon()
-                _add_sloped(out, "wall", piece, _lower(pl, surf.gap), top, storey, f"{storey}:dormer{k}:cheek_{side}")
+            for piece, pl in _behind(surf, strip_of, (fx, fy), (nx, ny), zc):
+                _add_sloped(out, "wall", piece, _lower(pl, surf.gap), zc, storey, f"{storey}:dormer{k}:cheek_{side}")
                 plan.append(piece)
+        if head:
+            for (sa, za), (sb, zb) in zip(head, head[1:]):
+                if sb - sa < 1e-6:
+                    continue
+                pl, sm = _plane(sa, za, sb, zb, (mx, my), (dx, dy)), (sa + sb) / 2
+                fx, fy = mx + dx * sm, my + dy * sm
+
+                def strip_of(deep, fx=fx, fy=fy, half=(sb - sa) / 2):   # from behind the window's frame back
+                    a, b = FRAME_HALF_DEPTH, CUT_HALF_DEPTH + deep
+                    return _rect((fx + nx * (a + b) / 2, fy + ny * (a + b) / 2), (nx, ny), (b - a) / 2, half).intersection(fp)
+
+                for piece, _ in _behind(surf, strip_of, (fx, fy), (nx, ny), pl):   # its top on the head, the ridge at the apex
+                    _add_sloped(out, "roof", piece, _lower(pl, DORMER_ROOF), pl, storey,
+                                f"{storey}:dormer{k}:roof_{'l' if sm < 0 else 'r'}")
+                    plan.append(piece)
+            res.append(unary_union([g for g in plan if not g.is_empty]))
+            continue
         hull = unary_union(plan).convex_hull
-        _add(out, "roof", hull.buffer(DORMER_OVERHANG, join_style=2), top, top + DORMER_ROOF, storey, f"{storey}:dormer{k}:roof")
+        lid = hull if dm["slope"] else hull.buffer(DORMER_OVERHANG, join_style=2)
+        _add(out, "roof", lid, top, top + DORMER_ROOF, storey, f"{storey}:dormer{k}:roof")
         res.append(hull)
     return res
 
