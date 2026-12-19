@@ -22,6 +22,7 @@ import argparse
 import importlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -35,6 +36,7 @@ AI = None                     # a function (job_file: Path, role: str), or None:
 EXT_STYLE = "light render and warm stone, clear glass, late afternoon sun, a quiet street, photographed with a full-frame camera"
 INT_STYLE = "oak floor, white walls, soft daylight from the windows, photographed with a full-frame camera"
 EXT_TAG, INT_TAG = "zdrawn", "qwords"
+MODEL_FILES = ("blend", "glb")   # the 3D model a person can open: out/<p>/build/model.*, copied to results/run/<p>/<p>.*
 INT_SEEDS = 3                 # pictures of one interior view for the inspector to pick from (the edit model is slow: 80 to 120 s each)
 
 STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "extras", "furniture",
@@ -265,6 +267,16 @@ def s_views(p: Project) -> None:
     ok(call("build", argv), "wenart2.build")
     if p.sides():
         ok(call("inspect", ["drawn", p.build, p.check, p.ingest]), "wenart2.inspect drawn")
+    ok(call("build", [p.brief_file, "--out", p.build, "--blend"]), "wenart2.build --blend (the 3D model file)")
+    save_model_files(p)
+
+
+def save_model_files(p: Project) -> None:
+    """The 3D model, as Blender and glTF files, beside the sheets: results/run/<p>/<p>.blend and <p>.glb."""
+    p.results.mkdir(parents=True, exist_ok=True)
+    for ext in MODEL_FILES:
+        if (p.build / f"model.{ext}").is_file():
+            shutil.copyfile(p.build / f"model.{ext}", p.results / f"{p.name}.{ext}")
 
 
 def words_missing(p: Project) -> list[str]:
@@ -368,7 +380,7 @@ def _groups(p: Project) -> dict[str, list[str]]:
 
 def _sheet_files(p: Project) -> list[Path]:
     files = [p.results / f"{p.name}_exterior.png"] if any(c["kind"] == "exterior" for c in p.cameras()) else []
-    return files + [p.results / f"{p.name}_interior_{g}.png" for g in _groups(p)]
+    return files + [p.results / f"{p.name}_interior_{g}.png" for g in _groups(p)] + [p.results / f"{p.name}.{ext}" for ext in MODEL_FILES]
 
 
 def s_sheets(p: Project) -> None:
@@ -376,6 +388,7 @@ def s_sheets(p: Project) -> None:
     from wenart2.check.sheetfiles import sheet_files
     brief, cams = p.brief(), {c["id"]: c for c in p.cameras()}
     p.results.mkdir(parents=True, exist_ok=True)
+    save_model_files(p)
     view = lambda vid, name: p.build / "views" / vid / name                                     # noqa: E731
     if any(c["kind"] == "exterior" for c in cams.values()):
         panels = []
@@ -425,7 +438,8 @@ def _modelled(p: Project) -> bool:
 
 def _viewed(p: Project) -> bool:
     cams = p.cameras()
-    return bool(cams) and fresh(p.build / "cameras.json", p.brief_file) and all((p.build / "views" / c["id"] / "clay.png").is_file() for c in cams) \
+    return bool(cams) and fresh(p.build / "cameras.json", p.brief_file) and fresh(p.build / "model.blend", p.brief_file) \
+        and all((p.build / "views" / c["id"] / "clay.png").is_file() for c in cams) \
         and (not p.sides() or any((p.build / "views" / c["id"] / "lines_drawn.png").is_file() for c in cams if c["kind"] == "exterior"))
 
 

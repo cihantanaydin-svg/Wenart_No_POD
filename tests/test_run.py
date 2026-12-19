@@ -88,6 +88,10 @@ class Fake:
         if "--prisms-only" in argv:
             put(out / "prisms.json")
             return
+        if "--blend" in argv:
+            put(out / "model.blend", "blend")
+            put(out / "model.glb", "glb")
+            return
         ids = [f"r_{r.split('/')[-1]}_a" for r in (after(argv, "--interior") if "--interior" in argv else [])]
         ids = [i for i in ids if not i.startswith("--")]
         cams = [{"id": i, "kind": "exterior"} for i in ("ext_front", "ext_street_l")] + [{"id": i, "kind": "interior"} for i in ids]
@@ -227,6 +231,8 @@ def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
     assert {e[1] for e in f.events if e[0] == "AI"} == {"reader", "inspector"}
     assert len(f.calls("check", "packets")) == 2 and len(f.calls("paint")) == 2           # two rounds (the second finds none); outdoors and indoors
     assert (tmp_path / "results/run/p1/p1_exterior.png").is_file()
+    assert (tmp_path / "results/run/p1/p1.blend").is_file() and (tmp_path / "results/run/p1/p1.glb").is_file()   # the 3D model
+    assert [e for e in f.calls("build") if "--blend" in e]
     p = run.Project(tmp_path, "p1")
     assert all(p.stages[s]["state"] == "done" for s in run.STAGES)
     n = len(f.events)
@@ -287,7 +293,7 @@ def test_all_rooms_go_after_one_interior_flag(tmp_path, make, monkeypatch):
     monkeypatch.setattr(run, "AI", f.ai)
     pod_up(tmp_path)
     go(tmp_path, "p1", until="views")
-    views = [e for e in f.calls("build") if "--prisms-only" not in e]
+    views = [e for e in f.calls("build") if "--prisms-only" not in e and "--blend" not in e]
     assert len(views) == 1
     e = views[0]
     assert e.count("--interior") == 1 and "--exterior" in e
@@ -385,9 +391,11 @@ def test_the_sheets_of_a_project_without_elevations(tmp_path, make):
         Image.new("RGB", (30, 20), "gray").save(p.build / "views" / i / "render_zdrawn.png" if k == "exterior" else p.build / "views" / i / "render_qwords.png")
     put(p.build / "cameras.json", json.dumps([{"id": "ext_front", "kind": "exterior"}, {"id": "ext_street_l", "kind": "exterior"},
                                               {"id": "r_r1_a", "kind": "interior"}, {"id": "r_r1_b", "kind": "interior"}]))
+    put(p.build / "model.blend", "blend")
+    put(p.build / "model.glb", "glb")
     assert not run.PROOF["sheets"](p)
     run.s_sheets(p)
-    assert sorted(f.name for f in p.results.iterdir()) == ["p1_exterior.png", "p1_interior_r_r1.png"]
+    assert sorted(f.name for f in p.results.iterdir()) == ["p1.blend", "p1.glb", "p1_exterior.png", "p1_interior_r_r1.png"]
     assert run.PROOF["sheets"](p)
 
 
