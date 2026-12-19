@@ -236,7 +236,8 @@ as a general feature: one DWG can hold several buildings (the set reader lists t
 `<p>+2`); a light well (AYDINLIK) is a void open to the sky through every floor and the roof, not a room with a slab; a set
 can lack what a model needs (one typical floor and no word on how many floors, no section, no windows drawn): the readers
 write `needs` (the question for the client, what the model assumed) and `results/run/<p>/needs.md` goes out beside the clay;
-the client's answer comes back as a client note. Rule for the orchestrator: on an unseen set never add a hint to a job;
+the client's answer comes back as a client note. A plan that draws no windows gets guessed ones (one per room on an outer wall, `by` "inferred") and the need "windows"
+(user decision, 19 Dec 2026: "Guess and flag them"). Rule for the orchestrator: on an unseen set never add a hint to a job;
 a place where a person had to step in is a fault of the system to fix for every set.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 

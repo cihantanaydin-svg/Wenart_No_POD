@@ -41,5 +41,10 @@ Write this JSON:
   "assumed": "one window per room on an outer wall, inferred", "why": "the plan draws walls and doors but no windows"}`;
   then write the assumed openings with `by` "inferred". What you could not read stays in `unread`. When a client note
   answers a need, use the note and do not list the need again. Leave `needs` out when the sheet gives everything.
+- A plan that draws no windows at all (no window symbol and no window tag on the whole sheet) still stands in a
+  building with windows: the rule is to guess them and flag them. Give every room that lies on an outer wall one
+  window in the middle of that wall (a living room: a wider one, or a glazed door where it has a balcony), and a wet
+  room beside a light well a small one onto the well; each with `by` "inferred" and `conf` at most 0.3; and write the
+  `needs` entry "windows". On a plan that draws some windows, never add one: a room without a drawn window has none.
 - Before you answer, check each rectangular room: width times depth from your corners (times `unit_m` squared)
   against its `area_text`. When they differ by more than 5 %, look at that room again.
