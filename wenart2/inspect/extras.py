@@ -2,7 +2,7 @@
 
 job   <check dir> <ingest dir> <inspect dir> --out <job.md>   the job file for the inspector (prompt_extras.md)
 gate  <check dir> <ingest dir> <read dir>                     keep an extra only when the model, built with it, is closer to
-      the drawing on its sheet (silhouette IoU, `elevation.score`) than the model built without it.
+      the drawing (silhouette IoU, `elevation.score`, summed over the elevations and the sections) than the model built without it.
 """
 from __future__ import annotations
 
@@ -57,33 +57,58 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
 # ---------------------------------------------------------------- the gate
 
 class Sides:
-    """The fitted elevation sheets of a project: the outline score of a model on each (the sheet's lines are read once)."""
+    """The fitted elevation sheets and the sections of a project: the outline score of a model on each (the sheets' lines are
+    read once). A section is scored as `inspect sections` lays it: the model cut along its line, its silhouette against the
+    sheet's; one section a sheet."""
 
     def __init__(self, brief, check, ingest_dir):
         fits = (check.get("facade") or {}).get("sides", {})
         self.brief, self.check, self.ingest_dir, self.cache = brief, check, ingest_dir, {}
         self.fitted = [s["id"] for s in brief.get("sheets", [])
                        if s.get("role") == "elevation" and s["id"] in fits and s.get("zero_y") is not None]
+        self.sections = []
+        for s in brief.get("sections") or []:
+            if all(s["sheet"] != x["sheet"] for x in self.sections):
+                self.sections.append(s)
 
     def scores(self, model) -> dict:
         from wenart2.build import recipe          # looked up per call
-        out = {}
+        out, prisms = {}, recipe.to_json(model.prisms)
         for sid in self.fitted:
             m = SideMap(self.brief, self.check, sid, model.origin)
             if sid not in self.cache:
                 self.cache[sid] = el.sheet_segments(self.ingest_dir, self.brief, m)
-            out[sid] = el.score(recipe.to_json(model.prisms), m, self.cache[sid])
+            out[sid] = {**el.score(prisms, m, self.cache[sid]), "kind": "side"}
+        for sec in self.sections:
+            out[sec["sheet"]] = {**self.section_score(prisms, sec, model.origin), "kind": "section"}
         return out
+
+    def section_score(self, prisms, sec, origin) -> dict:
+        from wenart2.inspect import section as sc
+        try:
+            m = sc.SectionMap(self.brief, sec, origin)
+        except sc.SectionError:
+            return {"iou": 0.0, "usable": False}
+        cut = sc.cut_prisms(prisms, m)
+        solid = [p for p in cut if p["cls"] != "ground" and p["cls"] in el.COLOURS]
+        if not solid:
+            return {"iou": 0.0, "usable": False}
+        m.ground = min(p["z0"] for p in solid)              # as `inspect sections`: the frame stands on the model's foot
+        key = "section " + sec["sheet"]
+        if key not in self.cache:
+            self.cache[key] = el.sheet_segments(self.ingest_dir, self.brief, m)
+        return el.score(cut, m, self.cache[key])
 
 
 def compare(with_, without) -> dict:
-    """The verdict row of two score sets (Sides.scores): the IoU summed over every side usable in both. Higher with = kept,
-    lower = dropped, between = unmeasured (left to the judges)."""
-    pairs = [(with_[sid], without[sid]) for sid in with_ if with_[sid]["usable"] and without[sid]["usable"]]
+    """The verdict row of two score sets (Sides.scores): the IoU summed over every side and section usable in both. Higher
+    with = kept, lower = dropped, between = unmeasured (left to the judges)."""
+    pairs = [(with_[k], without[k]) for k in with_ if k in without and with_[k]["usable"] and without[k]["usable"]]
     if not pairs:
-        return {"verdict": "unmeasured", "why": "no side has a usable silhouette measure"}
+        return {"verdict": "unmeasured", "why": "no side or section has a usable silhouette measure"}
     a, b = round(sum(q["iou"] for q, _ in pairs), 4), round(sum(q["iou"] for _, q in pairs), 4)
-    row = {"iou_with": a, "iou_without": b, "sides": len(pairs)}
+    n_sec = sum(q.get("kind") == "section" for q, _ in pairs)
+    row = {"iou_with": a, "iou_without": b, "sides": len(pairs) - n_sec, "sections": n_sec}
     if a > b + GATE_MIN:
         row["verdict"] = "kept"
     elif a < b - GATE_MIN:
@@ -91,6 +116,13 @@ def compare(with_, without) -> dict:
     else:
         row.update(verdict="unmeasured", why="the outline does not change: left to the judges")
     return row
+
+
+def measured(row) -> str:
+    """The printed part of a verdict row: the IoU with and without, and how many sides and sections were measured."""
+    if "iou_with" not in row:
+        return ""
+    return f", iou {row['iou_with']} with, {row['iou_without']} without ({row['sides']} sides, {row['sections']} sections)"
 
 
 def gate(check_dir, ingest_dir, read_dir) -> dict:
@@ -112,8 +144,7 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
         row.update(compare(with_all, sides.scores(recipe.build({**brief, "extras": [y for y in extras if y is not x]}))))
         res[x["id"]] = row
         print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): {row['verdict']}"
-              + (f", iou {row['iou_with']} with, {row['iou_without']} without" if "iou_with" in row else "")
-              + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
+              + measured(row) + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
     if f.is_file():
         data = _load(f)
         for it in data.get("extras", []):

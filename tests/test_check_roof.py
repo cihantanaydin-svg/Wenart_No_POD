@@ -163,5 +163,5 @@ def test_extras_stay_when_no_plane_covers_them_and_a_fix_to_a_replaced_one_is_sk
     assert [x["id"] for x in gone] == ["x1"] and "extras" not in brief
     (tmp_path / "read" / "structure.json").write_text(json.dumps({"fixes": [
         {"id": "s1", "what": "extra", "name": "x1", "set": {"z1": 7.0}, "ev": EV, "conf": 0.7}]}))
-    before, notes = struct.apply_extras(brief, tmp_path / "read", ["x1"])
+    before, notes = struct.apply_late(brief, tmp_path / "read", ["x1"])
     assert before == {} and notes == ["s1: the extra 'x1' is replaced by the roof plan's planes; not applied"]

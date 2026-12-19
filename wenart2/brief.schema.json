@@ -59,6 +59,49 @@
       "items": {
         "$ref": "#/$defs/section"
       }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "sizes the build uses all over the building, in m, as the inspector read them off the sections (wenart2/check/structure.py); a size not given is the build's own",
+      "properties": {
+        "slab": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 3,
+          "description": "floor slab thickness"
+        },
+        "sill": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 3,
+          "description": "window sill above the floor"
+        },
+        "head": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 3,
+          "description": "window head above the floor"
+        },
+        "door_head": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 3,
+          "description": "door head above the floor"
+        },
+        "guard": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 3,
+          "description": "balcony and terrace guard height above the floor"
+        },
+        "roof_slab": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 3,
+          "description": "thickness of the sloping roof"
+        }
+      }
     }
   },
   "$defs": {

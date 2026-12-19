@@ -13,7 +13,7 @@ import copy
 import json
 from pathlib import Path
 
-from wenart2.inspect.extras import GATE_MIN, Sides, compare
+from wenart2.inspect.extras import GATE_MIN, Sides, compare, measured
 
 
 def _load(path):
@@ -54,6 +54,6 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
     read.mkdir(parents=True, exist_ok=True)
     (read / "roof_gate.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"roof planes ({n['planes']} planes, {n['flats']} flats, {len(n['replaced'])} extras replaced): {out['verdict']}"
-          + (f", iou {out['iou_with']} with, {out['iou_without']} without" if "iou_with" in out else "")
+          + measured(out)
           + (f" ({out['why']})" if out.get("why") else ""))
     return out
