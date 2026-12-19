@@ -48,17 +48,26 @@ def main(argv=None):
         print(f"{v['id']}: {v['seconds']} s -> {v['folder']}")
     for i in kept:
         print(f"{i}: kept (same camera, same model outside)")
+    if any(c["kind"] == "exterior" for c in cams):       # what the exterior views of this folder now show
+        (Path(a.out) / SHOWN).write_text(json.dumps(outside(model)))
+
+
+SHOWN = "exterior_model.json"        # the model, but for the furniture, that the exterior views of a build folder show
+
+
+def outside(model) -> list:
+    return [p for p in json.loads(json.dumps(recipe.to_json(model.prisms))) if p.get("cls") != "furniture"]
 
 
 def same_exteriors(out: Path, model, cams) -> dict:
-    """The exterior views of the last build in `out` that would come out the same: id -> its cameras.json record."""
+    """The exterior views of the last build in `out` that would come out the same: id -> its cameras.json record.
+    prisms.json is no witness (a --prisms-only run writes it without making any view): SHOWN is written with the views."""
     try:
-        old_prisms = json.loads((out / "prisms.json").read_text())
+        shown = json.loads((out / SHOWN).read_text())
         old_cams = {c["id"]: c for c in json.loads((out / "cameras.json").read_text())}
     except (OSError, ValueError):
         return {}
-    outside = lambda prisms: [p for p in prisms if p.get("cls") != "furniture"]          # noqa: E731
-    if outside(old_prisms) != outside(json.loads(json.dumps(recipe.to_json(model.prisms)))):
+    if shown != outside(model):
         return {}
     kept = {}
     for c in json.loads(json.dumps(cams)):

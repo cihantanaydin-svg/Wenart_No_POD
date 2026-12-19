@@ -37,6 +37,7 @@ def test_same_exteriors_are_kept_and_interiors_made_again(tmp_path, brief, monke
     first = json.loads((tmp_path / "b" / "cameras.json").read_text())
     ext = [c["id"] for c in first if c["kind"] == "exterior"]
     assert ext and calls[0] == [c["id"] for c in first]                      # nothing to reuse: every view is made
+    (tmp_path / "b" / "prisms.json").write_text("[]")                        # a --prisms-only run in between is no witness
     cli.main(argv)
     assert all(i not in calls[1] for i in ext) and calls[1]                  # the same model: only the interiors again
     assert [c["id"] for c in json.loads((tmp_path / "b" / "cameras.json").read_text())] == [c["id"] for c in first]
