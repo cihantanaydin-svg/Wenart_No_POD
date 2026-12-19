@@ -24,7 +24,7 @@ from wenart2.check.roof import stack_shift
 from wenart2.check.sections import MAX_RESIDUAL_M, fit_scale, round_scale
 from wenart2.check.sheetfiles import sheet_files
 from wenart2.inspect import elevation as el
-from wenart2.inspect.mapping import SideMap
+from wenart2.inspect.mapping import STEP_M, SideMap, ground_along, site_ground
 
 CUT = (70, 70, 70)       # the faces in the cut plane
 CUT_TOL_M = 2e-3         # a pixel this close to the cut plane is on a cut face
@@ -83,6 +83,14 @@ class SectionMap(SideMap):
         self.cut_depth = float(p0 @ self.n)
         self.title_side, self.plan_side = self.name, None
         self.fit_ties(section.get("ties") or [])
+        self.ground_profile, self.ground_low = None, None    # a sloped ground: its profile along the cut, and its lowest point
+        gnd = site_ground(brief)
+        if gnd is not None and gnd.flat:
+            self.ground = self.site_ground = float(gnd.level)
+        elif gnd is not None:
+            k = max(2, int(length / STEP_M) + 1)
+            xy = p0 + np.linspace(0.0, length, k)[:, None] * self.t
+            self.ground_low, self.ground_profile = ground_along(gnd, xy, lambda x, y: self.world_to_elev(x, y, 0.0)[0])
 
     # sheet <-> side, with the heights at their own scale
     def sheet_to_side(self, x, y):
@@ -359,13 +367,19 @@ def parts_shown(brief, section, model, origin=None):
 
 # ---------------------------------------------------------------- one section
 
+def foot(m: SectionMap, solid) -> float:
+    """The row the frame and both silhouettes stand on: the model's foot, or the lowest ground along the cut when that is lower."""
+    low = min(p["z0"] for p in solid)
+    return min(low, m.ground_low) if m.ground_low is not None else low
+
+
 def process_section(brief, prisms, ingest_dir, section, out_dir, origin=None):
     m = SectionMap(brief, section, origin)
     cut = cut_prisms(prisms, m)
     solid = [p for p in cut if p["cls"] != "ground" and p["cls"] in el.COLOURS]
     if not solid:
         raise SectionError("the cut leaves nothing of the model on the `looks` side")
-    m.ground = min(p["z0"] for p in solid)                     # the frame and the silhouettes stand on the model's foot
+    m.ground = foot(m, solid)
     segs = el.sheet_segments(ingest_dir, brief, m)
     # the silhouette without the dimensions' lines: a chain across the axis lines above the roof closes a box the fill takes for building
     s = el.side_masks(cut, m, el.sheet_segments(ingest_dir, brief, m, dims=False))
@@ -380,10 +394,13 @@ def process_section(brief, prisms, ingest_dir, section, out_dir, origin=None):
     row_site = fr.row(m.site_ground)
     model = rgb.copy()
     model[edges] = el.INK
-    if 0 <= row_site < fr.h:
+    if m.ground_profile is not None:                           # a sloped ground: its line along the cut
+        el.draw_ground(model, m.ground_profile, fr, el.INK)
+    elif 0 <= row_site < fr.h:
         model[row_site, ~r["mask"][row_site]] = el.INK
     overlay = (rgb.astype(np.float32) * 0.5 + 127.5).astype(np.uint8)
     overlay[edges] = el.ORANGE
+    el.draw_ground(overlay, m.ground_profile, fr, el.ORANGE)
     el.draw_lines(overlay, segs, fr, el.BLUE)
     drawing = np.full((fr.h, fr.w, 3), 255, np.uint8)
     el.draw_lines(drawing, segs, fr, el.GREY)

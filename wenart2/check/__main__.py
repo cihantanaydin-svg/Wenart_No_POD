@@ -18,6 +18,7 @@ from wenart2.check import compare as cmp
 from wenart2.check import extras as ext
 from wenart2.check import facade as fac
 from wenart2.check import furniture as furn
+from wenart2.check import ground as gnd
 from wenart2.check import merge as mrg
 from wenart2.check import roof as rf
 from wenart2.check import sections as sec
@@ -57,12 +58,15 @@ def run(ingest_dir, read_dir, out_dir):
         sec_notes = sec.convert(brief, read_dir)                     # where the section sheets cut the plans
         if sec_notes:
             notes["sections"] = sec_notes
+        ground_notes = gnd.convert(brief, read_dir)                  # the ground's levels round the building
+        if ground_notes:
+            notes["ground"] = ground_notes
         fixed, fix_notes = struct.apply_late(brief, read_dir, roof_report["replaced"])     # the inspector's fixes to those extras, planes, flats
         structure.update(fixed)
         if fix_notes:
             notes["structure"] = notes.get("structure", []) + fix_notes
-        if found or (brief.get("roof") or {}).get("planes_storey") or brief.get("sections"):
-            errors += [f"extras, roof and sections: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
+        if found or (brief.get("roof") or {}).get("planes_storey") or brief.get("sections") or (brief.get("site") or {}).get("ground"):
+            errors += [f"extras, roof, sections and ground: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
         pieces, furn_notes = furn.convert(brief, read_dir)
         if furn_notes:
             notes["furniture"] = furn_notes

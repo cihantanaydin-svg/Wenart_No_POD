@@ -4,7 +4,8 @@ Interior: candidate cameras (0.5 m inside each corner and wall middle, eye 1.5 m
 opening and across the room; each is scored from the room polygon and its openings (2D ray casts) and the best one
 is kept, or the best two when they look 60 degrees apart and the room is over 15 m2. The score parts go into the
 camera (`score`), so cameras.json says why a view was chosen. Exterior: two street-level three-quarter views from the
-street-side corners and one high view. The camera stands back and the lens frames: the building's projected box fills
+street-side corners and one high view (on a sloped site a second one, `ext_high_2`, from the opposite corner); every
+exterior camera at eye height stands on the model's ground at its own place (`Model.ground_at`). The camera stands back and the lens frames: the building's projected box fills
 the picture (6 % free on the tight axis) with a 24 to 90 mm lens (35 to 90 mm for the high view); it steps back further
 only when the shortest lens does not fit. After these three come one square-on view per street side (`ext_front`,
 `ext_front_2`): the camera stands on the side's outward normal through the middle of the facade, looks straight at it,
@@ -356,7 +357,7 @@ def _fit(make, fp, c, d, need, P, res, lens_range, max_shift_y=None, fill=FILL):
 
 
 def _street_camera(cid, fp, c, d, pts, eye, h, res=None):
-    """Level camera at eye height on direction d from the plan centre c. It stands back (the largest of 1.5 x the
+    """Level camera at eye height (`eye(x, y)`: the ground there plus EXTERIOR_EYE) on direction d from the plan centre c. It stands back (the largest of 1.5 x the
     building's height, 1.2 x its width across the view and STREET_MIN_M from the nearest corner) and the lens, 24 to
     90 mm, frames the building; the lens shift centres it, so verticals stay vertical."""
     sx, sy = -d[1], d[0]
@@ -364,8 +365,10 @@ def _street_camera(cid, fp, c, d, pts, eye, h, res=None):
     need = max(STREET_HEIGHTS * h, STREET_WIDTHS * across, STREET_MIN_M)
 
     def make(D):
-        return {"id": cid, "kind": "exterior", "room": None, "position": [c.x + d[0] * D, c.y + d[1] * D, eye],
-                "target": [c.x, c.y, eye], "sensor": SENSOR, "clip": [0.3, 800.0]}
+        x, y = c.x + d[0] * D, c.y + d[1] * D
+        z = eye(x, y)
+        return {"id": cid, "kind": "exterior", "room": None, "position": [x, y, z], "target": [c.x, c.y, z], "sensor": SENSOR,
+                "clip": [0.3, 800.0]}
     return _fit(make, fp, c, d, need, pts, res, STREET_LENSES, MAX_SHIFT_Y)
 
 
@@ -388,8 +391,10 @@ def _front_camera(cid, fp, d, pts, eye, h, res, min_distance):
     need = max(STREET_HEIGHTS * h, STREET_WIDTHS * np.ptp(tc), STREET_MIN_M, min_distance)
 
     def make(D):
-        return {"id": cid, "kind": "exterior", "room": None, "position": [m.x + d[0] * D, m.y + d[1] * D, eye],
-                "target": [m.x, m.y, eye], "sensor": SENSOR, "clip": [0.3, 800.0]}
+        x, y = m.x + d[0] * D, m.y + d[1] * D
+        z = eye(x, y)
+        return {"id": cid, "kind": "exterior", "room": None, "position": [x, y, z], "target": [m.x, m.y, z], "sensor": SENSOR,
+                "clip": [0.3, 800.0]}
     return _fit(make, fp, m, d, need, pts, res, FRONT_LENSES, MAX_SHIFT_Y, FRONT_FILL)
 
 
@@ -414,10 +419,15 @@ def exterior_cameras(model: Model, res=None, streets=None) -> list[dict]:
         return _fit(make, fp, c, d, HIGH_HEIGHTS * h, bp, res, HIGH_LENSES)
 
     bp = _building_points(model)
-    eye = gl + EXTERIOR_EYE
+
+    def eye(x, y):   # a camera stands on the ground of its own place
+        at = getattr(model, "ground_at", None)
+        return (at(x, y) if at else model.ground_z) + EXTERIOR_EYE
     cams = [_street_camera("ext_street_l", fp, c, norm((s[0] + 0.9 * t[0], s[1] + 0.9 * t[1])), bp, eye, h, res),
             _street_camera("ext_street_r", fp, c, norm((s[0] - 0.9 * t[0], s[1] - 0.9 * t[1])), bp, eye, h, res),
             high("ext_high", norm((s[0] + 0.5 * t[0], s[1] + 0.5 * t[1])))]
+    if getattr(model, "ground", None) is not None and not model.ground.flat:   # a sloped site: the far corner too, so the low side is seen
+        cams.append(high("ext_high_2", norm((-s[0] - 0.5 * t[0], -s[1] - 0.5 * t[1]))))
     near = min(cam["distance"] for cam in cams[:2])
     for i, side in enumerate(_street_sides(model, streets)[:2]):
         cams.append(_front_camera("ext_front" if i == 0 else "ext_front_2", fp, STREET[side], bp, eye, h, res, near))

@@ -8,7 +8,7 @@ from PIL import Image
 
 from wenart2 import run
 from wenart2.inspect import pick
-from wenart2.read import furniture, roof, rooms, sections
+from wenart2.read import furniture, ground, roof, rooms, sections
 
 
 def room(rid, side, type="living", flat=None):
@@ -34,8 +34,9 @@ def after(argv, flag):
 class Fake:
     """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
 
-    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False):
+    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False, ground_sheets=False):
         self.root, self.sides, self.packets, self.roof_plan, self.section_sheets = Path(root), sides, list(packets), roof_plan, section_sheets
+        self.ground_sheets = ground_sheets
         self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
@@ -145,6 +146,14 @@ class Fake:
         put(job, "job")
         return job
 
+    def ground_job(self, brief_path, ingest, read):
+        self.log("ground", str(brief_path))
+        if not self.ground_sheets:
+            return None
+        job = Path(read) / "jobs" / "ground.md"
+        put(job, "job")
+        return job
+
     def furniture_job(self, brief_path, ingest, read, rooms_dir, chosen):
         self.log("furniture", str(brief_path))
         put(Path(read) / "furniture_candidates.json", json.dumps({"rooms": {r: {"candidates": []} for r in chosen}}))
@@ -191,7 +200,7 @@ class Fake:
         if job.name == "roof.md":
             put(read / "roof_planes.json")
             return
-        if job.name in ("extras.md", "structure.md", "sections.md", "section_fixes.md"):
+        if job.name in ("extras.md", "structure.md", "sections.md", "section_fixes.md", "ground.md"):
             put(read / job.name.replace(".md", ".json"))
             return
         if job.name == "furniture.md":
@@ -220,6 +229,7 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(furniture, "write_job", f.furniture_job)
         monkeypatch.setattr(roof, "write_job", f.roof_job)
         monkeypatch.setattr(sections, "write_job", f.sections_job)
+        monkeypatch.setattr(ground, "write_job", f.ground_job)
         monkeypatch.setattr(pick, "write_job", f.pick_job)
         monkeypatch.setattr(pick, "apply", f.pick_apply)
         monkeypatch.setattr(run, "AI", None)
@@ -617,3 +627,28 @@ def test_room_words_stand_when_the_views_are_made_again_and_no_camera_moved(tmp_
     time.sleep(0.02)
     cams.write_text(json.dumps(moved))
     assert run.words_missing(run.Project(tmp_path, "p1")) == [c["id"] for c in moved if c["kind"] == "interior"]
+
+
+def test_the_ground_stage_asks_a_reader_for_the_ground_then_checks(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, ground_sheets=True)
+    readers_only(f, monkeypatch)
+    monkeypatch.setattr(run, "AI", lambda job, role: f.ai(job, role) if Path(job).name != "ground.md" else None)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="ground") == run.EXIT_WAITING
+    st = run.Project(tmp_path, "p1").stages["ground"]["waiting_for"][0]
+    assert st["job"] == str(p.read / "jobs" / "ground.md") and st["outputs"] == [str(p.read / "ground.json")]
+    checks = len([e for e in f.calls("check") if e[1] not in ("packets", "apply", "overlay", "apply-complete")])
+    put(p.read / "ground.json")
+    assert go(tmp_path, "p1", until="ground") == 0
+    assert len([e for e in f.calls("check") if e[1] not in ("packets", "apply", "overlay", "apply-complete")]) > checks     # the check puts the points in
+    assert run.Project(tmp_path, "p1").stages["ground"]["state"] == "done"
+    s = steps(f)
+    assert s.index(("ground",)) > s.index(("check", "apply-complete")) and not f.calls("build")
+    assert run.STAGES.index("ground") == run.STAGES.index("whole_plan") + 1
+
+
+def test_a_set_without_site_section_or_elevation_sheets_passes_the_ground_stage(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    assert go(tmp_path, "p1", until="ground") == 0
+    assert run.Project(tmp_path, "p1").stages["ground"]["note"] == "no site, section or elevation sheet"
