@@ -278,12 +278,16 @@ def paint_todo(p: Project, force: bool = False) -> tuple[list[str], list[str]]:
 
 
 def s_paint(p: Project, pod_file: Path, exteriors_only: bool = False) -> None:
-    ext, inn = paint_todo(p, force=p.rec("paint").get("state") == "redo")
+    rec = p.rec("paint")
+    ext, inn = paint_todo(p, force=rec.get("state") == "redo")
+    if rec.pop("exteriors_painted", False):                     # the first pass over all the projects painted them
+        ext = []
     base = [p.build, "--brief", p.brief_file, "--pod", pod_file]
     if ext:
         ok(call("paint", base + ["--style", EXT_STYLE, "--model", "zimage", "--seeds", 3, "--refine", "--lines", "lines_drawn",
                                  "--check", p.check, "--ingest", p.ingest, "--tag", EXT_TAG, "--only", *ext]), "paint exteriors")
     if exteriors_only:
+        rec["exteriors_painted"] = True
         return
     if inn:
         ok(call("paint", base + ["--style", INT_STYLE, "--model", "qwen", "--seeds", 1, "--input", "clay",
@@ -450,11 +454,10 @@ def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minu
                 started = True                                  # this run's own pod: from here `down` always runs
                 ok(pod(["deploy"]), "pod deploy")
             for p in todo if len(todo) > 1 else []:             # every exterior first: the server swaps its model once, not once a project
-                if p.rec("paint").get("state") != "redo":       # a forced repaint is left to the stage itself
-                    try:
-                        s_paint(p, pod_file, exteriors_only=True)
-                    except RuntimeError as e:
-                        print(f"{p.name}: exteriors: {e} (the paint stage tries again)")
+                try:
+                    s_paint(p, pod_file, exteriors_only=True)
+                except RuntimeError as e:
+                    print(f"{p.name}: exteriors: {e} (the paint stage tries again)")
             for p in todo:
                 t1 = time.time()
                 if execute(p, "paint", s_paint, pod_file) == "failed":
