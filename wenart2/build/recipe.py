@@ -1,7 +1,8 @@
 """Brief -> prisms (pure Python + shapely, no Blender).
 
-A prism is {cls, polygon (shapely, holes allowed), z0, z1, storey, id, inferred}. Roof solids that are not prisms
-carry `mesh` ({verts, faces}) and polygon None. All lengths are metres, the origin is the building's centre in plan,
+A prism is {cls, polygon (shapely, holes allowed), z0, z1, storey, id, inferred}; a sloped one also has `z0_plane` /
+`z1_plane`. Solids that are not prisms (an extra's roof, an arched opening's frame) carry `mesh` ({verts, faces}) and
+polygon None. A pitched roof is a slab ROOF_SLAB thick under each of its slopes; the space under it is open. All lengths are metres, the origin is the building's centre in plan,
 z is the absolute level (0 = level 0.00 of the drawings).
 
 Walls of a storey = footprint minus the rooms, cut in z bands so every opening is a real hole (no booleans).
@@ -30,14 +31,14 @@ FRAME_W, FRAME_HALF_DEPTH, GLASS_HALF_DEPTH, LEAF_HALF_DEPTH = 0.05, 0.07, 0.01,
 DEFAULTS = {"door": (0.0, 2.10), "window": (0.90, 1.40), "glazed_door": (0.0, 2.20)}  # (sill, height)
 STEP_RISE = 0.18
 BARREL_SEGMENTS = 8
-END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends
+END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends (`roof.end_overhang` replaces it)
 ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
 ARC_SEGMENTS = 10     # straight pieces per half of an arch's curve; a round opening gets twice this per half
 LEAN_THICK, POST_SIZE = 0.12, 0.20   # extras: the lean-to slab, the square side of a post
 POST_REACH, POST_MIN = 0.25, 0.5     # a post stands on the highest slab or wall within POST_REACH of it that leaves it POST_MIN tall
 POST_STANDS_ON = ("wall", "floor", "ceiling", "balcony", "roof")
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
-IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the eaves are this far below its ceiling; walls end this far under a one-form roof
+IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the eaves are this far below its ceiling; a wall piece lower than this is left out
 DORMER_SIDE, DORMER_HEAD = 0.25, 0.0     # a dormer front reaches this far past the opening's sides, and above its head
 INNER_FROM_EDGE = 0.6    # an opening further than this inside the footprint's edge is between rooms: it gets no dormer
 DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
@@ -149,7 +150,7 @@ def _build(brief: dict) -> Model:
     low = next((i for i, s in enumerate(storeys) if s["level"] >= gl - 0.05), 0)   # the lowest storey above the ground
     zmax = storeys[-1]["level"] + storeys[-1]["height"] - SLAB   # a tall panel stops at the top storey's ceiling
     rf = brief.get("roof") or {}
-    surf, in_roof, openings_up = None, [], []   # eaves below the top storey's ceiling: the top storey is an attic inside the roof; openings_up: the dormers' plans
+    surf, in_roof, openings_up, base = None, [], [], None   # eaves below the top storey's ceiling: the top storey is an attic inside the roof; openings_up: the dormers' plans
     alive = [(s, f) for s, f in ((s, footprint_of(s)[0]) for s in storeys) if f is not None]
     planes_P = Pof(byname[rf["planes_storey"]]) if rf.get("planes") and rf.get("planes_storey") in byname else None
     if rf.get("planes") and planes_P is None:
@@ -250,15 +251,19 @@ def _build(brief: dict) -> Model:
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
     m.top_z = top["level"] + top["height"]
     below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
+    holes = unary_union(openings_up) if openings_up else None
+    built = None
     if planes_P is not None:
-        _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, unary_union(openings_up) if openings_up else None)
+        _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, holes)
     else:
-        built = _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below, surf)
-        if built is not None and built.note:
-            m.notes.append(built.note)
+        built = _roof(out, brief.get("roof"), base or top["footprint"], m.top_z, top["name"], below, surf, holes)
+        if built is not None:
+            _gables(m, built, in_roof)   # gable ends and knee walls up to the slabs' underside
+            if built.note:
+                m.notes.append(built.note)
     if in_roof:
         m.notes.append("in the roof: " + ", ".join(in_roof))
-    if (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
+    if built is None and (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
         _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
     for x in brief.get("extras") or []:   # parts the elevations show beyond the plain model
         _extra(m, x, lambda q: (q[0] * u - ox, q[1] * u - oy))
@@ -722,7 +727,7 @@ class RoofSurface:
     regions: list = field(default_factory=list)
     flats: list | None = None
     covers: object = None
-    gap: float = IN_ROOF_GAP   # the underside, where the walls of a storey in the roof end: this far under the top
+    gap: float = IN_ROOF_GAP   # the underside, where the walls of a storey in the roof end: this far under the top (ROOF_SLAB)
     note: str | None = None    # a line for the model's notes (a mansard whose break cannot be used, built as a hip)
     near: list = field(default_factory=list)   # a roof of planes: (the band of a cut-in terrace beside a plane, that plane)
 
@@ -864,8 +869,8 @@ def _planes_surface(roof, fp, ceil, P):
 
 def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None):
     """Each plane a slab ROOF_SLAB thick under its surface (`roof:plane:<id>`; flat under a cap at the roof's top), open
-    over the dormers (`holes`); the outer walls under the planes rise to their underside (`_gables`); a tower as a wall
-    solid with a roof slab on top; a flat roof as a slab under its level."""
+    over the dormers (`holes`); the outer walls under the planes rise to their underside (`_gables`); a tower as a ring of
+    walls OUTER_WALL thick (a stair inside) with a roof slab on top; a flat roof as a slab under its level."""
     built = roof_planes(roof, P, ceil)
     for pid, _, pieces, _, _ in built:
         for q, top in pieces:
@@ -879,12 +884,12 @@ def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None):
         m.notes.append("roof planes left out (no area or bad levels): " + ", ".join(left))
     for fid, kind, g, base, level in roof_flats(roof, P, ceil):
         if kind == "tower":
-            _add(m.prisms, "wall", g, base, level - PLANE_THICK, storey, f"roof:tower:{fid}")
+            _add(m.prisms, "wall", g.difference(g.buffer(-OUTER_WALL, join_style=2)), base, level - PLANE_THICK, storey, f"roof:tower:{fid}")
         _add(m.prisms, "roof", g, max(base, level - PLANE_THICK), level, storey, f"roof:{kind}:{fid}")
 
 
 def _gables(m, surf, in_roof):
-    """Gable and knee walls: under each part of the roof of planes, the outer wall ring (OUTER_WALL wide) of the highest
+    """Gable and knee walls: under each part of the roof (of planes, or the slopes of a roof of one form), the outer wall ring (OUTER_WALL wide) of the highest
     storey whose top is not above the part's highest point rises from that top (the top of its ceiling slab; a storey in
     the roof: of its walls) to the planes' underside, where that is GABLE_MIN above it (`<storey>:gable`). Not inside a
     higher storey that reaches into the part: its own walls stand there (a lower wing's roof closes against them)."""
@@ -935,8 +940,9 @@ def roof_surface(roof, fp, zb, below=None, P=None):
     pitch = roof["pitch"] if roof.get("pitch") is not None else (10.0 if form == "shed" else 30.0)
     la0 = max(abs((q[0] - c.x) * a[0] + (q[1] - c.y) * a[1]) for q in cs)
     wb0 = max(abs((q[0] - c.x) * b[0] + (q[1] - c.y) * b[1]) for q in cs)
-    # gable, shed and barrel: the overhang is the eaves (across the ridge); the ridge ends project a little
-    la = la0 + (ov if form in ("hip", "mansard") else min(ov, END_OVERHANG))
+    # gable, shed and barrel: the overhang is the eaves (across the ridge); the ridge ends project a little, or as the brief says
+    end = roof["end_overhang"] if roof.get("end_overhang") is not None else min(ov, END_OVERHANG)
+    la = la0 + (ov if form in ("hip", "mansard") else end)
     wb = wb0 + ov
     if below is not None:  # never past the storey below, grown by ROOF_REACH
         ext = []
@@ -1002,7 +1008,7 @@ def roof_surface(roof, fp, zb, below=None, P=None):
             verts += [V(0, 0, zh)]
             faces += [[4, 5, 8], [5, 6, 8], [6, 7, 8], [7, 4, 8]]
     faces = _outward(verts, faces)
-    return RoofSurface(form, zb, verts, faces, inferred, _regions(verts, faces), note=note)
+    return RoofSurface(form, zb, verts, faces, inferred, _regions(verts, faces), gap=ROOF_SLAB, note=note)
 
 
 def _mansard_why(roof, zb, la, wb):
@@ -1020,7 +1026,10 @@ def _mansard_why(roof, zb, la, wb):
     return None
 
 
-def _roof(out, roof, fp, zb, storey, below=None, surf=None):
+def _roof(out, roof, fp, zb, storey, below=None, surf=None, holes=None):
+    """A flat or terrace roof: a deck and a parapet (-> None). A pitched roof: over `fp` each slope region of its surface
+    is a slab ROOF_SLAB thick under its top (`roof:<form>`), open over the dormers (`holes`); past `fp` the overhang is
+    closed down to the eaves, as the drawings box their eaves (-> the surface)."""
     roof = roof or {"form": "flat"}
     surf = surf or roof_surface(roof, fp, zb, below)
     if surf is None:
@@ -1030,8 +1039,13 @@ def _roof(out, roof, fp, zb, storey, below=None, surf=None):
         if par > 0.10:
             _add(out, "wall", fp.difference(fp.buffer(-0.2, join_style=2)), zb + 0.10, zb + par, storey, "roof:parapet")
         return None
-    out.append({"cls": "roof", "polygon": None, "z0": surf.zb, "z1": max(v[2] for v in surf.verts), "storey": storey,
-                "id": f"roof:{surf.form}", "inferred": surf.inferred, "mesh": {"verts": surf.verts, "faces": surf.faces}})
+    rid = f"roof:{surf.form}"
+    for g, top in surf.regions:
+        g, low = g.difference(holes) if holes is not None else g, _lower(top, ROOF_SLAB)
+        inside = g.intersection(fp)   # over the rooms: a slab that never hangs below the eaves (a mansard's steep slope has no fascia)
+        _add_sloped(out, "roof", _half(inside, low, surf.zb, True), low, top, storey, rid, surf.inferred)
+        _add_sloped(out, "roof", _half(inside, low, surf.zb, False), surf.zb, top, storey, rid, surf.inferred)
+        _add_sloped(out, "roof", g.difference(fp), surf.zb, top, storey, rid, surf.inferred)   # the overhang: boxed down to the eaves
     return surf
 
 

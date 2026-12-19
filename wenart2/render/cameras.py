@@ -24,7 +24,7 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 
-from wenart2.build.recipe import Model
+from wenart2.build.recipe import Model, z_at
 
 SENSOR = 36.0           # mm, horizontal; the frame is 3:2
 INTERIOR_LENS = 18.0    # wide: 90 degrees across
@@ -290,7 +290,8 @@ def _building_points(model: Model) -> np.ndarray:
         if p.get("mesh"):
             pts += [tuple(q) for q in p["mesh"]["verts"]]
         else:
-            pts += [(x, y, z) for x, y in p["polygon"].exterior.coords for z in (p.get("z0", g), p["z1"])]
+            pts += [(x, y, z) for x, y in p["polygon"].exterior.coords
+                    for z in (z_at({"z0": g, **p}, x, y) if "z0_plane" in p or "z1_plane" in p else (p.get("z0", g), p["z1"]))]   # a sloped slab: its corners
     return np.unique(np.round(np.array(pts, float), 2), axis=0)
 
 
