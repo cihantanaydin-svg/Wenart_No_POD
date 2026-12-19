@@ -1,5 +1,7 @@
 """python -m wenart2.inspect elevations <build dir> <check dir> <ingest dir> --out <dir>
 Per elevation sheet: the sheet's linework, the built model seen from that side, both overlaid, and elevations.json.
+python -m wenart2.inspect sections <build dir> <check dir> <ingest dir> --out <dir>
+Per section of the brief: the model cut along the section line, the sheet's linework, both overlaid, and sections.json.
 python -m wenart2.inspect drawn <build dir> <check dir> <ingest dir>
 Per exterior view: drawn.png and lines_drawn.png (the elevations' own lines in perspective on the model), and drawn.json.
 python -m wenart2.inspect job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <extras.json>]
@@ -30,6 +32,10 @@ def main(argv=None):
     e.add_argument("check_dir")
     e.add_argument("ingest_dir")
     e.add_argument("--out", required=True)
+    sc = sub.add_parser("sections", help="the model cut along each section line against its section sheet")
+    for n in ("build_dir", "check_dir", "ingest_dir"):
+        sc.add_argument(n)
+    sc.add_argument("--out", required=True)
     d = sub.add_parser("drawn", help="the elevations' linework in perspective, per exterior view")
     d.add_argument("build_dir")
     d.add_argument("check_dir")
@@ -103,6 +109,18 @@ def main(argv=None):
     if a.cmd == "gate":
         from wenart2.inspect import extras
         extras.gate(a.check_dir, a.ingest_dir, a.read_dir)
+        return 0
+    if a.cmd == "sections":
+        from wenart2.inspect import section
+        res = section.run(a.build_dir, a.check_dir, a.ingest_dir, a.out)
+        for sid, r in res["sections"].items():
+            s, worst = r["silhouette"], max(abs(t["residual_m"]) for t in r["ties"])
+            lv = [x["diff_m"] for x in r["levels"] if x["diff_m"] is not None]
+            print(f"{sid} {r['name']}: ties worst {worst} m; covers drawing {s['model_covers_drawing']}, outside {s['model_outside_drawing']}, "
+                  f"IoU {s['model_iou']}; levels worst {max(map(abs, lv)) if lv else None} m"
+                  + ("" if s["measure_usable"] else f" (NOT USABLE: {s['note']})"))
+        for k in res["skipped"]:
+            print(f"{k['sheet']} {k['name']}: skipped, {k['why']}")
         return 0
     if a.cmd == "drawn":
         from wenart2.inspect import drawn

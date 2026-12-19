@@ -242,8 +242,8 @@ def sheet_segments(ingest_dir, brief, m: SideMap, tags: bool = True):
         g = 0.01 * max(x1 - x0, y1 - y0)
         mid_x, mid_y = (seg[:, 0] + seg[:, 2]) / 2, (seg[:, 1] + seg[:, 3]) / 2
         seg = seg[(mid_x >= x0 - g) & (mid_x <= x1 + g) & (mid_y >= y0 - g) & (mid_y <= y1 + g)]
-    u = m.unit_m
-    return np.column_stack([seg[:, 0] * u, (seg[:, 1] - m.zero_y) * u, seg[:, 2] * u, (seg[:, 3] - m.zero_y) * u])
+    u, h = m.unit_m, getattr(m, "height_unit_m", m.unit_m)       # a section's heights can have their own scale (section.py)
+    return np.column_stack([seg[:, 0] * u, (seg[:, 1] - m.zero_y) * h, seg[:, 2] * u, (seg[:, 3] - m.zero_y) * h])
 
 
 def draw_lines(img, segs, fr: Frame, colour, aa=True):
@@ -372,7 +372,7 @@ def side_masks(prisms, m: SideMap, segs):
     # stage 1: the drawing's building on the sheet's own region, to find the frame
     if m.region:
         rx0, ry0, rx1, ry1 = m.region
-        rX0, rX1, rH1 = rx0 * m.unit_m, rx1 * m.unit_m, (ry1 - m.zero_y) * m.unit_m
+        rX0, rX1, rH1 = rx0 * m.unit_m, rx1 * m.unit_m, (ry1 - m.zero_y) * getattr(m, "height_unit_m", m.unit_m)
     else:
         rX0, rX1, rH1 = (segs[:, [0, 2]].min(), segs[:, [0, 2]].max(), segs[:, [1, 3]].max()) if len(segs) else (mx0, mx1, mtop)
     f1 = Frame(rX0, rX1, m.ground - BELOW_M, max(rH1, m.ground + 1.0))
@@ -411,12 +411,9 @@ def diff_picture(sil, mod, segs, fr: Frame):
 
 # ---------------------------------------------------------------- one sheet
 
-def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None):
-    m = SideMap(brief, check, sheet, origin)
-    segs = sheet_segments(ingest_dir, brief, m)
-    s = side_masks(prisms, m, segs)
-    fr, r, sil, info, info1, mtop, dtop = (s[k] for k in ("fr", "r", "sil", "info", "info1", "mtop", "dtop"))
-    mod = r["mask"]
+def silhouette_json(s):
+    """The silhouette numbers of `side_masks`' result: areas, tops, the model's cover of the drawing, its part outside, IoU."""
+    fr, sil, mod, info, info1, mtop, dtop = s["fr"], s["sil"], s["r"]["mask"], s["info"], s["info1"], s["mtop"], s["dtop"]
     d_area, m_area = int(sil.sum()), int(mod.sum())
     inter = int((sil & mod).sum())
     sil_json = {"drawing_silhouette": info, "drawing_area_m2": round(d_area / fr.ppm ** 2, 1), "model_area_m2": round(m_area / fr.ppm ** 2, 1),
@@ -427,6 +424,16 @@ def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None)
                 "measure_usable": bool(info["usable"] and info1["usable"] and d_area and m_area)}
     if not sil_json["measure_usable"]:
         sil_json["note"] = "the silhouette measure is not usable: " + (info["note"] or info1["note"] or "an empty silhouette")
+    return sil_json
+
+
+def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None):
+    m = SideMap(brief, check, sheet, origin)
+    segs = sheet_segments(ingest_dir, brief, m)
+    s = side_masks(prisms, m, segs)
+    fr, r, sil = s["fr"], s["r"], s["sil"]
+    mod = r["mask"]
+    sil_json = silhouette_json(s)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     white = np.full((fr.h, fr.w, 3), 255, np.uint8)
