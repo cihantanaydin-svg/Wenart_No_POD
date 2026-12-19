@@ -185,8 +185,10 @@ def build(brief: dict) -> Model:
         for k, st in enumerate(p.get("stairs") or []):
             if _partial(st):
                 _stair(out, ring(st["outline"], s), st.get("up"), st["base"], st["top"] - st["base"], name, k, closed=True)
+            elif nxt is None:   # the top storey's plan draws where the flight from below arrives: a flight up from here would stand through the roof
+                m.notes.append(f"stair with no storey above, not built: {name}:stair{k}")
             else:
-                _stair(out, ring(st["outline"], s), st.get("up"), level, (nxt - level) if nxt is not None else s["height"], name, k)
+                _stair(out, ring(st["outline"], s), st.get("up"), level, nxt - level, name, k)
         balconies = [ring(b["outline"], s) for b in p.get("balconies") or []]
         for k, b in enumerate(p.get("balconies") or []):
             _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None, ground=i == low)

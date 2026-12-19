@@ -469,6 +469,18 @@ def test_stair_without_base_and_top_still_climbs_the_whole_storey(brief):
     assert len(floor["polygon"].interiors) == 1
 
 
+def test_a_whole_storey_stair_on_the_top_storey_is_not_built(brief):
+    """The top storey's plan draws where the flight from below arrives; a flight up from there would stand through the roof."""
+    b = copy.deepcopy(brief)
+    b["storeys"][-1]["stairs"] = [{"outline": rect(100, 100, 300, 500), "up": [0, 1], "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}]
+    m = recipe.build(b)
+    top = b["storeys"][-1]["name"]
+    assert not [p for p in m.prisms if p["cls"] == "stair" and p["storey"] == top]
+    assert f"stair with no storey above, not built: {top}:stair0" in m.notes
+    roof_top = max(p["z1"] for p in m.prisms if p["cls"] == "roof")
+    assert all(p["z1"] <= roof_top for p in m.prisms if p["cls"] == "stair")
+
+
 def test_stair_with_only_one_of_base_and_top_is_a_whole_storey_stair(brief):
     s = stair_pieces(steps_brief(brief, base=0.0))
     assert max(p["z1"] for p in s) > 3.0
