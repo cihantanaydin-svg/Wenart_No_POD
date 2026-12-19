@@ -8,7 +8,7 @@ from PIL import Image
 
 from wenart2 import run
 from wenart2.inspect import pick
-from wenart2.read import furniture, ground, roof, rooms, sections
+from wenart2.read import details, furniture, ground, roof, rooms, sections
 
 
 def room(rid, side, type="living", flat=None):
@@ -34,9 +34,10 @@ def after(argv, flag):
 class Fake:
     """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
 
-    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False, ground_sheets=False, plan_sheets=False):
+    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False, ground_sheets=False, plan_sheets=False,
+                 detail_sheets=False):
         self.root, self.sides, self.packets, self.roof_plan, self.section_sheets = Path(root), sides, list(packets), roof_plan, section_sheets
-        self.ground_sheets, self.plan_sheets = ground_sheets, plan_sheets
+        self.ground_sheets, self.plan_sheets, self.detail_sheets = ground_sheets, plan_sheets, detail_sheets
         self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
@@ -158,6 +159,14 @@ class Fake:
         put(job, "job")
         return job
 
+    def details_job(self, brief_path, ingest, read):
+        self.log("details", str(brief_path))
+        if not self.detail_sheets:
+            return None
+        job = Path(read) / "jobs" / "details.md"
+        put(job, "job")
+        return job
+
     def furniture_job(self, brief_path, ingest, read, rooms_dir, chosen):
         self.log("furniture", str(brief_path))
         put(Path(read) / "furniture_candidates.json", json.dumps({"rooms": {r: {"candidates": []} for r in chosen}}))
@@ -207,7 +216,7 @@ class Fake:
         if job.name == "plans.md":
             put(read / "plan_look.json")
             return
-        if job.name in ("extras.md", "structure.md", "sections.md", "section_fixes.md", "ground.md"):
+        if job.name in ("extras.md", "structure.md", "sections.md", "section_fixes.md", "ground.md", "details.md"):
             put(read / job.name.replace(".md", ".json"))
             return
         if job.name == "furniture.md":
@@ -237,6 +246,7 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(roof, "write_job", f.roof_job)
         monkeypatch.setattr(sections, "write_job", f.sections_job)
         monkeypatch.setattr(ground, "write_job", f.ground_job)
+        monkeypatch.setattr(details, "write_job", f.details_job)
         monkeypatch.setattr(pick, "write_job", f.pick_job)
         monkeypatch.setattr(pick, "apply", f.pick_apply)
         monkeypatch.setattr(run, "AI", None)
@@ -660,6 +670,31 @@ def test_a_set_without_site_section_or_elevation_sheets_passes_the_ground_stage(
     readers_only(f, monkeypatch)
     assert go(tmp_path, "p1", until="ground") == 0
     assert run.Project(tmp_path, "p1").stages["ground"]["note"] == "no site, section or elevation sheet"
+
+
+def test_the_details_stage_asks_a_reader_for_the_detail_sheets_then_checks(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, detail_sheets=True)
+    readers_only(f, monkeypatch)
+    monkeypatch.setattr(run, "AI", lambda job, role: f.ai(job, role) if Path(job).name != "details.md" else None)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="details") == run.EXIT_WAITING
+    st = run.Project(tmp_path, "p1").stages["details"]["waiting_for"][0]
+    assert st["job"] == str(p.read / "jobs" / "details.md") and st["outputs"] == [str(p.read / "details.json")] and st["role"] == "reader"
+    checks = len([e for e in f.calls("check") if e[1] not in ("packets", "apply", "overlay", "apply-complete")])
+    put(p.read / "details.json")
+    assert go(tmp_path, "p1", until="details") == 0
+    assert len([e for e in f.calls("check") if e[1] not in ("packets", "apply", "overlay", "apply-complete")]) > checks     # the check puts the facts in
+    assert run.Project(tmp_path, "p1").stages["details"]["state"] == "done"
+    s = steps(f)
+    assert s.index(("details",)) > s.index(("ground",)) and not f.calls("build")
+    assert run.STAGES.index("details") == run.STAGES.index("ground") + 1 == run.STAGES.index("model") - 1
+
+
+def test_a_set_without_other_sheets_passes_the_details_stage(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    assert go(tmp_path, "p1", until="details") == 0
+    assert run.Project(tmp_path, "p1").stages["details"]["note"] == 'no sheet of the role "other"'
 
 
 def test_the_plans_stage_waits_for_the_inspector_then_merges_gates_and_builds(tmp_path, make, monkeypatch):
