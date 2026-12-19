@@ -1,10 +1,10 @@
 """python -m wenart2.build <brief.json> --out <dir> [--interior <room id | storey name/room id> ...] [--exterior] [--prisms-only]
-[--reuse-exteriors]"""
+[--reuse-exteriors] [--blend]"""
 import argparse
 import json
 from pathlib import Path
 
-from wenart2.build import recipe
+from wenart2.build import blend, recipe
 from wenart2.render import cameras, guide
 
 
@@ -20,14 +20,18 @@ def main(argv=None):
     ap.add_argument("--prisms-only", action="store_true", help="write prisms.json and stop before Blender (for the elevation overlays)")
     ap.add_argument("--reuse-exteriors", action="store_true", help="an exterior view of the last build in --out is kept, not rendered again, "
                     "when its camera is the same and the model is the same but for the furniture")
+    ap.add_argument("--blend", action="store_true", help="write model.blend and model.glb (the 3D model) and stop: no view is rendered")
     a = ap.parse_args(argv)
     brief = json.loads(Path(a.brief).read_text())
     model = recipe.build(brief)
-    if a.prisms_only:
+    if a.prisms_only or a.blend:
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
         (out / "prisms.json").write_text(json.dumps(recipe.to_json(model.prisms)))
         print(f"{len(model.prisms)} prisms -> {out / 'prisms.json'}")
+        if a.blend and not a.prisms_only:
+            m = blend.save_model(out)
+            print(f"{m['objects']} objects, {m['seconds']} s -> {m['blend']}, {m['glb']}")
         return
     res = None if a.res == "auto" else tuple(int(v) for v in a.res.split("x"))
     try:

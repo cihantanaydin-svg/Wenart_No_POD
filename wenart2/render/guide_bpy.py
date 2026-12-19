@@ -4,7 +4,6 @@
 """
 import argparse
 import json
-import math
 import sys
 import time
 from pathlib import Path
@@ -14,15 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import bpy  # noqa: E402
 import numpy as np  # noqa: E402
 import OpenImageIO as oiio  # noqa: E402
-from mathutils import Vector  # noqa: E402
 
 from wenart2.build import blender_scene  # noqa: E402
+from wenart2.build.blender_scene import make_camera, setup_light  # noqa: E402
 from wenart2.render import guide  # noqa: E402
-
-SUN_STRENGTH = 3.5      # Blender sun units (W/m2); v1's 1000 W/m2 needs a matching exposure, here exposure is ours
-SUN_ANGLE_DEG = 4.0     # soft shadows
-SKY = (0.45, 0.60, 0.85)
-SKY_STRENGTH = 1.0
 
 
 def setup_render(scene, w, h, samples):
@@ -37,36 +31,6 @@ def setup_render(scene, w, h, samples):
     c.denoiser = "OPENIMAGEDENOISE"
     scene.render.threads_mode = "AUTO"
     scene.view_settings.view_transform = "Standard"  # tone mapping is done in guide.clay_png
-
-
-def setup_light(scene, sun_from):
-    world = bpy.data.worlds.new("sky")
-    world.use_nodes = True
-    bg = world.node_tree.nodes["Background"]
-    bg.inputs["Color"].default_value = (*SKY, 1)
-    bg.inputs["Strength"].default_value = SKY_STRENGTH
-    scene.world = world
-    sun = bpy.data.lights.new("sun", "SUN")
-    sun.energy, sun.angle = SUN_STRENGTH, math.radians(SUN_ANGLE_DEG)
-    ob = bpy.data.objects.new("sun", sun)
-    scene.collection.objects.link(ob)
-    d = Vector((sun_from[0], sun_from[1], 0.0))
-    d = d.normalized() * 0.55 + Vector((0, 0, 0.83))   # towards the sun: from the street side, 56 degrees up
-    ob.rotation_euler = d.to_track_quat("Z", "Y").to_euler()  # the lamp shines along -Z, so +Z points at the sun
-    return ob
-
-
-def make_camera(scene, rec):
-    cam = bpy.data.cameras.new(rec["id"])
-    cam.lens, cam.sensor_width, cam.sensor_fit = rec["lens"], rec["sensor"], "HORIZONTAL"
-    cam.clip_start, cam.clip_end = rec["clip"]
-    cam.shift_x, cam.shift_y = rec.get("shift_x", 0.0), rec.get("shift_y", 0.0)  # street views: level camera, framing by lens shift
-    ob = bpy.data.objects.new(rec["id"], cam)
-    scene.collection.objects.link(ob)
-    ob.location = Vector(rec["position"])
-    ob.rotation_euler = (Vector(rec["target"]) - ob.location).to_track_quat("-Z", "Y").to_euler()
-    scene.camera = ob
-    return ob
 
 
 def read_exr(path):
