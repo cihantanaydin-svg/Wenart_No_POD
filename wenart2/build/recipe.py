@@ -41,6 +41,7 @@ POST_STANDS_ON = ("wall", "floor", "ceiling", "balcony", "roof")
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
 IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the eaves are this far below its ceiling; a wall piece lower than this is left out
 DORMER_SIDE, DORMER_HEAD = 0.25, 0.0     # a dormer front reaches this far past the opening's sides, and above its head
+DORMER_MIN = 0.10        # an opening's head this far above the roof's underside gets a dormer; less ends inside the roof slab
 INNER_FROM_EDGE = 0.6    # an opening further than this inside the footprint's edge is between rooms: it gets no dormer
 DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
 DORMER_RUN = 60.0                          # a cheek is cut from a strip this long; the roof surface and the footprint end it
@@ -570,9 +571,10 @@ def _under_roof(out, g, a, b, storey, clip):
 
 
 def _through_roof(surf, c, rec):
-    """Does the opening's head reach above the roof's underside somewhere along its width?"""
+    """Does the opening's head reach DORMER_MIN or more above the roof's underside somewhere along its width? A head that
+    ends inside the roof slab needs no dormer: the slab hides it."""
     (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
-    return c["z1"] > min(surf.under(mx + dx * t, my + dy * t) for t in (-w / 2, 0.0, w / 2))
+    return c["z1"] > min(surf.under(mx + dx * t, my + dy * t) for t in (-w / 2, 0.0, w / 2)) + DORMER_MIN
 
 
 def _front(surf, rec, walls):

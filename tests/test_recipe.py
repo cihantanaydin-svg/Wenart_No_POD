@@ -1648,3 +1648,11 @@ def test_a_terrace_slab_on_the_ground_takes_its_place_out_of_the_ground(brief):
     pt = slab["polygon"].representative_point().coords[0]
     assert not solid_at(m, "ground", pt, m.ground_z - 0.05)                 # two solids in one place render black
     assert solid_at(m, "ground", (pt[0] + 3.0, pt[1]), m.ground_z - 0.05)
+
+
+def test_a_head_that_ends_inside_the_roof_slab_needs_no_dormer():
+    surf = recipe.RoofSurface("gable", 3.0, [], [], False, [(Polygon([(-5, -5), (5, -5), (5, 5), (-5, 5)]), (5.0, 0.0, 0.0))], gap=recipe.ROOF_SLAB)
+    rec = {"mid": (0.0, 0.0), "dir": (1.0, 0.0), "width": 1.0}
+    under = 5.0 - recipe.ROOF_SLAB
+    assert not recipe._through_roof(surf, {"z1": under + recipe.DORMER_MIN - 0.01}, rec)     # hidden in the slab
+    assert recipe._through_roof(surf, {"z1": under + recipe.DORMER_MIN + 0.01}, rec)
