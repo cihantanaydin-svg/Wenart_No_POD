@@ -2,6 +2,8 @@
 Per elevation sheet: the sheet's linework, the built model seen from that side, both overlaid, and elevations.json.
 python -m wenart2.inspect sections <build dir> <check dir> <ingest dir> --out <dir>
 Per section of the brief: the model cut along the section line, the sheet's linework, both overlaid, and sections.json.
+python -m wenart2.inspect plans <build dir> <check dir> <ingest dir> --out <dir>
+Per storey with a plan sheet: the model cut 1.2 m above the storey's level, seen from above, over the plan sheet, and plans.json.
 python -m wenart2.inspect drawn <build dir> <check dir> <ingest dir>
 Per exterior view: drawn.png and lines_drawn.png (the elevations' own lines in perspective on the model), and drawn.json.
 python -m wenart2.inspect job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <extras.json>]
@@ -40,6 +42,10 @@ def main(argv=None):
     for n in ("build_dir", "check_dir", "ingest_dir"):
         sc.add_argument(n)
     sc.add_argument("--out", required=True)
+    pl = sub.add_parser("plans", help="the model cut level through each storey against its plan sheet")
+    for n in ("build_dir", "check_dir", "ingest_dir"):
+        pl.add_argument(n)
+    pl.add_argument("--out", required=True)
     d = sub.add_parser("drawn", help="the elevations' linework in perspective, per exterior view")
     d.add_argument("build_dir")
     d.add_argument("check_dir")
@@ -146,6 +152,15 @@ def main(argv=None):
                   + ("" if s["measure_usable"] else f" (NOT USABLE: {s['note']})"))
         for k in res["skipped"]:
             print(f"{k['sheet']} {k['name']}: skipped, {k['why']}")
+        return 0
+    if a.cmd == "plans":
+        from wenart2.inspect import plan
+        res = plan.run(a.build_dir, a.check_dir, a.ingest_dir, a.out)
+        for sid, r in res["sheets"].items():
+            print(f"{sid} {r['storey']} (cut {r['cut_level_m']} m): cut walls on a drawn line {r['cut_wall_on_line']} "
+                  f"(area {r['cut_wall_area_m2']} m2), outline on a drawn line {r['outline_on_line']} ({r['outline_length_m']} m)")
+        for k in res["skipped"]:
+            print(f"{k['sheet']} {k['storey']}: skipped, {k['why']}")
         return 0
     if a.cmd == "drawn":
         from wenart2.inspect import drawn

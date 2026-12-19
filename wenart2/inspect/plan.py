@@ -1,0 +1,272 @@
+"""The model cut level through each storey, seen straight down and laid over that storey's plan sheet: the twin of
+section.py for the plans.
+
+Per storey that has a plan sheet (a typical floor that shares one sheet is done once, for the lowest storey) four things:
+  <sheet>_plan_drawing.png  the sheet's lines (dimensions and tags left out), grey
+  <sheet>_plan_model.png    the model cut CUT_M above the storey's level, seen from above: the faces in the cut plane dark
+                            (walls, slabs, roofs); below the cut what lies highest: floors, balcony slabs, stair treads, railings,
+                            glass (blue), door leaves (beige), roofs of lower parts (pink), the ground (pale green); furniture left out
+  <sheet>_plan_overlay.png  the model pale, its outlines orange, the sheet's lines blue over it
+  plans.json                per sheet: storey, cut level, frame, px per m, and two numbers
+                            `cut_wall_on_line`  share of the model's cut wall area within WALL_TOL_M of a drawn line
+                            `outline_on_line`   share of the outer outline of the model's cut within OUTLINE_TOL_M of a drawn line
+Frame: world metres as in recipe.build (x right, y up, like the sheet), PPM pixels per metre. A storey's plan point q (drawing
+units) is at world ((q + shift) * unit_m - origin), `shift` as `check.roof.stack_shift` and `origin` as `recipe.build(brief).origin`.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from wenart2.check.roof import _plan_of, stack_shift
+from wenart2.check.sheetfiles import sheet_files
+from wenart2.inspect import elevation as el
+
+CUT_M = 1.2              # the cut plane lies this far above the storey's level
+WALL_TOL_M = 0.10        # a cut wall pixel this close to a drawn line is on the drawing
+OUTLINE_TOL_M = 0.15     # a pixel of the cut's outer outline this close to a drawn line is on the drawing
+PAD_M = 2.0
+EPS = 1e-6
+CUT_DARK = (80, 80, 80)
+BLACK = (0, 0, 0)
+WHITE = (255, 255, 255)
+BELOW = {"wall": (232, 232, 232), "ceiling": (232, 232, 232), "floor": (212, 212, 212), "balcony": (198, 198, 198),
+         "stair": (225, 225, 200), "railing": (150, 150, 150), "frame": (170, 170, 170), "glass": (150, 200, 245),
+         "door": (215, 190, 150), "roof": (240, 150, 150), "ground": (205, 230, 200)}
+DARK_WHEN_CUT = {"wall", "ceiling", "floor", "balcony", "roof"}    # other classes keep their colour in the cut
+LEFT_OUT = {"furniture"}
+CLASSES = sorted(BELOW)
+
+
+class PlanError(ValueError):
+    """A storey whose plan cannot be laid over its sheet."""
+
+
+class PlanMap:
+    """Plan units of one storey <-> world metres."""
+
+    def __init__(self, brief, storey, origin=None):
+        self.unit = float(brief["unit_m"])
+        self.shift = np.asarray(stack_shift(brief, storey), float)
+        if origin is None:
+            from wenart2.build import recipe
+            origin = recipe.build(brief).origin
+        self.origin = np.asarray(origin, float)
+
+    def plan_to_world(self, pts):
+        return (np.asarray(pts, float).reshape(-1, 2) + self.shift) * self.unit - self.origin
+
+    def world_to_plan(self, pts):
+        return (np.asarray(pts, float).reshape(-1, 2) + self.origin) / self.unit - self.shift
+
+
+# ---------------------------------------------------------------- the storeys that get a picture
+
+def plan_storeys(brief, ingest_dir):
+    """[(storey, sheet id, [names of the storeys that share the plan])] one per plan sheet, the lowest storey of each; a storey
+    whose sheet is no plan sheet of the brief or has no files is left out."""
+    sheets = {s["id"]: s for s in brief["sheets"]}
+    groups = {}
+    for s in sorted(brief["storeys"], key=lambda s: s["level"]):
+        sid = _plan_of(brief, s).get("sheet")
+        if sid in sheets and sheets[sid].get("role") == "plan" and sheet_files(ingest_dir, sid, sheets[sid].get("region")) is not None:
+            groups.setdefault(sid, []).append(s)
+    return [(g[0], sid, [x["name"] for x in g[1:]]) for sid, g in groups.items()]
+
+
+# ---------------------------------------------------------------- the model seen from above
+
+def _plane(spec, x, y):
+    return spec if isinstance(spec, (int, float)) else spec[0] + spec[1] * x + spec[2] * y
+
+
+def _poly_mask(p, fr, box):
+    """The prism's plan polygon on pixels i0:i1, j0:j1 of the frame (box), holes left out."""
+    i0, j0, i1, j1 = box
+    m = np.zeros((j1 - j0, i1 - i0), np.uint8)
+    for ring, v in [(p["ext"], 1)] + [(h, 0) for h in p.get("holes") or []]:
+        u, w = fr.uv(np.array(ring, float)[:, 0], np.array(ring, float)[:, 1])
+        pts = np.round(np.column_stack([u - i0, w - j0]) * 16).astype(np.int32)
+        cv2.fillPoly(m, [pts], v, lineType=cv2.LINE_8, shift=4)
+    return m.astype(bool)
+
+
+def _box(xy, fr):
+    u, v = fr.uv(xy[:, 0], xy[:, 1])
+    i0, i1 = max(int(np.floor(u.min())), 0), min(int(np.ceil(u.max())) + 1, fr.w)
+    j0, j1 = max(int(np.floor(v.min())), 0), min(int(np.ceil(v.max())) + 1, fr.h)
+    return (i0, j0, i1, j1) if i0 < i1 and j0 < j1 else None
+
+
+def _spans(p, fr):
+    """(box, mask, zlo, zhi) of one prism over the pixels it covers: its lowest and highest z at each pixel; None off the frame."""
+    if p.get("mesh"):
+        v = np.array(p["mesh"]["verts"], float)
+        box = _box(v[:, :2], fr)
+        if box is None:
+            return None
+        i0, j0, i1, j1 = box
+        hi = np.full((j1 - j0, i1 - i0), -np.inf, np.float32)
+        lo = hi.copy()
+        ids = np.zeros(hi.shape, np.int32)
+        for f in p["mesh"]["faces"]:
+            P = v[f]
+            u, w = fr.uv(P[:, 0], P[:, 1])
+            for k in range(1, len(P) - 1):
+                t = [0, k, k + 1]
+                el._fill_triangle(hi, ids, u[t] - i0, w[t] - j0, P[t, 2], 0)
+                el._fill_triangle(lo, ids, u[t] - i0, w[t] - j0, -P[t, 2], 0)
+        return box, np.isfinite(hi), -lo, hi
+    box = _box(np.array(p["ext"], float), fr)
+    if box is None:
+        return None
+    i0, j0, i1, j1 = box
+    mask = _poly_mask(p, fr, box)
+    if "z0_plane" in p or "z1_plane" in p:
+        x = fr.x0 + (np.arange(i0, i1) + 0.5) / fr.ppm
+        y = fr.h1 - (np.arange(j0, j1) + 0.5)[:, None] / fr.ppm
+        return box, mask, _plane(p.get("z0_plane", p["z0"]), x, y), _plane(p.get("z1_plane", p["z1"]), x, y)
+    return box, mask, p["z0"], p["z1"]
+
+
+def top_view(prisms, cut, fr: el.Frame):
+    """The model below the level `cut`, seen from above. Per pixel the prism whose top is highest below the cut; a pixel is cut
+    where that prism goes on up through the cut. -> dict(idx (prism index or -1), cut (bool), top (m), cls (index or -1),
+    key, rgb, edges)."""
+    H, W = fr.h, fr.w
+    top = np.full((H, W), -np.inf, np.float32)
+    idx = np.full((H, W), -1, np.int32)
+    cutf = np.zeros((H, W), bool)
+    for k, p in enumerate(prisms):
+        if p["cls"] in LEFT_OUT or p["cls"] not in BELOW or p["z0"] >= cut - EPS:
+            continue
+        s = _spans(p, fr)
+        if s is None:
+            continue
+        (i0, j0, i1, j1), mask, zlo, zhi = s
+        valid = mask & (zlo < cut - EPS)
+        t = np.minimum(zhi, cut)
+        upd = valid & (t > top[j0:j1, i0:i1] + EPS)
+        top[j0:j1, i0:i1][upd] = np.broadcast_to(t, upd.shape)[upd]
+        idx[j0:j1, i0:i1][upd] = k
+        cutf[j0:j1, i0:i1][upd] = (np.broadcast_to(zhi, upd.shape) >= cut - EPS)[upd] & (p["cls"] != "ground")
+    have = idx >= 0
+    cls_of = np.array([CLASSES.index(p["cls"]) if p["cls"] in CLASSES else -1 for p in prisms] + [-1])
+    st = {}
+    st_of = np.array([st.setdefault(p["storey"], len(st)) for p in prisms] + [-1])
+    cls = cls_of[idx]
+    key = np.where(have, cls * 1000 + st_of[idx] + cutf * 500000, -1)
+    rgb = np.full((H, W, 3), 255, np.uint8)
+    for ci, name in enumerate(CLASSES):
+        rgb[cls == ci] = BELOW[name]
+        if name in DARK_WHEN_CUT:
+            rgb[(cls == ci) & cutf] = CUT_DARK
+    edges = np.zeros((H, W), bool)
+    for dy, dx in ((0, 1), (1, 0)):
+        a, b = key[: H - dy, : W - dx], key[dy:, dx:]
+        ta, tb = top[: H - dy, : W - dx], top[dy:, dx:]
+        jump = have[: H - dy, : W - dx] & have[dy:, dx:] & (np.abs(np.nan_to_num(ta, neginf=0) - np.nan_to_num(tb, neginf=0)) > el.JUMP_M)
+        edges[: H - dy, : W - dx] |= (a != b) | jump
+    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges}
+
+
+# ---------------------------------------------------------------- the numbers
+
+def drawn_distance(segs, fr: el.Frame):
+    """Distance in metres from each pixel to the nearest drawn line (inf where there is none)."""
+    img = np.zeros((fr.h, fr.w, 3), np.uint8)
+    el.draw_lines(img, segs, fr, (255, 255, 255), aa=False)
+    line = img[..., 0] > 0
+    if not line.any():
+        return np.full((fr.h, fr.w), np.inf, np.float32)
+    return cv2.distanceTransform((~line).astype(np.uint8), cv2.DIST_L2, 3) / fr.ppm
+
+
+def cut_numbers(view, dist, fr: el.Frame, wall_class="wall"):
+    """The two shares: cut wall area near a drawn line; outer outline of the cut near a drawn line. None where nothing is cut."""
+    wall = view["cut"] & (view["cls"] == CLASSES.index(wall_class))
+    solid = view["cut"] & (view["cls"] >= 0)
+    filled = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    h = np.pad(filled, 1)
+    ff = h.copy()
+    cv2.floodFill(ff, np.zeros((h.shape[0] + 2, h.shape[1] + 2), np.uint8), (0, 0), 2, flags=4)
+    filled = (ff[1:-1, 1:-1] != 2).astype(np.uint8)                   # the cut with its holes (rooms, courtyards) filled
+    edge = (filled > 0) & (cv2.erode(filled, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0)
+    return {"cut_wall_area_m2": round(float(wall.sum()) / fr.ppm ** 2, 2),
+            "cut_wall_on_line": round(float((wall & (dist <= WALL_TOL_M)).sum()) / wall.sum(), 3) if wall.any() else None,
+            "outline_length_m": round(float(edge.sum()) / fr.ppm, 1),
+            "outline_on_line": round(float((edge & (dist <= OUTLINE_TOL_M)).sum()) / edge.sum(), 3) if edge.any() else None}
+
+
+# ---------------------------------------------------------------- one sheet
+
+def sheet_lines(ingest_dir, brief, sheet, pm: PlanMap):
+    """The sheet's lines (n,4) as world metres (X0, Y0, X1, Y1), without dimensions and tags."""
+    sh = next(s for s in brief["sheets"] if s["id"] == sheet)
+    m = SimpleNamespace(sheet=sheet, region=sh.get("region"), unit_m=pm.unit, zero_y=0.0)
+    segs = el.sheet_segments(ingest_dir, brief, m, tags=False, dims=False)
+    off = pm.shift * pm.unit - pm.origin
+    return segs + np.array([off[0], off[1], off[0], off[1]]) if len(segs) else segs
+
+
+def frame_of(brief, storey, prisms, pm: PlanMap):
+    """The storey's own model and its plan's points, plus PAD_M."""
+    plan = _plan_of(brief, storey)
+    pts = [np.array(plan.get("outline") or [], float).reshape(-1, 2)] + [np.array(r["outline"], float).reshape(-1, 2) for r in plan.get("rooms") or []]
+    xy = [pm.plan_to_world(q) for q in pts if len(q)]
+    for p in prisms:
+        if p["storey"] in (storey["name"], "extras") and p["cls"] not in LEFT_OUT | {"ground"}:
+            v = np.array(p["mesh"]["verts"], float)[:, :2] if p.get("mesh") else np.array(p["ext"], float)
+            xy.append(v)
+    if not xy:
+        raise PlanError("no plan points and no model for this storey")
+    xy = np.vstack(xy)
+    return el.Frame(xy[:, 0].min() - PAD_M, xy[:, 0].max() + PAD_M, xy[:, 1].min() - PAD_M, xy[:, 1].max() + PAD_M)
+
+
+def process_storey(brief, prisms, ingest_dir, storey, sheet, same, out_dir, origin=None):
+    pm = PlanMap(brief, storey, origin)
+    cut = float(storey["level"]) + CUT_M
+    fr = frame_of(brief, storey, prisms, pm)
+    segs = sheet_lines(ingest_dir, brief, sheet, pm)
+    view = top_view(prisms, cut, fr)
+    if not view["cut"].any():
+        raise PlanError("the cut plane meets nothing of the model")
+    dist = drawn_distance(segs, fr)
+    model = view["rgb"].copy()
+    model[view["edges"]] = BLACK
+    overlay = (view["rgb"].astype(np.float32) * 0.5 + 127.5).astype(np.uint8)
+    overlay[view["edges"]] = el.ORANGE
+    el.draw_lines(overlay, segs, fr, el.BLUE)
+    drawing = np.full((fr.h, fr.w, 3), 255, np.uint8)
+    el.draw_lines(drawing, segs, fr, el.GREY)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, img in (("drawing", drawing), ("model", model), ("overlay", overlay)):
+        Image.fromarray(img).save(out / f"{sheet}_plan_{name}.png")
+    return {"storey": storey["name"], "also_for": same, "cut_level_m": round(cut, 3), "unit_m": pm.unit,
+            "plan_shift": [round(float(v), 3) for v in pm.shift], "origin": [round(float(v), 3) for v in pm.origin],
+            "frame": {"x0_m": round(fr.x0, 2), "x1_m": round(fr.x1, 2), "y0_m": round(fr.h0, 2), "y1_m": round(fr.h1, 2),
+                      "px_per_m": round(fr.ppm, 2), "size_px": [fr.w, fr.h]},
+            "segments": int(len(segs)), **cut_numbers(view, dist, fr)}
+
+
+def run(build_dir, check_dir, ingest_dir, out_dir):
+    prisms = json.loads((Path(build_dir) / "prisms.json").read_text(encoding="utf-8"))
+    brief = json.loads((Path(check_dir) / "brief.json").read_text(encoding="utf-8"))
+    from wenart2.build import recipe
+    origin = recipe.build(brief).origin
+    res = {"project": brief.get("project"), "cut_above_level_m": CUT_M, "sheets": {}, "skipped": []}
+    for storey, sheet, same in plan_storeys(brief, ingest_dir):
+        try:
+            res["sheets"][sheet] = process_storey(brief, prisms, ingest_dir, storey, sheet, same, out_dir, origin)
+        except PlanError as e:
+            res["skipped"].append({"sheet": sheet, "storey": storey["name"], "why": str(e)})
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    (Path(out_dir) / "plans.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+    return res

@@ -1,0 +1,141 @@
+"""The model cut level through a storey, seen from above and laid over the plan sheet (inspect/plan.py), on the fixture house:
+10 x 8 m, drawing units of 1 cm, one storey (ZEMİN KAT, level 0) with a door D1 and windows W1, W3."""
+import copy
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+from shapely.geometry import box
+
+from wenart2.build import recipe
+from wenart2.inspect import __main__ as cli
+from wenart2.inspect import elevation as el
+from wenart2.inspect import plan as pl
+from wenart2.inspect import section as sc
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(scope="module")
+def house():
+    brief = json.loads((FIX / "house.json").read_text(encoding="utf-8"))
+    model = recipe.build(brief)
+    return brief, model, recipe.to_json(model.prisms)
+
+
+def wall_lines(prisms, pm, cut=1.2, keep=None):
+    """Plan-unit segments along the rings of the wall prisms the cut plane goes through: what a sheet draws where the model has walls."""
+    segs = []
+    for p in prisms:
+        if p["cls"] != "wall" or not p["z0"] < cut < p["z1"] or "ext" not in p:
+            continue
+        for ring in [p["ext"]] + (p.get("holes") or []):
+            q = pm.world_to_plan(ring)
+            segs += [[*a, *b] for a, b in zip(q, np.roll(q, -1, axis=0))]
+    return np.array(segs, float)
+
+
+def write_ingest(root, segs):
+    d = root / "ingest"
+    d.mkdir(parents=True, exist_ok=True)
+    np.savez(d / "S1.segments.npz", seg=np.asarray(segs, float))
+    return d
+
+
+def test_the_map_goes_back_and_forth_and_follows_the_anchor_shift(house):
+    brief, model, _ = house
+    b = copy.deepcopy(brief)
+    s0 = b["storeys"][0]
+    s0["anchor"] = {"name": "A", "at": [0.0, 0.0], "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}
+    b["storeys"][1]["anchor"] = {**s0["anchor"], "at": [50.0, 30.0]}
+    pm0, pm1 = pl.PlanMap(b, b["storeys"][0], model.origin), pl.PlanMap(b, b["storeys"][1], model.origin)
+    q = np.array([[0.0, 0.0], [123.4, 567.8], [1000.0, 800.0]])
+    for pm in (pm0, pm1):
+        assert np.allclose(pm.world_to_plan(pm.plan_to_world(q)), q)
+    assert np.allclose(pm0.plan_to_world([[0, 0]]), [[-5.0, -4.0]])                    # origin: the centre of the building
+    assert np.allclose(pm1.plan_to_world([[50, 30]]), pm0.plan_to_world([[0, 0]]))     # the anchors meet in the world
+
+
+def test_the_cut_shows_walls_dark_and_an_opening_as_a_gap_with_glass(house):
+    _, model, prisms = house
+    fr = el.Frame(-7.0, 7.0, -6.0, 6.0)
+    v = pl.top_view(prisms, 1.2, fr)
+    px = lambda x, y: (int(fr.uv(x, y)[0]), int(fr.uv(x, y)[1]))          # noqa: E731
+    cls = lambda x, y: pl.CLASSES[v["cls"][px(x, y)[1], px(x, y)[0]]]    # noqa: E731
+    assert tuple(v["rgb"][px(0.0, 3.9)[1], px(0.0, 3.9)[0]]) == pl.CUT_DARK and v["cut"][px(0.0, 3.9)[1], px(0.0, 3.9)[0]]   # north wall
+    assert cls(-2.4, -3.87) == "glass" and v["cut"][px(-2.4, -3.87)[1], px(-2.4, -3.87)[0]]   # window W1: glass where the wall is cut away
+    assert tuple(v["rgb"][px(-2.4, -3.87)[1], px(-2.4, -3.87)[0]]) == pl.BELOW["glass"]
+    assert cls(1.12, -0.5) == "door"                                      # door D1: its leaf
+    assert cls(0.0, 0.0) == "floor" and not v["cut"][px(0.0, 0.0)[1], px(0.0, 0.0)[0]]   # the room: its floor, seen from above
+    assert cls(0.0, 5.0) == "ground"                                      # outside the walls
+
+
+def test_nothing_above_the_cut_is_seen(house):
+    _, _, prisms = house
+    fr = el.Frame(-7.0, 7.0, -6.0, 6.0)
+    low = pl.top_view(prisms, 0.5, fr)                                    # below the window sills: no glass in the cut
+    assert (low["cls"] == pl.CLASSES.index("glass")).sum() == 0
+    u, v = (int(a) for a in fr.uv(-2.4, -3.87))
+    assert pl.CLASSES[low["cls"][v, u]] == "wall"                          # the sill wall stands there, cut
+    assert not (low["cls"] == pl.CLASSES.index("ceiling")).any()           # the storey's ceiling is above the cut
+    box_ = {"cls": "furniture", "z0": 0.0, "z1": 0.8, "storey": "ZEMİN KAT", "id": "bed", "ext": [[-1, -1], [1, -1], [1, 1], [-1, 1]], "holes": []}
+    with_bed = pl.top_view(prisms + [box_], 1.2, fr)
+    assert (with_bed["rgb"] == pl.top_view(prisms, 1.2, fr)["rgb"]).all()  # furniture is left out
+
+
+def test_a_wall_drawn_where_the_model_has_one_gives_high_shares(house, tmp_path):
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    out = tmp_path / "out"
+    r = pl.process_storey(brief, prisms, write_ingest(tmp_path, wall_lines(prisms, pm)), brief["storeys"][0], "S1", [], out, model.origin)
+    assert r["cut_wall_on_line"] > 0.8 and r["outline_on_line"] > 0.95      # a 25 cm wall: its middle is 12 cm from either drawn face
+    assert r["cut_level_m"] == 1.2 and r["frame"]["px_per_m"] == 100.0
+    for n in ("drawing", "model", "overlay"):
+        assert Image.open(out / f"S1_plan_{n}.png").size == tuple(r["frame"]["size_px"])
+
+
+def test_a_model_without_a_wall_the_sheet_draws_gives_a_lower_outline_share(house, tmp_path):
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    ingest = write_ingest(tmp_path, wall_lines(prisms, pm))
+    west, east = box(-6.0, -6.0, 3.0, 6.0), box(3.0, -6.0, 6.0, 6.0)      # the east wall stands 1 m inside, not where the sheet draws it
+    moved = []
+    for p in prisms:
+        if p["cls"] != "wall" or "ext" not in p:
+            moved.append(p)
+            continue
+        moved += sc.clip_flat(p, west)
+        for q in sc.clip_flat(p, east):
+            q["ext"] = [[x - 1.0, y] for x, y in q["ext"]]
+            q["holes"] = [[[x - 1.0, y] for x, y in h] for h in q["holes"]]
+            moved.append(q)
+    full = pl.process_storey(brief, prisms, ingest, brief["storeys"][0], "S1", [], tmp_path / "a", model.origin)
+    part = pl.process_storey(brief, moved, ingest, brief["storeys"][0], "S1", [], tmp_path / "b", model.origin)
+    assert part["outline_on_line"] < full["outline_on_line"] - 0.2
+    assert part["cut_wall_on_line"] < full["cut_wall_on_line"] - 0.05
+
+
+def test_run_writes_plans_json_and_the_cli_prints_a_line_per_sheet(house, tmp_path, capsys):
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    ingest = write_ingest(tmp_path, wall_lines(prisms, pm))
+    (tmp_path / "check").mkdir()
+    (tmp_path / "build").mkdir()
+    (tmp_path / "check" / "brief.json").write_text(json.dumps(brief), encoding="utf-8")
+    (tmp_path / "build" / "prisms.json").write_text(json.dumps(prisms), encoding="utf-8")
+    assert cli.main(["plans", str(tmp_path / "build"), str(tmp_path / "check"), str(ingest), "--out", str(tmp_path / "ins")]) == 0
+    res = json.loads((tmp_path / "ins" / "plans.json").read_text(encoding="utf-8"))
+    assert list(res["sheets"]) == ["S1"] and res["sheets"]["S1"]["storey"] == "ZEMİN KAT" and res["sheets"]["S1"]["also_for"] == ["1. KAT"]
+    assert "S1 ZEMİN KAT" in capsys.readouterr().out and not res["skipped"]
+
+
+def test_a_storey_that_is_like_another_shares_its_picture(house, tmp_path):
+    brief, _, _ = house
+    b = copy.deepcopy(brief)
+    b["storeys"][1].pop("sheet", None)
+    b["storeys"][1]["like"] = b["storeys"][0]["name"]
+    got = pl.plan_storeys(b, write_ingest(tmp_path, np.zeros((0, 4))))
+    assert [(s["name"], sid, same) for s, sid, same in got] == [("ZEMİN KAT", "S1", ["1. KAT"])]
+    assert pl.plan_storeys(b, tmp_path / "nowhere") == []                  # no files: no picture
