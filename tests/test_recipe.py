@@ -73,8 +73,8 @@ def test_storeys_sit_at_their_levels(brief):
         floor = next(p for p in m.prisms if p["cls"] == "floor" and p["storey"] == name)
         assert floor["z1"] == level and floor["z0"] == pytest.approx(level - recipe.SLAB)
     assert m.top_z == 6.0
-    roof = next(p for p in m.prisms if p["cls"] == "roof" and p.get("mesh"))
-    assert roof["z0"] == 6.0 and roof["z1"] > 6.5
+    roof = roof_top(m)
+    assert roof["z0"] == pytest.approx(6.0) and roof["z1"] > 6.5
     ground = next(p for p in m.prisms if p["cls"] == "ground")
     assert ground["z1"] == 0.0
 
@@ -141,14 +141,10 @@ def test_roof_forms(brief, form):
     top = max(p["z1"] for p in roof)
     assert top > 6.05
     if form == "barrel":
-        mesh = roof[0]["mesh"]
         assert top == pytest.approx(6.0 + 0.2 + 1.2, abs=1e-6)   # eave fascia + the rise of the arc
-        edges = Counter()
-        for f in mesh["faces"]:                                  # closed: every edge in two faces, once each way
-            for i in range(len(f)):
-                edges[(f[i], f[(i + 1) % len(f)])] += 1
-        assert all(edges[(a, b2)] == 1 and edges[(b2, a)] == 1 for a, b2 in edges)
-        assert len(mesh["faces"]) >= 8 + 2 + 2                   # arc segments + fascia + two end walls
+        slabs = roof_slabs(m)                                    # a slab under each segment of the arc, the overhang boxed
+        assert len({tuple(p["z1_plane"]) for p in slabs}) == recipe.BARREL_SEGMENTS
+        assert unary_union([p["polygon"] for p in slabs]).area == pytest.approx(10.8 * 9.0)
 
 
 def block(brief, outlines, roof, rooms=None):
@@ -167,8 +163,7 @@ def rect(x0, y0, x1, y1):
 
 
 def roof_bounds(m):
-    r = next(p for p in m.prisms if p["id"].startswith("roof:") and p.get("mesh"))
-    v = r["mesh"]["verts"]
+    v = roof_top(m)["verts"]
     return min(q[0] for q in v), max(q[0] for q in v), min(q[1] for q in v), max(q[1] for q in v)
 
 
@@ -302,7 +297,8 @@ def test_rectangular_openings_are_unchanged(brief):
     b["storeys"][0]["openings"][2].pop("shape")           # the fixture's arched W3
     m, w = shaped(b, shape="rect")
     assert len(parts(m, "frame")) == 4 and all(p["polygon"] is not None for p in parts(m, "frame") + parts(m, "glass"))
-    assert not any("z0_plane" in p or "z1_plane" in p for p in m.prisms)
+    assert not any("z0_plane" in p or "z1_plane" in p for p in m.prisms
+                   if not p["id"].startswith("roof:") and not p["id"].endswith(":gable"))   # the roof slabs and gable walls slope
 
 
 def tall(brief, **kw):
@@ -330,7 +326,7 @@ def test_tall_panel_runs_through_the_storey_above(brief):
     assert glass["z0"] == 0.0 and glass["z1"] == pytest.approx(5.1)    # one pane, the whole height
     assert max(p["z1"] for p in frame) == pytest.approx(5.15)
     assert not any(p["cls"] == "wall" and p["storey"] == "1. KAT" and p["polygon"].contains(Point(w["mid"]))
-                   for p in m.prisms)
+                   for p in m.prisms if p["z0"] < w["z1"])                       # the gable wall above the ceiling may
 
 
 def test_a_panel_that_fits_its_storey_leaves_the_storey_above_alone(brief):
@@ -496,8 +492,19 @@ def test_steps_do_not_overlap_each_other(brief):
 
 # ---------------------------------------------------------------- roof top and eaves, railing kinds on the ground
 
-def roof_mesh(m):
-    return next(p for p in m.prisms if p["id"].startswith("roof:") and p.get("mesh"))
+def roof_slabs(m):
+    """The slabs of a pitched roof of one form (`roof:<form>`): one or more per slope."""
+    return [p for p in m.prisms if p["cls"] == "roof" and p["id"].startswith("roof:") and p["id"] != "roof:deck"
+            and not p["id"].startswith(("roof:plane:", "roof:tower:", "roof:flat_roof:"))]
+
+
+def roof_top(m):
+    """The roof of one form in short: its id, lowest and highest point, and the corners of its top surface (x, y, z)."""
+    slabs = roof_slabs(m)
+    assert slabs
+    tops = [(x, y, recipe.z_at(p, x, y)[1]) for p in slabs for x, y in p["polygon"].exterior.coords]
+    return {"id": slabs[0]["id"], "inferred": slabs[0]["inferred"], "z0": min(p["z0"] for p in slabs),
+            "z1": max(p["z1"] for p in slabs), "verts": tops}
 
 
 def sig(p):
@@ -519,31 +526,33 @@ def test_a_brief_without_the_new_fields_builds_as_before(brief):
 def test_roof_never_rises_above_top(brief, form):
     roof = {"form": form, "ridge": "y", "pitch": 40.0, "overhang": 0.5, "rise": 2.5}
     free = recipe.build(block(brief, [rect(0, 0, 600, 1000)], roof))
-    assert max(v[2] for v in roof_mesh(free)["mesh"]["verts"]) > 5.0 + 1e-6           # steep: well above +5.00
+    assert max(v[2] for v in roof_top(free)["verts"]) > 5.0 + 1e-6           # steep: well above +5.00
     m = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "top": 5.0}))
-    r = roof_mesh(m)
-    assert max(v[2] for v in r["mesh"]["verts"]) == pytest.approx(5.0) and r["z1"] == pytest.approx(5.0)
+    r = roof_top(m)
+    assert max(v[2] for v in r["verts"]) == pytest.approx(5.0) and r["z1"] == pytest.approx(5.0)
 
 
 def test_top_lowers_the_pitch_only_and_fills_a_missing_one(brief):
     gentle = {"form": "gable", "ridge": "y", "pitch": 5.0, "overhang": 0.5}
     free = recipe.build(block(brief, [rect(0, 0, 600, 1000)], gentle))
     high = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**gentle, "top": 9.0}))
-    assert roof_mesh(high)["z1"] == pytest.approx(roof_mesh(free)["z1"]) and roof_mesh(high)["z1"] < 9.0   # a lower roof stays
+    assert roof_top(high)["z1"] == pytest.approx(roof_top(free)["z1"]) and roof_top(high)["z1"] < 9.0   # a lower roof stays
     none = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {"form": "gable", "ridge": "y", "pitch": None, "top": 7.0}))
-    assert roof_mesh(none)["z1"] == pytest.approx(7.0) and not roof_mesh(none)["inferred"]
+    assert roof_top(none)["z1"] == pytest.approx(7.0) and not roof_top(none)["inferred"]
 
 
 def test_eaves_is_where_the_roof_starts(brief):
     roof = {"form": "gable", "ridge": "y", "pitch": 30.0, "overhang": 0.5}
-    plain = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], roof)))
-    assert plain["z0"] == 3.0
-    low = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 2.75, "top": 4.0})))
-    assert low["z0"] == 2.75 and low["z1"] == pytest.approx(4.0)
+    plain = roof_top(recipe.build(block(brief, [rect(0, 0, 600, 1000)], roof)))
+    assert plain["z0"] == pytest.approx(3.0)                                         # the eaves edge: fascia and slab are both 0.2
+    low = roof_top(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 2.75, "top": 4.0})))
+    assert low["z0"] == pytest.approx(2.75) and low["z1"] == pytest.approx(4.0)
     m = recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 3.5}))
-    assert roof_mesh(m)["z0"] == 3.5
-    wall = next(p for p in m.prisms if p["id"] == "roof:eaves_wall")                # no gap between the walls and the roof
-    assert (wall["z0"], wall["z1"]) == (3.0, 3.5)
+    assert roof_top(m)["z0"] == pytest.approx(3.5)
+    assert not any(p["id"] == "roof:eaves_wall" for p in m.prisms)                  # no solid block up to the eaves
+    for x in (-2.9, 2.9):                                                           # the knee walls: no gap between the walls and the roof
+        assert solid_at(m, "wall", (x, 0.0), 3.4) and solid_at(m, "wall", (x, 0.0), 3.6)
+    assert not solid_at(m, "wall", (0.0, 0.0), 3.4)
 
 
 def test_balusters_build_like_bars(brief):
@@ -578,10 +587,10 @@ def test_a_balcony_above_ground_without_a_kind_keeps_the_solid_default(brief):
 
 def test_a_barrel_roof_with_eaves_and_top_fills_the_height_between_them(brief):
     roof = {"form": "barrel", "ridge": "y", "overhang": 0.5, "rise": 0.65}          # the reader's small rise, read before the levels
-    low = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "top": 6.0})))
+    low = roof_top(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "top": 6.0})))
     assert low["z1"] < 6.0 - 0.5                                                     # only a top: the rise as read stays
-    full = roof_mesh(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 3.2, "top": 6.0})))
-    assert full["z0"] == 3.2 and full["z1"] == pytest.approx(6.0)
+    full = roof_top(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {**roof, "eaves": 3.2, "top": 6.0})))
+    assert full["z0"] == pytest.approx(3.2) and full["z1"] == pytest.approx(6.0)
 
 
 # ---------------------------------------------------------------- extras (chimney, cross gable, porch roof)
@@ -924,22 +933,22 @@ def test_a_top_storey_in_the_roof_ends_under_the_roof_and_has_no_ceiling(brief, 
     assert any(p["id"] == "1. KAT:floor" for p in m.prisms)
     walls = attic_walls(m)
     assert walls and any("z1_plane" in p for p in walls)
-    for p in walls:                                    # no corner of any piece is above the roof less the gap
+    for p in walls:                                    # no corner of any piece is above the slab's underside
         for x, y in p["polygon"].exterior.coords:
-            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.IN_ROOF_GAP + 1e-6
-    ridge = max(v[2] for v in roof_mesh(m)["mesh"]["verts"])
+            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.ROOF_SLAB + 1e-6
+    ridge = max(v[2] for v in roof_top(m)["verts"])
     assert max(p["z1"] for p in walls) < ridge          # it stands inside the roof, not up to the old ceiling
 
 
-def test_the_roof_surface_matches_the_roof_mesh(brief):
+def test_the_roof_surface_matches_the_roof_slabs(brief):
     for form in ("gable", "hip"):
         b = attic(brief, form)
         m, surf = recipe.build(b), roof_of(b)
-        mesh = roof_mesh(m)["mesh"]
-        assert max(v[2] for v in mesh["verts"]) == pytest.approx(surf.z(0.0, 0.0))     # the ridge
-        for v in mesh["verts"]:                                                         # every mesh corner lies on its slope
-            if v[2] > surf.zb + 1e-9:                                                   # the bottom ring is not the top
-                assert surf.z(v[0], v[1]) == pytest.approx(v[2], abs=1e-6)
+        assert surf.gap == recipe.ROOF_SLAB
+        tops = roof_top(m)["verts"]
+        assert max(v[2] for v in tops) == pytest.approx(surf.z(0.0, 0.0))              # the ridge
+        for v in tops:                                                                  # every slab corner lies on its slope
+            assert surf.z(v[0], v[1]) == pytest.approx(v[2], abs=1e-6)
 
 
 def test_a_window_whose_head_is_above_the_roof_gets_a_dormer_with_four_parts(brief):
@@ -1019,9 +1028,10 @@ def test_eaves_at_the_ceiling_leave_the_build_as_it_was(brief):
     plain = recipe.build(attic(brief, "gable", eaves=5.9))        # 0.1 m under the ceiling: not an attic
     free = copy.deepcopy(brief)
     free["roof"] = {**free["roof"], "form": "gable", "pitch": 30.0, "ridge": "x"}
-    keep = lambda mm: [sig(p) for p in mm.prisms if p["cls"] != "roof"]
+    keep = lambda mm: [sig(p) for p in mm.prisms if p["cls"] != "roof" and not p["id"].endswith(":gable")]   # the gable walls follow the roof
     assert keep(plain) == keep(recipe.build(free))
-    assert not any("z1_plane" in p for p in plain.prisms) and not any("in the roof" in n for n in plain.notes)
+    assert not any("z1_plane" in p for p in plain.prisms if p["cls"] != "roof" and not p["id"].endswith(":gable"))
+    assert not any("in the roof" in n for n in plain.notes)
     assert any(p["id"] == "1. KAT:ceiling" for p in plain.prisms)
     noeaves = recipe.build(attic(brief, "gable", eaves=None))
     assert not any("in the roof" in n for n in noeaves.notes)
@@ -1136,6 +1146,10 @@ def test_a_tower_stands_from_the_ceiling_or_the_eaves_and_a_terrace_builds_nothi
     low = recipe.build(with_planes(brief, gable_planes(low=4.0), flats, eaves=4.0))
     (w,) = [p for p in low.prisms if p["id"] == "roof:tower:t1" and p["cls"] == "wall"]
     assert w["z0"] == pytest.approx(4.0)
+    P = plane_P(m)
+    assert not inside_any(m, P((200, 200)), 7.5)                           # the tower is hollow: a stair goes up inside
+    assert inside_any(m, P((110, 200)), 7.5, "wall") and inside_any(m, P((200, 290)), 7.5, "wall")
+    assert len(w["polygon"].interiors) == 1 and w["polygon"].area == pytest.approx(4.0 - 1.6 ** 2)
 
 
 def test_a_top_storey_in_a_roof_of_planes_ends_under_them(brief):
@@ -1301,10 +1315,10 @@ def surface_of(b):
 
 def test_a_mansard_rises_steeply_to_its_break_then_gently_to_its_ridge(brief):
     m, surf = surface_of(mansard_box(brief))
-    r = roof_mesh(m)
+    r = roof_top(m)
     assert r["id"] == "roof:mansard" and not r["inferred"] and (r["z0"], r["z1"]) == pytest.approx((6.0, 9.0))
-    assert_closed_solid(r["mesh"])
     assert surf.form == "mansard" and len(surf.regions) == 8
+    assert unary_union([p["polygon"] for p in roof_slabs(m)]).area == pytest.approx(13.0 * 9.0)   # slabs over the whole rectangle
     for (x, y), z in (((6.5, 0.0), 6.0), ((-6.5, 1.0), 6.0), ((2.0, 4.5), 6.0), ((6.5, 4.5), 6.0),     # the eaves edge
                       ((5.5, 0.0), 8.0), ((0.0, -3.5), 8.0), ((5.5, 3.5), 8.0), ((-1.0, 3.5), 8.0),    # the break ring
                       ((0.0, 0.0), 9.0), ((2.0, 0.0), 9.0), ((-2.0, 0.0), 9.0),                         # the ridge
@@ -1327,26 +1341,24 @@ def test_a_mansards_slopes_cover_its_rectangle_once(brief):
 def test_a_mansard_with_a_square_ring_has_a_pyramid_on_top(brief):
     b = block(brief, [rect(0, 0, 800, 800)], {"form": "mansard", "overhang": 0.0, "eaves": 3.0, "break": 4.0, "break_in": 1.0, "top": 5.0})
     m, surf = surface_of(b)
-    assert_closed_solid(roof_mesh(m)["mesh"])
-    assert len(roof_mesh(m)["mesh"]["verts"]) == 9 and len(surf.regions) == 8
+    assert len(surf.regions) == 8 and unary_union([p["polygon"] for p in roof_slabs(m)]).area == pytest.approx(64.0)
     assert surf.z(0.0, 0.0) == pytest.approx(5.0) and surf.z(1.5, 0.0) == pytest.approx(4.5)
 
 
 def test_a_top_storey_in_a_mansard_ends_under_it_and_gets_its_dormers(brief):
     b = attic(brief, "mansard", **{"break": 5.6, "break_in": 0.8, "top": 7.0})
     m, surf = recipe.build(b), roof_of(b)
-    assert surf.form == "mansard" and roof_mesh(m)["id"] == "roof:mansard"
+    assert surf.form == "mansard" and roof_top(m)["id"] == "roof:mansard"
     assert m.notes[-1] == "in the roof: 1. KAT" and not any(p["id"] == "1. KAT:ceiling" for p in m.prisms)
     walls = attic_walls(m)
     assert walls and any("z1_plane" in p for p in walls)
     for p in walls:
         for x, y in p["polygon"].exterior.coords:
-            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.IN_ROOF_GAP + 1e-6
-    mesh = roof_mesh(m)["mesh"]
-    for v in mesh["verts"]:                                                         # the surface is the mesh
-        if v[2] > surf.zb + 1e-9:
-            assert surf.z(v[0], v[1]) == pytest.approx(v[2], abs=1e-6)
-    assert max(v[2] for v in mesh["verts"]) == pytest.approx(7.0)
+            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.ROOF_SLAB + 1e-6
+    tops = roof_top(m)["verts"]
+    for v in tops:                                                                  # the slabs' top is the surface
+        assert surf.z(v[0], v[1]) == pytest.approx(v[2], abs=1e-6)
+    assert max(v[2] for v in tops) == pytest.approx(7.0)
     ids = {p["id"] for p in m.prisms if ":dormer" in p["id"]}
     # W2's head (5.3) is above the steep slope's underside at its wall (4.95): a dormer; the slope rises 2 m a metre and
     # passes its top (5.55) inside the wall, so it needs no cheeks
@@ -1366,11 +1378,11 @@ def test_a_top_storey_in_a_mansard_ends_under_it_and_gets_its_dormers(brief):
 def test_a_mansard_whose_break_cannot_be_used_is_a_hip(brief, roof, why):
     b = mansard_box(brief, **roof)
     m = recipe.build(b)
-    r = roof_mesh(m)
+    r = roof_top(m)
     assert r["id"] == "roof:hip"
     hip = copy.deepcopy(b)
     hip["roof"]["form"] = "hip"
-    assert r["mesh"] == roof_mesh(recipe.build(hip))["mesh"]                         # just as the hip
+    assert [sig(p) for p in roof_slabs(m)] == [sig(p) for p in roof_slabs(recipe.build(hip))]   # just as the hip
     notes = [n for n in m.notes if n.startswith("mansard built as a hip")]
     assert (notes == []) if why is None else (len(notes) == 1 and why in notes[0])
 
@@ -1405,8 +1417,7 @@ def test_a_mansard_over_a_smaller_attic_stands_on_the_storey_below(brief):
     b["roof"] = {**b["roof"], "form": "mansard", "eaves": 4.0, "top": 7.5, "break": 6.0, "break_in": 1.0, "overhang": 0.5, "pitch": None}
     m = recipe.build(b)
     assert "the mansard stands on the storey below its attic" in m.notes
-    roof = next(p for p in m.prisms if p["id"].startswith("roof:"))
-    rx = [v[0] for v in roof["mesh"]["verts"]]
+    rx = [v[0] for v in roof_top(m)["verts"]]
     below = m.storeys[-2]["footprint"].bounds
     assert min(rx) == pytest.approx(below[0] - 0.5, abs=0.02) and max(rx) == pytest.approx(below[2] + 0.5, abs=0.02)
     hip = {**b, "roof": {**b["roof"], "form": "hip", "break": None, "break_in": None}}     # another form keeps the attic's own footprint
@@ -1468,3 +1479,100 @@ def test_a_dormer_that_looks_along_the_slope_is_not_endless(brief):
         along_y = front[2] - front[0] > front[3] - front[1]                 # a front in a south or north wall looks along the contour
         if along_y:
             assert y1 - y0 <= recipe.DORMER_DEEP + 2 * recipe.CUT_HALF_DEPTH + 2 * recipe.DORMER_OVERHANG + 1e-6
+
+
+# ---------------------------------------------------------------- a roof of one form is a slab, the walls rise to it
+
+def under_top(m, pt):
+    """(underside, top) of the one-form roof's slab over a plan point."""
+    zs = [recipe.z_at(p, *pt) for p in roof_slabs(m) if p["polygon"].buffer(1e-6).contains(Point(pt))]
+    return min(z[0] for z in zs), max(z[1] for z in zs)
+
+
+def test_a_gable_roof_is_a_slab_with_open_space_under_its_ridge(brief):
+    m = recipe.build(brief)                    # 10 x 8 m, ceiling at 6.0, gable along x, pitch 30, overhang 0.5
+    t = math.tan(math.radians(30.0))
+    slabs = roof_slabs(m)
+    assert slabs and all(p["id"] == "roof:gable" and p["polygon"] is not None and not p.get("mesh") for p in slabs)
+    for y, z in ((-4.5, 6.2), (4.5, 6.2), (0.0, 6.2 + 4.5 * t), (2.0, 6.2 + 2.5 * t)):   # the top: as the solid had it
+        assert under_top(m, (1.0, y))[1] == pytest.approx(z, abs=1e-6)
+        assert under_top(m, (1.0, y))[0] == pytest.approx(z - recipe.ROOF_SLAB, abs=1e-6)
+    assert under_top(m, (5.4, 4.5))[0] == pytest.approx(6.0)             # the eaves edge: the fascia's bottom
+    assert under_top(m, (2.0, 4.3))[0] == pytest.approx(6.0)             # the overhang past the walls is boxed down to the eaves
+    assert roof_bounds(m) == pytest.approx((-5.4, 5.4, -4.5, 4.5))
+    for pt in ((0.0, 0.05), (2.0, -1.0), (-3.0, 2.0)):                    # over the ceiling, under the slab: empty
+        assert not inside_any(m, pt, 6.3) and not inside_any(m, pt, under_top(m, pt)[0] - 0.05)
+    assert inside_any(m, (0.0, 0.05), 5.9, "ceiling")
+    for x in (-4.9, 4.9):                                                 # the gable ends reach the slab's underside
+        for y in (-3.0, 0.05, 2.0):
+            u = under_top(m, (x, y))[0]
+            assert inside_any(m, (x, y), u - 0.03, "wall") and not inside_any(m, (x, y), u + 0.03, "wall")
+    for y in (-3.9, 3.9):                                                 # the eaves walls: up to the underside too
+        u = under_top(m, (0.0, y))[0]
+        assert u > 6.0 + recipe.GABLE_MIN and inside_any(m, (0.0, y), u - 0.03, "wall")
+    js = recipe.to_json(slabs)                                            # it reaches Blender and the elevations as sloped prisms
+    assert all("z1_plane" in p and p["ext"] for p in js) and any("z0_plane" in p for p in js)
+
+
+def test_a_barrel_roof_is_a_slab_over_open_space(brief):
+    b = copy.deepcopy(brief)
+    b["roof"] = {**b["roof"], "form": "barrel", "rise": 1.2}
+    m = recipe.build(b)
+    assert len({tuple(p["z1_plane"]) for p in roof_slabs(m)}) == recipe.BARREL_SEGMENTS
+    assert under_top(m, (0.0, 0.0))[1] == pytest.approx(6.0 + 0.2 + 1.2)   # the crown as before
+    assert under_top(m, (0.0, 4.5))[1] == pytest.approx(6.2)
+    assert not inside_any(m, (0.0, 0.0), 7.0)
+    u = under_top(m, (4.9, 0.3))[0]
+    assert inside_any(m, (4.9, 0.3), u - 0.03, "wall") and not inside_any(m, (4.9, 0.3), u + 0.03, "wall")
+
+
+def test_a_mansard_is_a_slab_that_never_hangs_below_its_eaves(brief):
+    m, surf = surface_of(mansard_box(brief))
+    for pt in ((6.5, 0.0), (6.0, 0.0), (5.5, 0.0), (3.75, 0.0), (0.0, 0.0), (0.0, 4.0)):   # the top is the surface
+        assert under_top(m, pt)[1] == pytest.approx(surf.z(*pt), abs=1e-6)
+    assert min(p["z0"] for p in roof_slabs(m)) == pytest.approx(6.0)
+    assert under_top(m, (5.9, 0.0))[0] == pytest.approx(7.2 - recipe.ROOF_SLAB)
+    assert under_top(m, (6.2, 0.0))[0] == pytest.approx(6.0)                 # the overhang is boxed down to the eaves
+    assert not inside_any(m, (0.0, 0.0), 7.5) and not inside_any(m, (3.0, 1.0), 5.0)
+    u = under_top(m, (5.9, 0.0))[0]                                       # the outer wall rises under the steep slope
+    assert inside_any(m, (5.9, 0.0), u - 0.03, "wall") and not inside_any(m, (5.9, 0.0), u + 0.03, "wall")
+
+
+@pytest.mark.parametrize("form", ["gable", "hip"])
+def test_a_storey_in_a_one_form_roof_ends_under_the_slab_and_its_rooms_stay_open(brief, form):
+    b = attic(brief, form)
+    m, surf = recipe.build(b), roof_of(b)
+    assert surf.under(0.0, 0.0) == pytest.approx(surf.z(0.0, 0.0) - recipe.ROOF_SLAB)
+    sloped = [p for p in attic_walls(m) if "z1_plane" in p]
+    assert sloped
+    for p in sloped:                                                      # the walls end at the slab's underside, no gap
+        for x, y in p["polygon"].exterior.coords:
+            assert recipe.z_at(p, x, y)[1] == pytest.approx(surf.under(x, y))
+    for pt in ((0.0, 0.05), (1.0, -1.5)):                                 # under the slab, inside the rooms: no solid
+        assert not inside_any(m, pt, surf.under(*pt) - 0.05)
+    assert inside_any(m, (0.0, 0.05), surf.z(0.0, 0.05) - 0.05, "roof")
+    if form == "gable":
+        for x in (-4.9, 4.9):                                             # the gable ends go on above the storey's top
+            u = surf.under(x, 0.3)
+            assert u > 5.75 + 0.3 and inside_any(m, (x, 0.3), u - 0.03, "wall") and not inside_any(m, (x, 0.3), u + 0.03, "wall")
+
+
+def test_a_dormer_in_a_one_form_roof_opens_the_slab_behind_its_window(brief):
+    m = recipe.build(attic(brief, "gable"))
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    n = 1 if w2["mid"][1] < 0 else -1                                     # into the building
+    behind = (w2["mid"][0], w2["mid"][1] + n * 0.6)
+    assert not inside_any(m, behind, w2["z1"] - 0.1)
+    (slab,) = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:roof"]
+    assert not any(p["polygon"].intersection(slab["polygon"].buffer(-recipe.DORMER_OVERHANG - 0.01)).area > 1e-6 for p in roof_slabs(m))
+
+
+def test_end_overhang_replaces_the_default_at_the_ridge_ends(brief):
+    def length(**roof):
+        x0, x1, y0, y1 = roof_bounds(recipe.build(block(brief, [rect(0, 0, 600, 1000)], {"ridge": "y", "overhang": 0.5, **roof})))
+        return y1 - y0
+    assert length(form="gable") == pytest.approx(10.0 + 2 * recipe.END_OVERHANG)
+    assert length(form="gable", end_overhang=0.1) == pytest.approx(10.2)
+    assert length(form="barrel", rise=1.0, end_overhang=0.7) == pytest.approx(11.4)
+    assert length(form="gable", end_overhang=None) == pytest.approx(10.8)
+    assert length(form="hip", end_overhang=0.1) == pytest.approx(11.0)    # a hip has no ridge ends: the overhang all round
