@@ -21,6 +21,7 @@ CONVENTIONS = HERE.parents[1] / "docs" / "drawing_conventions.md"
 SCHEMA = HERE.parent / "brief.schema.json"
 NOTES_RULE = ("The client's notes count as evidence (`by` \"model\", quote the note in `ev.text`); what neither the note nor "
               "the drawing says stays inferred; say in `unread` anything in the drawing that speaks against a note.")
+NOTES_SETTLED = "What the client states is settled: do not report it as a difference."   # for the inspectors and the planfix
 
 
 def _load(path: Path):

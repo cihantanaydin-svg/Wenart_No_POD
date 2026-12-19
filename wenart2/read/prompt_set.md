@@ -13,7 +13,8 @@ Write this JSON:
      "unread":  [ "..." ]}
 
 - `sheets`: one per drawn sheet. `role` is plan, section, elevation, site, area_table or other (details, legends,
-  title blocks). `title` and `scale` as drawn. `region` is the ingest sheet's region; when ingest cut one sheet in
+  title blocks). A sheet that draws the roof from above (ÇATI PLANI: ridge, hip and valley lines, slope arrows or
+  EĞİM %) is role "plan" (the roof plan), never "other", also when it has no title. `title` and `scale` as drawn. `region` is the ingest sheet's region; when ingest cut one sheet in
   two or joined two sheets, give the right region and say so in `ev.text`. For elevations give `side` as drawn
   (north, south, east, west, or front, back, left, right). For sections and elevations give `zero_y`, the sheet y
   of level 0.00, when a level mark shows it.

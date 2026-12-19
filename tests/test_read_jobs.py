@@ -189,3 +189,8 @@ def test_ranges_keep_figures_on_small_sheets():
     from wenart2.read.jobs import _rng
     assert _rng([182769.173, 101812.052, 182769.316, 101812.202]) == "x 182769.173 to 182769.316, y 101812.052 to 101812.202"
     assert _rng([725363.4, 4489925.2, 726880.1, 4491106.9]) == "x 725363 to 726880, y 4489925 to 4491107"
+
+
+def test_the_set_prompt_makes_a_roof_drawn_from_above_a_plan():
+    text = " ".join(jobs.PROMPT["set"].read_text(encoding="utf-8").split())
+    assert 'A sheet that draws the roof from above (ÇATI PLANI' in text and 'is role "plan" (the roof plan), never "other", also when it has no title' in text

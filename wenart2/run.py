@@ -20,7 +20,8 @@ model then matches the elevations at least as well. structure: the inspector's f
 model then matches the elevations better. sections: a reader says where each section sheet cuts the plans, and the model is cut along
 each line and laid over its sheet. section_fixes: the inspector's fixes from those cuts (levels, heights, roof planes, sizes), each kept only
 when the model then matches the elevations and sections better. plans: the model is cut through each storey and laid over its plan
-sheet; the inspector names the solids the plans draw and the model lacks (columns, canopies, steps), and they go through the extras gate. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
+sheet; the inspector names the solids the plans draw and the model lacks (columns, canopies, steps), and they go through the extras gate; the
+look's reading faults outside go back to each sheet's reader (planfix), and a corrected reading sends the run back to check once. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
 pick: every seed of a painted view is kept and an inspector says which one stays.
 """
 from __future__ import annotations
@@ -96,14 +97,17 @@ class Project:
         self.second, self.overlay, self.inspect, self.build = (self.dir / n for n in ("second", "overlay", "inspect", "build"))
         self.results = self.root / "results" / "run" / name
         f = self.dir / "run.json"
-        self.stages: dict = json.loads(f.read_text(encoding="utf-8")).get("stages", {}) if f.is_file() else {}
+        data = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+        self.stages: dict = data.get("stages", {})
+        self.marks: dict = data.get("marks", {})      # what a forgotten stage must not do twice (the planfix's look)
 
     def rec(self, stage: str) -> dict:
         return self.stages.setdefault(stage, {})
 
     def save(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        (self.dir / "run.json").write_text(json.dumps({"project": self.name, "stages": self.stages}, indent=1, ensure_ascii=False), encoding="utf-8")
+        data = {"project": self.name, "stages": self.stages, **({"marks": self.marks} if self.marks else {})}
+        (self.dir / "run.json").write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
 
     @property
     def brief_file(self) -> Path:
@@ -341,16 +345,46 @@ def s_plans(p: Project) -> None:
     if not json.loads((p.inspect / "plans.json").read_text(encoding="utf-8")).get("sheets"):
         p.rec("plans")["note"] = "no plan sheet with a cut picture: nothing to look at"
         return
-    job, answer = p.read / "jobs" / "plans.md", p.read / "plan_look.json"
-    if not job.is_file() or str(answer.resolve()) not in job.read_text(encoding="utf-8"):
-        ok(call("inspect", ["plans-job", p.check, p.ingest, p.inspect, "--out", job, "--answer", answer]), "wenart2.inspect plans-job")
+    job, answer, notes = p.read / "jobs" / "plans.md", p.read / "plan_look.json", p.golden / "client_notes.md"
+    notes = notes if notes.is_file() else None
+    text = job.read_text(encoding="utf-8") if job.is_file() else ""
+    if str(answer.resolve()) not in text or (notes is not None and str(notes.resolve()) not in text):
+        ok(call("inspect", ["plans-job", p.check, p.ingest, p.inspect, "--out", job, "--answer", answer] + (["--notes", notes] if notes else [])),
+           "wenart2.inspect plans-job")
     need([(job, [answer], "inspector")])
+    if planfix(p, answer, notes):                                 # readings corrected: the run goes back to check
+        return
     ok(call("inspect", ["plans-merge", p.read]), "wenart2.inspect plans-merge")
     run_check(p)
     build_model(p)
     ok(call("inspect", ["gate", p.check, p.ingest, p.read]), "wenart2.inspect gate")
     run_check(p)
     build_model(p)
+
+
+def planfix(p: Project, look: Path, notes) -> bool:
+    """The look's reading faults outside (side "outside", cause "reading" or "unsure") go back to the reader of each plan
+    sheet (read/jobs/planfix_<sheet>.md). True when an answer changed a reading: the stages from check on are forgotten and
+    the run goes on from check. run.json keeps which look that was (`marks.planfix_look`): after it, no planfix again."""
+    from wenart2.inspect import plan
+    stamp = look.stat().st_mtime_ns
+    if p.marks.get("planfix_look") == stamp:                     # the readings were corrected after this very look
+        return False
+    jobs = plan.planfix_jobs(p.check, p.ingest, p.inspect, p.read, notes)
+    for _, a in jobs:
+        if a.is_file() and not fresh(a, look):                   # an answer to an earlier look
+            a.replace(a.with_name(a.name + ".old"))
+    if not jobs:
+        return False
+    need([(j, [a], "reader") for j, a in jobs])
+    changed = [a.stem.removeprefix("planfix_") for _, a in jobs if json.loads(a.read_text(encoding="utf-8")).get("changed")]
+    if not changed:
+        return False
+    p.marks["planfix_look"] = stamp
+    p.forget("check")
+    p.rec("plans")["note"] = f"plan readings corrected ({', '.join(changed)}): run again from check"
+    print(f"{p.name}: plan readings corrected ({', '.join(changed)}): from check again")
+    return True
 
 
 def s_furniture(p: Project) -> None:
@@ -562,7 +596,7 @@ def _jobs_done(p: Project, *kinds) -> bool:
 
 
 def _checked(p: Project) -> bool:
-    reads = [f for f in p.read.glob("*.json") if not f.name.startswith("room_words") and not f.name.startswith("pick_")]   # those come after the brief
+    reads = [f for f in p.read.glob("*.json") if not f.name.startswith(("room_words", "pick_", "planfix_"))]   # those come after the brief
     return p.brief_file.is_file() and all(p.brief_file.stat().st_mtime >= f.stat().st_mtime for f in reads)
 
 
@@ -630,12 +664,20 @@ def execute(p: Project, stage: str, fn, *args) -> str:
 # ---------------------------------------------------------------- the command
 
 def advance(p: Project, last: str) -> str:
-    """Stages 1 to 11 (up to `last`) of one project: 'done', 'waiting' or 'failed'."""
-    for stage in STAGES[:STAGES.index("paint")]:
-        if not is_done(p, stage) and execute(p, stage, RUN[stage]) != "done":
-            return p.rec(stage)["state"]
-        if stage == last:
-            break
+    """Stages 1 to 11 (up to `last`) of one project: 'done', 'waiting' or 'failed'. A stage that forgets itself and earlier
+    stages (the planfix in `plans`) sends the run back to the first stage that is not done."""
+    again = True
+    while again:
+        again = False
+        for stage in STAGES[:STAGES.index("paint")]:
+            if not is_done(p, stage):
+                if execute(p, stage, RUN[stage]) != "done":
+                    return p.rec(stage)["state"]
+                if p.rec(stage).get("state") == "redo":
+                    again = True
+                    break
+            if stage == last:
+                break
     return "done"
 
 

@@ -26,6 +26,7 @@ from PIL import Image
 from wenart2.check.roof import _plan_of, stack_shift
 from wenart2.check.sheetfiles import sheet_files
 from wenart2.inspect import elevation as el
+from wenart2.read.jobs import NOTES_RULE, NOTES_SETTLED
 
 CUT_M = 1.2              # the cut plane lies this far above the storey's level
 WALL_TOL_M = 0.10        # a cut wall pixel this close to a drawn line is on the drawing
@@ -43,6 +44,8 @@ DARK_WHEN_CUT = {"wall", "ceiling", "floor", "balcony", "roof"}    # other class
 LEFT_OUT = {"furniture"}
 OFF_CUT = (40, 90, 220)  # an opening of the storey that the cut plane misses (a high sill, a window on a landing), drawn where it stands
 PROMPT = Path(__file__).resolve().parent / "prompt_plans.md"
+READ_PROMPTS = [Path(__file__).resolve().parents[1] / "read" / f"prompt_{n}.md" for n in ("common", "plan", "planfix")]
+FIX_CAUSES = ("reading", "unsure")   # a difference outside with one of these causes goes back to the plan's reader
 CLASSES = sorted(BELOW)
 
 
@@ -343,9 +346,18 @@ def run(build_dir, check_dir, ingest_dir, out_dir):
 
 # ---------------------------------------------------------------- the inspector's job
 
-def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
+def _notes_read(notes, n) -> str:
+    """The client's notes as item n of a job's "read first" list, or nothing."""
+    return f"{n}. {Path(notes).resolve()}  (the client's own notes)\n" if notes else ""
+
+
+def _notes_rule(notes, reader=False) -> str:
+    return ((f"{NOTES_RULE} " if reader else "") + f"{NOTES_SETTLED}\n\n") if notes else ""
+
+
+def job_text(check_dir, ingest_dir, inspect_dir, answer, notes=None) -> str:
     """The job file of the plan look: per plan sheet the cut pictures (`inspect plans` wrote them), the sheet's own files and
-    the two shares."""
+    the two shares. `notes`: the client's notes file, read with the prompt."""
     brief = json.loads((Path(check_dir) / "brief.json").read_text(encoding="utf-8"))
     ins = Path(inspect_dir).resolve()
     res = json.loads((ins / "plans.json").read_text(encoding="utf-8"))
@@ -367,7 +379,7 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
                          for s in sorted(brief["storeys"], key=lambda s: s["level"]))
     return (f"# Job plans: the model cut through each storey, against the plan sheets, project {Path(ingest_dir).resolve().parent.name}\n\n"
             "Do this one job, then stop. Do not read other files than the ones named here.\n\n"
-            f"## Read first\n1. {PROMPT}\n\n## Storeys (name, level, height in metres)\n\n{storeys}\n\n## Plan sheets\n\n{body}\n\n"
+            f"## Read first\n1. {PROMPT}\n{_notes_read(notes, 2)}\n{_notes_rule(notes)}## Storeys (name, level, height in metres)\n\n{storeys}\n\n## Plan sheets\n\n{body}\n\n"
             "## Answer\nYour whole answer is one JSON object with the keys `differences`, `parts` and `agrees` and nothing else, as the "
             f"prompt says. The caller saves it as {Path(answer).resolve()}.\n")
 
@@ -395,3 +407,57 @@ def merge_parts(read_dir) -> str:
     data["extras"] = others + items
     f.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     return f"plans-merge: {len(items)} parts from plan_look.json into extras.json ({len(others)} other items kept)"
+
+
+# ---------------------------------------------------------------- the reading faults back to the plan's reader
+
+def reading_faults(read_dir) -> dict:
+    """{sheet: [differences]} of read/plan_look.json with side "outside" and a cause in FIX_CAUSES, in the look's order."""
+    look = Path(read_dir) / "plan_look.json"
+    rows = (json.loads(look.read_text(encoding="utf-8")).get("differences") or []) if look.is_file() else []
+    out: dict = {}
+    for d in rows:
+        if isinstance(d, dict) and d.get("side") == "outside" and d.get("cause") in FIX_CAUSES and d.get("sheet"):
+            out.setdefault(str(d["sheet"]), []).append(d)
+    return out
+
+
+def planfix_text(sid, faults, check_dir, ingest_dir, inspect_dir, read_dir, notes=None) -> str:
+    """The reader's job for one plan sheet: the prompts, the sheet's files and cut pictures, the reading to correct, the
+    look's differences word for word, the answer file."""
+    brief = json.loads((Path(check_dir) / "brief.json").read_text(encoding="utf-8"))
+    read, ins = Path(read_dir).resolve(), Path(inspect_dir).resolve()
+    sheet = next((s for s in brief.get("sheets") or [] if s.get("id") == sid), None)
+    f = sheet_files(ingest_dir, sid, sheet.get("region")) if sheet else None
+    files = ([f"- the sheet's own picture: {f.png.resolve()}", f"- zoom tiles in {f.tiles.resolve()}/ (the ticks on their margins are drawing units)",
+              f"- texts, dimensions: {f.json.resolve()}"] if f is not None else ["- no files of the sheet: work from the cut pictures"])
+    cuts = [f"- {what}: {ins / f'{sid}_plan_{k}.png'}" for k, what in
+            (("overlay", "the model's cut over the drawing"), ("model", "the model's cut alone"), ("drawing", "the drawing alone"))
+            if (ins / f"{sid}_plan_{k}.png").is_file()]
+    reads = "".join(f"{i}. {p}\n" for i, p in enumerate(READ_PROMPTS, 1)) + _notes_read(notes, len(READ_PROMPTS) + 1)
+    diffs = "\n".join(f"- {json.dumps(d, ensure_ascii=False)}" for d in faults)
+    answer = read / f"planfix_{sid}.json"
+    return (f"# Job planfix_{sid}: correct the plan reading of sheet {sid}, project {Path(ingest_dir).resolve().parent.name}\n\n"
+            "Do this one job, then stop. Do not read other files than the ones named here.\n\n"
+            f"## Read first, in this order\n{reads}(this job is the pass in file 3)\n\n{_notes_rule(notes, reader=True)}"
+            f"## The sheet {sid}\n" + "\n".join(files + cuts) + "\n\n"
+            f"## The reading to correct\n{read / f'plan_{sid}.json'}\n\n"
+            f"## The look's differences on this sheet (side outside, cause reading or unsure), word for word\n{diffs}\n\n"
+            "## Answer\nCorrect the reading file as the pass says (or leave it as it is), then write the answer, one JSON object "
+            '{"sheet", "changed": [{"what", "id", "why"}], "kept": [{"difference", "why"}]}, '
+            f"to {answer}. Reply in at most 3 lines: what you changed, what you kept.\n")
+
+
+def planfix_jobs(check_dir, ingest_dir, inspect_dir, read_dir, notes=None) -> list:
+    """One reader job read/jobs/planfix_<sheet>.md per plan sheet with a reading fault outside (`reading_faults`) and a
+    reading file read/plan_<sheet>.json -> [(job file, answer file read/planfix_<sheet>.json)]."""
+    read = Path(read_dir).resolve()
+    out = []
+    for sid, faults in reading_faults(read).items():
+        if not (read / f"plan_{sid}.json").is_file():
+            continue
+        job = read / "jobs" / f"planfix_{sid}.md"
+        job.parent.mkdir(parents=True, exist_ok=True)
+        job.write_text(planfix_text(sid, faults, check_dir, ingest_dir, inspect_dir, read, notes), encoding="utf-8")
+        out.append((job, read / f"planfix_{sid}.json"))
+    return out
