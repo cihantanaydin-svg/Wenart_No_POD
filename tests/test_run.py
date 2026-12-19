@@ -1,5 +1,6 @@
 """The runner on a temporary root with fake stage commands (run.call, run.pod, rooms.write_job): no Blender, no pod, no network."""
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -294,8 +295,8 @@ def test_redo_forgets_the_stage_and_the_later_ones(tmp_path, make, monkeypatch):
     f.events.clear()
     assert go(tmp_path, "p1", redo="model") == 0
     assert f.calls("build") and f.calls("paint") and not f.calls("ingest")
-    # the reader's furniture answer still holds; the views and the pictures are new: room words and the picks are asked again
-    assert [e[1:] for e in f.kinds("AI")] == [("reader", "room_words.md"), ("inspector", "pick_exterior.md"), ("inspector", "pick_interior.md")]
+    # the reader's furniture answer still holds, and the room words too (no camera moved); the pictures are new: the picks are asked again
+    assert [e[1:] for e in f.kinds("AI")] == [("inspector", "pick_exterior.md"), ("inspector", "pick_interior.md")]
     assert [e[1] for e in f.events if e[0] == "build"][0].endswith("brief.json")
     f.events.clear()
     assert go(tmp_path, "p1", redo="check") == 0
@@ -539,3 +540,23 @@ def test_a_set_without_a_roof_plan_passes_the_roof_stage(tmp_path, make, monkeyp
     readers_only(f, monkeypatch)
     assert go(tmp_path, "p1", until="roof") == 0
     assert "no roof plan" in run.Project(tmp_path, "p1").stages["roof"]["note"] and not f.calls("inspect", "roof-gate")
+
+
+def test_room_words_stand_when_the_views_are_made_again_and_no_camera_moved(tmp_path, make, monkeypatch):
+    f = make("p1")
+    monkeypatch.setattr(run, "AI", f.ai)
+    assert go(tmp_path, "p1", until="room_words") == 0
+    p = run.Project(tmp_path, "p1")
+    asked = len([e for e in f.events if e[:2] == ("AI", "reader") and e[2] == "room_words.md"])
+    assert asked == 1 and (p.read / run.WORDS_CAMS).is_file()
+    time.sleep(0.02)
+    cams = p.build / "cameras.json"
+    cams.write_text(cams.read_text())                                             # the same cameras, written again (the views were redone)
+    assert not run.words_missing(run.Project(tmp_path, "p1"))
+    moved = json.loads(cams.read_text())
+    for c in moved:
+        if c["kind"] == "interior":
+            c["position"] = [9.0, 9.0, 1.5]
+    time.sleep(0.02)
+    cams.write_text(json.dumps(moved))
+    assert run.words_missing(run.Project(tmp_path, "p1")) == [c["id"] for c in moved if c["kind"] == "interior"]

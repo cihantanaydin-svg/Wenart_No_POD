@@ -947,6 +947,24 @@ def test_a_window_whose_head_is_above_the_roof_gets_a_dormer_with_four_parts(bri
     assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W2" for p in m.prisms)                 # the glass stays
 
 
+def test_dormers_of_windows_side_by_side_are_one_solid(brief):
+    """A window drawn in pieces gets a dormer a piece; their parts overlap and are joined (two solids in one place render black)."""
+    (a, b_) = next(o for o in brief["storeys"][1]["openings"] if o["id"] == "W2")["at"]
+    step = (b_[0] - a[0], b_[1] - a[1])
+    beside = [[b_[0], b_[1]], [b_[0] + step[0], b_[1] + step[1]]]                              # starts where W2 ends
+    m = recipe.build(attic(brief, "gable", window=beside))
+    parts = [p for p in m.prisms if ":dormer" in p["id"]]
+    w2, w9 = (next(o for o in m.openings if o["id"] == k) for k in ("W2", "W9"))
+    slabs = [p for p in parts if p["cls"] == "roof"]
+    assert len(slabs) == 1 and slabs[0]["polygon"].contains(Point(w2["mid"])) and slabs[0]["polygon"].contains(Point(w9["mid"]))
+    for i, p in enumerate(parts):                              # no two parts of one class and one level in one place
+        for q in parts[i + 1:]:
+            same = p["cls"] == q["cls"] and abs(p["z1"] - q["z1"]) < 1e-6 and p.get("z0_plane") == q.get("z0_plane") and abs(p["z0"] - q["z0"]) < 1e-6
+            assert not same or p["polygon"].intersection(q["polygon"]).area < 1e-6
+    alone = [p for p in recipe.build(attic(brief, "gable")).prisms if ":dormer" in p["id"] and p["cls"] == "roof"]
+    assert slabs[0]["polygon"].area > alone[0]["polygon"].area + 0.5       # one slab over both windows
+
+
 def test_a_window_in_a_gable_end_needs_no_dormer(brief):
     # the fixture footprint is 10 x 8 m; the ridge runs along x, so the wall at x = +5 is a gable end
     b = attic(brief, "gable", window=[[987.5, 300], [987.5, 420]])

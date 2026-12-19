@@ -322,12 +322,30 @@ def words_missing(p: Project) -> list[str]:
     except ValueError:
         have = {}
     if f.is_file() and not fresh(f, p.build / "cameras.json"):   # the views were made again: a camera may stand elsewhere now
-        have = {}
+        try:
+            seen = json.loads((p.read / WORDS_CAMS).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = {}
+        now = _poses(p)
+        have = {k: v for k, v in have.items() if k in seen and seen[k] == now.get(k)}   # the words of a camera that did not move stand
     return [c["id"] for c in p.cameras() if c["kind"] == "interior" and not blind(p.build / "views" / c["id"]) and c["id"] not in have]
+
+
+WORDS_CAMS = "room_words.cams.json"       # where each interior camera stood when its words were written
+
+
+def _poses(p: Project) -> dict:
+    return {c["id"]: [[round(float(v), 3) for v in c.get("position") or []], [round(float(v), 3) for v in c.get("target") or []],
+                      round(float(c.get("lens") or 0), 2)] for c in p.cameras() if c["kind"] == "interior"}
+
+
+def stamp_words(p: Project) -> None:
+    (p.read / WORDS_CAMS).write_text(json.dumps(_poses(p), indent=1), encoding="utf-8")
 
 
 def s_room_words(p: Project) -> None:
     if not words_missing(p):
+        stamp_words(p)
         return
     words = p.read / "room_words.json"
     if words.is_file():                                          # words that miss a view: the reader writes them all again
@@ -335,6 +353,7 @@ def s_room_words(p: Project) -> None:
     job = rooms.write_job(p.brief_file, p.build, p.ingest, p.read, p.dir / "rooms")
     if job is not None:
         need([(job, [words], "reader")])
+        stamp_words(p)
 
 
 # ---------------------------------------------------------------- stage 12: paint (needs a pod)
@@ -462,7 +481,7 @@ def _jobs_done(p: Project, *kinds) -> bool:
 
 
 def _checked(p: Project) -> bool:
-    reads = [f for f in p.read.glob("*.json") if f.name != "room_words.json" and not f.name.startswith("pick_")]   # those two come after the brief
+    reads = [f for f in p.read.glob("*.json") if not f.name.startswith("room_words") and not f.name.startswith("pick_")]   # those come after the brief
     return p.brief_file.is_file() and all(p.brief_file.stat().st_mtime >= f.stat().st_mtime for f in reads)
 
 

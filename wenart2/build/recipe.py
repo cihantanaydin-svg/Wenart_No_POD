@@ -180,6 +180,7 @@ def build(brief: dict) -> Model:
         _walls(out, walls, cuts + carry, level, zt, name, {"regions": surf.regions, "flats": surf.flats, "dormers": dormers} if inroof else None)
         if dormers:
             _dormer_parts(out, dormers, walls, surf, fp, name)
+            _dissolve(out, lambda q: q["storey"] == name and ":dormer" in q["id"])
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
             if _partial(st):
@@ -504,6 +505,27 @@ def _dormers(surf, src, fp, zt):
         res.append({"k": len(res), "mid": rec["mid"], "d": rec["dir"], "n": n, "w": w, "top": min(c["z1"] + DORMER_HEAD, zt),
                     "ext": _rect(rec["mid"], rec["dir"], w / 2 + DORMER_SIDE, CUT_HALF_DEPTH)})
     return res
+
+
+def _dissolve(out, pick):
+    """Picked prisms of one class between the same levels (or planes) that overlap in plan become one prism, under the
+    earlier one's id. Dormers of windows close together overlap; two solids in one place render black, each in the
+    other's shadow."""
+    def key(q):
+        return (q["cls"], round(q["z0"], 4), round(q["z1"], 4),
+                tuple(round(v, 6) for v in q.get("z0_plane") or ()), tuple(round(v, 6) for v in q.get("z1_plane") or ()))
+    kept = []
+    for q in [q for q in out if pick(q)]:
+        k = key(q)
+        while True:
+            hit = next((o for o in kept if key(o) == k and o["polygon"].intersection(q["polygon"]).area > 1e-6), None)
+            if hit is None:
+                break
+            kept.remove(hit)
+            out.remove(q)                    # q goes into the earlier prism, which is then tried against the rest
+            hit["polygon"] = orient(_biggest(hit["polygon"].union(q["polygon"]).buffer(0)))
+            q = hit
+        kept.append(q)
 
 
 def _dormer_parts(out, dormers, walls, surf, fp, storey):
