@@ -402,6 +402,10 @@
             "null"
           ],
           "description": "arch and pointed_arch: the height of the curved top part in m (half the width for a full round arch)"
+        },
+        "drawn": {
+          "type": "boolean",
+          "description": "false: the elevation fitted to this opening's wall draws no opening there (set by the check; under a roof such an opening gets no dormer and is not built)"
         }
       }
     },

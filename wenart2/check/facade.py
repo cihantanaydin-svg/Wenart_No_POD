@@ -24,6 +24,7 @@ SAME_M = 0.10         # two elevation openings that share one plan opening agree
 POS_TOL_M = 0.60      # an opening's centre along the facade, plan against elevation
 WIDTH_TOL = 0.25      # their widths, of the larger one
 OFFSET_M = 0.15       # a pair stays matched, but when its two positions differ by more than this (after the fitted direction and offset) it is a `facade_offset` mismatch
+DRAWN_FIT_PAIRS = 3   # an elevation says that a plan opening is not drawn only when at least this many of its openings fitted the plan
 ON_OUTLINE_M = 0.50   # an opening with no "out" room counts as on the outline when its centre is this close to an edge
 CROP_M = 1.0
 BETTER_PAIRS, BETTER_RATIO = 2, 1.5   # a different assignment of elevations to walls wins only with this many more pairs AND this times as many (over the ones that move)
@@ -294,6 +295,10 @@ def _copy_railings(brief, sides, chosen, src, users, report):
                     break
 
 
+def storeys_ops(storeys):
+    return [o for st in storeys for o in st.get("openings") or []]
+
+
 def apply(brief):
     sides = (brief.get("facade") or {}).get("sides") or []
     report = {"sides": {}, "removed": [], "notes": []}
@@ -310,6 +315,7 @@ def apply(brief):
     chosen = _choose_walls(brief, sides, src, idx, report)
     to_delete = {}                      # source storey index -> {id(op): op} candidates
     filled = {}                         # id(plan opening) -> (storey index, elevation opening) that filled it
+    drawn, undrawn = set(), {}          # id(plan opening) an elevation draws; id -> opening that a well-fitted elevation leaves out
     for side in sides:
         name = side["side"]
         if id(side) not in chosen:
@@ -363,8 +369,14 @@ def apply(brief):
                                  "note": f"elevation opening differs from the one of storey {storeys[first[0]]['name']!r}, which shares plan opening "
                                          f"{op['id']!r} with storey {st['name']!r}; the first one was kept",
                                  "crop": _crop_elevation(brief, side["sheet"], st, e)})
+            drawn.update(id(ps[i]["op"]) for i in mi)
             for p in (ps[i] for i in range(len(ps)) if i not in mi):
                 a = p["op"]["at"]
+                at = s * p["pos"] + c           # a plan opening drawn as one piece of a wider elevation opening counts as drawn
+                if any(abs(at - e["pos"]) <= e["w"] / 2 + OFFSET_M for e in es_):
+                    drawn.add(id(p["op"]))
+                elif nfit >= DRAWN_FIT_PAIRS:
+                    undrawn[id(p["op"])] = p["op"]
                 mism.append({"_op": p["op"], "kind": "facade", "where": "plan", "side": name, "sheet": storeys[src[si]].get("sheet"),
                              "storey": st["name"], "opening": p["op"]["id"], "note": "plan opening with no opening in the elevation",
                              "crop": cmp._crop(a, unit_m)})
@@ -380,6 +392,10 @@ def apply(brief):
             mism.append({"path": f"facade.sides[{sides.index(side)}].openings[{e['j']}]", "kind": "facade", "where": "elevation", "side": name,
                          "sheet": side["sheet"], "storey": e["o"]["storey"], "opening": e["j"],
                          "note": "elevation opening on a storey the brief does not have", "crop": _crop_elevation(brief, side["sheet"], None, e["o"])})
+    for op in storeys_ops(storeys):     # `drawn: false`: a fitted elevation of its wall draws nothing there (no dormer for it under a roof)
+        op.pop("drawn", None)
+        if id(op) in undrawn and id(op) not in drawn:
+            op["drawn"] = False
     _copy_railings(brief, sides, chosen, src, users, report)
     for s0, ops in to_delete.items():
         storeys[s0]["openings"] = [o for o in storeys[s0]["openings"] if id(o) not in ops]

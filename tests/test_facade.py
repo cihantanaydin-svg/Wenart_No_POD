@@ -401,3 +401,22 @@ def test_where_the_drawing_disagrees_the_opening_moves_onto_the_elevations_place
     assert "moved 0.45 m" in ops(b, 0)["g-s1"]["ev"]["text"] and ops(b, 0)["g-s1"]["by"] == "code"
     _, again = facade.apply(b)                                              # on its new place the pair agrees
     assert offsets(again) == []
+
+
+def test_a_plan_opening_the_fitted_elevation_leaves_out_is_marked_not_drawn():
+    """Under a roof such an opening gets no dormer. A piece of a wider drawn opening counts as drawn; a weak fit marks nothing."""
+    b = box()
+    top = b["storeys"][1]["openings"]
+    top += [plan_opening("f-s9", "south", 3.5, 0.8),                                        # the south elevation draws nothing at 3.5 m
+            plan_opening("f-sa", "south", 8.3, 0.6), plan_opening("f-sb", "south", 9.0, 0.8), plan_opening("f-sc", "south", 9.7, 0.6)]
+    south = b["facade"]["sides"][0]["openings"]
+    south.append(eop("1.KAT", 3000 - 900, 2.0, kind="glazed_door", height=2.2, sill=0.0))   # one 2 m opening where the plan has 60 + 80 + 60
+    rep, _ = facade.apply(b)
+    jsonschema.validate(b, SCHEMA)
+    got = ops(b, 1)
+    assert rep["sides"]["e0"]["fit_pairs"] >= facade.DRAWN_FIT_PAIRS
+    assert got["f-s9"]["drawn"] is False
+    assert all("drawn" not in got[k] for k in ("f-s1", "f-s2", "f-sa", "f-sb", "f-sc"))
+    assert "drawn" not in got["f-n2"]                                                      # the north elevation fitted two openings only: it marks nothing
+    facade.apply(b)                                                                        # a second run does not pile up or lose the mark
+    assert ops(b, 1)["f-s9"]["drawn"] is False and "drawn" not in ops(b, 1)["f-sa"]
