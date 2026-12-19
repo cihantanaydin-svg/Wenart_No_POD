@@ -17,6 +17,7 @@ from wenart2.check import align as aln
 from wenart2.check import compare as cmp
 from wenart2.check import extras as ext
 from wenart2.check import facade as fac
+from wenart2.check import furniture as furn
 from wenart2.check import merge as mrg
 from wenart2.check import snap as snp
 
@@ -42,6 +43,12 @@ def run(ingest_dir, read_dir, out_dir):
         if found:
             brief["extras"] = found
             errors += [f"extras: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
+        pieces, furn_notes = furn.convert(brief, read_dir)
+        if furn_notes:
+            notes["furniture"] = furn_notes
+        if pieces:
+            brief["furniture"] = pieces
+            errors += [f"furniture: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
     edges = [e for r in snapped["rooms"] for e in r["edges"]]
     for r, row in zip(snapped["rooms"], rooms):
         row["edges"], row["edges_snapped"] = len(r["edges"]), sum(e["snapped"] for e in r["edges"])
