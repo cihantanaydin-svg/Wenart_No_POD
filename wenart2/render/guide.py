@@ -1,7 +1,8 @@
 """Guide passes: clay, depth, normal, mask, lines per camera.
 
 Two halves. The numpy half (this file, no Blender needed) turns raw passes into the five PNGs. `render()` is the
-host side: it writes the prisms and cameras, runs Blender once (`guide_bpy.py`) and returns the views.
+host side: it writes the prisms and cameras, fuses the overlapping solids of each class (build/fuse.py), runs Blender
+once (`guide_bpy.py`) and returns the views.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from wenart2 import tools
+from wenart2.build import fuse
 from wenart2.build.classes import CLASSES, MASK_COLOURS, PASS_INDEX
 
 RES = (1536, 1024)
@@ -138,10 +140,11 @@ def render(prisms: list[dict], cameras: list[dict], out, res=None, samples=48, s
     if blender is None:
         raise RuntimeError("Blender not found (bash scripts/cloud-setup.sh, or set WENART2_BLENDER)")
     (out / "prisms.json").write_text(json.dumps(to_json(prisms)))
+    solids = fuse.fused(out)                          # overlapping solids of a class as one (no black patch where faces meet)
     views = [{**c, "resolution": list(res or c.get("resolution") or RES)} for c in cameras]
     (out / "cameras_in.json").write_text(json.dumps(views))
     script = Path(__file__).with_name("guide_bpy.py")
-    cmd = [blender, "-b", "--factory-startup", "--python", str(script), "--", "--prisms", str(out / "prisms.json"),
+    cmd = [blender, "-b", "--factory-startup", "--python", str(script), "--", "--prisms", str(solids),
            "--cameras", str(out / "cameras_in.json"), "--out", str(out), "--samples", str(samples),
            f"--sun={sun_from[0]},{sun_from[1]}"]      # one word: a value that starts with a minus must not read as a flag
     r = subprocess.run(cmd, capture_output=True, text=True)

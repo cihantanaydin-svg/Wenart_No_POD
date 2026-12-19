@@ -67,6 +67,8 @@ def test_render_one_interior_and_one_exterior_view(rendered):
     from PIL import Image
     cams, views, out = rendered
     assert [v["id"] for v in views] == [cams[0]["id"], "ext_street_l"]
+    fused = json.loads((out / "prisms_fused.json").read_text())                    # the views were made of the fused solids
+    assert [p["id"] for p in fused if p["cls"] == "wall"] == ["fused:all:wall"]
     recs = json.loads((out / "cameras.json").read_text())
     assert recs[0]["resolution"] == [768, 512] and recs[1]["shift_y"] == pytest.approx(cams[1]["shift_y"])
     assert recs[1]["shift_x"] == pytest.approx(cams[1]["shift_x"]) and "total" in recs[0]["score"]  # why the view was chosen
@@ -139,6 +141,7 @@ def test_a_sun_from_the_left_is_passed_as_one_word(tmp_path, monkeypatch):
 
     monkeypatch.setattr(guide.subprocess, "run", fake_run)
     monkeypatch.setattr(guide.tools, "blender", lambda: "blender")
+    monkeypatch.setattr(guide.fuse, "fused", lambda out: Path(out) / "prisms.json")
     with pytest.raises(KeyboardInterrupt):
         guide.render([], [], tmp_path, sun_from=(-1.0, 0.0))
     assert "--sun=-1.0,0.0" in seen["cmd"] and "--sun" not in seen["cmd"]

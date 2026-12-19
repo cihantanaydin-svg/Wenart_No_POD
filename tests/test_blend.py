@@ -64,6 +64,8 @@ def test_model_files_are_written_and_hold_the_building(saved, tmp_path):
     assert info["glass_alpha"] == pytest.approx(0.35)
     assert sorted(info["objects"]["cameras"]) == sorted(c["id"] for c in cams)
     assert info["units"] == ["METRIC", 1.0]
+    fused = json.loads((out / "prisms_fused_storeys.json").read_text())             # one wall solid per storey
+    assert {p["id"] for p in fused if p["cls"] == "wall"} == {f"fused:{s}:wall" for s in storeys}
 
 
 def test_blend_flag_writes_the_model_and_renders_nothing(tmp_path, brief, monkeypatch):  # noqa: F811
