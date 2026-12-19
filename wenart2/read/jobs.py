@@ -161,7 +161,7 @@ def set_job(read: Path, ingest: Path, sh: Sheets, building: dict | None = None) 
             + _strays(ingest) + _building(building) +
             "## Facts\n- `unit_m` is not known yet: find it as the pass says.\n"
             "- The set may draw several plans or details in one ingest sheet; give each its own id, role and region.\n")
-    done = [f"{out} is valid JSON with only the keys the pass lists (project, unit_m, sheets, storeys, anchor_axes, site, buildings, unread).",
+    done = [f"{out} is valid JSON with only the keys the pass lists (project, unit_m, sheets, storeys, anchor_axes, site, buildings, needs, unread).",
             "every sheet image above is in `sheets` (or covered by a part with its own id and region).",
             "`unit_m` is a number; `storeys` run bottom to top; every sheet, storey and site item has ev, conf and by.",
             "`anchor_axes` is there, or `unread` says why not."]
@@ -200,7 +200,7 @@ def plan_job(read: Path, setj: dict, sheet: dict, st: dict, sh: Sheets):
         early += (f"- storey below, \"{below[0]}\": {'its reading ' + str(below[1]) + ' (stairs, shafts and outer walls usually stand over each other; use it to check yours)' if below[1] else 'not read yet'}\n")
     body = ("## Inputs (pass 2, full scope: the whole storey)\n" + sheet_block(f, sheet) + "\n## Facts\n" + facts +
             "\n## Earlier readings that help\n" + early + "\n" + _notes(setj))
-    done = [f"{out} is valid JSON with only the keys the pass lists (storey, sheet, anchor, outline, rooms, openings, stairs, balconies, unread).",
+    done = [f"{out} is valid JSON with only the keys the pass lists (storey, sheet, anchor, outline, rooms, openings, stairs, balconies, needs, unread).",
             f"`storey` is \"{st['name']}\" and `sheet` is \"{sid}\".",
             "every room, opening, stair and balcony has ev, conf and by; every point is [x, y] in this sheet's drawing units.",
             "each rectangular room's area from your corners is within 5 % of its area text, or you looked again.",
