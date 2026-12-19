@@ -53,6 +53,12 @@
       "items": {
         "$ref": "#/$defs/furniture"
       }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/section"
+      }
     }
   },
   "$defs": {
@@ -1013,6 +1019,83 @@
         "level": {
           "type": "number",
           "description": "metres against the set's 0.00"
+        }
+      }
+    },
+    "section": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "sheet",
+        "name",
+        "line",
+        "plan_storey",
+        "looks",
+        "ties",
+        "unit_m"
+      ],
+      "unevaluatedProperties": false,
+      "description": "where a section sheet cuts the plans (read/sections.json, wenart2/check/sections.py): the model is cut along `line` and laid over the sheet",
+      "properties": {
+        "sheet": {
+          "type": "string",
+          "description": "the section sheet"
+        },
+        "name": {
+          "type": "string",
+          "description": "as its title says, e.g. A-A"
+        },
+        "line": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pt"
+          },
+          "minItems": 2,
+          "description": "the cut line in the plan coordinates of `plan_storey` (drawing units), first mark to last; a jogged line with its corners"
+        },
+        "plan_storey": {
+          "type": "string",
+          "description": "the storey whose plan sheet draws the section marks"
+        },
+        "looks": {
+          "$ref": "#/$defs/pt",
+          "description": "a point on the side the section looks at, same coordinates"
+        },
+        "ties": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "x",
+              "plan"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "type": "number",
+                "description": "the place's x on the section sheet"
+              },
+              "plan": {
+                "$ref": "#/$defs/pt",
+                "description": "the same place on the cut line"
+              },
+              "what": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "zero_y": {
+          "type": "number",
+          "description": "the section sheet's y of level 0.00"
+        },
+        "unit_m": {
+          "type": "number",
+          "description": "metres per unit of the section sheet, from the ties (a section can be drawn at another scale than the plans); heights use it too"
         }
       }
     }
