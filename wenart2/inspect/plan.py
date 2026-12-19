@@ -42,6 +42,8 @@ BELOW = {"wall": (232, 232, 232), "ceiling": (232, 232, 232), "floor": (212, 212
          "door": (215, 190, 150), "roof": (240, 150, 150), "ground": (205, 230, 200)}
 DARK_WHEN_CUT = {"wall", "ceiling", "floor", "balcony", "roof"}    # other classes keep their colour in the cut
 LEFT_OUT = {"furniture"}
+DOOR_GLASS = (40, 170, 130)   # glass from the floor up (a glazed door) in the cut picture; a window's glass, over its sill, stays blue
+DOOR_SILL_M = 0.2             # glass whose foot is at most this far above the storey's floor counts as from the floor
 SKY = (255, 225, 60)     # a floor, terrace or roof below the cut with nothing of the building over it is tinted this yellow
 OFF_CUT = (40, 90, 220)  # an opening of the storey that the cut plane misses (a high sill, a window on a landing), drawn where it stands
 PROMPT = Path(__file__).resolve().parent / "prompt_plans.md"
@@ -200,6 +202,9 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
         rgb[cls == ci] = BELOW[name]
         if name in DARK_WHEN_CUT:
             rgb[(cls == ci) & cutf] = CUT_DARK
+    z0_of = np.array([p["z0"] for p in prisms] + [np.inf])
+    to_floor = (cls == CLASSES.index("glass")) & (z0_of[idx] <= cut - CUT_M + DOOR_SILL_M)
+    rgb[to_floor] = DOOR_GLASS                                          # glass that starts at the floor: a glazed door, not a window
     sky = have & ~cutf & ~above & np.isin(cls, [CLASSES.index(c) for c in ("floor", "balcony", "roof", "stair")])
     rgb[sky] = (rgb[sky].astype(np.float32) * 0.6 + np.array(SKY, np.float32) * 0.4).astype(np.uint8)   # open to the sky: nothing built over it
     off = _off_cut(prisms, cut, fr, storey) if storey is not None else np.zeros((H, W), bool)
