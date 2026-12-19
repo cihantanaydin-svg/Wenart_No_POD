@@ -20,12 +20,16 @@ from wenart2.check import facade as fac
 from wenart2.check import furniture as furn
 from wenart2.check import merge as mrg
 from wenart2.check import snap as snp
+from wenart2.check import structure as struct
 
 
 def run(ingest_dir, read_dir, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     brief, notes = mrg.merge(read_dir)
+    structure, struct_notes = struct.apply(brief, read_dir) if brief else ({}, [])      # the inspector's roof and storey fixes
+    if struct_notes:
+        notes["structure"] = struct_notes
     align_notes = aln.align(brief, ingest_dir, (notes.get("dropped") or {}).get("anchor_axes")) if brief else []
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
@@ -64,7 +68,7 @@ def run(ingest_dir, read_dir, out_dir):
               "drawing_disagrees": sum(m["verdict"] == "drawing_disagrees" for m in settled), "valid": not errors}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
     dump("brief.json", brief)
-    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "totals": totals, "rooms": rooms, "settled": settled, "moved_to_elevation": moved, "unsnapped": snapped["unsnapped"]})
+    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "structure": structure, "totals": totals, "rooms": rooms, "settled": settled, "moved_to_elevation": moved, "unsnapped": snapped["unsnapped"]})
     dump("mismatches.json", mism)
     dump("notes.json", notes)
     return totals, errors
