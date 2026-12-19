@@ -102,6 +102,55 @@
           "description": "thickness of the sloping roof"
         }
       }
+    },
+    "details": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "what the detail sheets draw (reader pass 11, wenart2/check/details.py): per kind the fact with the highest conf, numbers in m",
+      "properties": {
+        "slab": {
+          "$ref": "#/$defs/detail"
+        },
+        "sill": {
+          "$ref": "#/$defs/detail"
+        },
+        "head": {
+          "$ref": "#/$defs/detail"
+        },
+        "door_head": {
+          "$ref": "#/$defs/detail"
+        },
+        "guard": {
+          "$ref": "#/$defs/detail"
+        },
+        "parapet": {
+          "$ref": "#/$defs/detail"
+        },
+        "eaves": {
+          "$ref": "#/$defs/detail"
+        },
+        "roof_slab": {
+          "$ref": "#/$defs/detail"
+        },
+        "surround": {
+          "$ref": "#/$defs/detail"
+        },
+        "plinth": {
+          "$ref": "#/$defs/detail"
+        },
+        "garden_wall": {
+          "$ref": "#/$defs/detail"
+        },
+        "stair": {
+          "$ref": "#/$defs/detail"
+        },
+        "pool": {
+          "$ref": "#/$defs/detail"
+        },
+        "chimney": {
+          "$ref": "#/$defs/detail"
+        }
+      }
     }
   },
   "$defs": {
@@ -1210,6 +1259,26 @@
           "type": "number",
           "description": "metres per unit of the section sheet, from the ties (a section can be drawn at another scale than the plans); heights use it too"
         }
+      }
+    },
+    "detail": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "description": "one fact of a detail sheet: its numbers in m (risers: a count) and words (guard kind, eaves boxed, stair form)",
+      "additionalProperties": {
+        "type": [
+          "number",
+          "string",
+          "boolean"
+        ]
+      },
+      "properties": {
+        "ev": {},
+        "conf": {},
+        "by": {}
       }
     }
   }

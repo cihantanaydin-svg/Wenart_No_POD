@@ -12,9 +12,10 @@ for each waiting job; when it is None and a Claude API key is set (wenart2/ai.py
 again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
 Painting uses the pod of the repository's out/pod.json (where scripts/pod.py keeps it, whatever --root is) when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
-Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, ground, model, roof, extras, structure, sections, section_fixes,
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, ground, details, model, roof, extras, structure, sections, section_fixes,
 plans, furniture, views, room_words, paint, pick, sheets. ground: a reader gives the ground's level at points round the building (site plan, sections,
-elevations), and the model stands on a sloped ground through them. roof: a reader writes each slope of the roof plan as a plane; the roof is built from them when the
+elevations), and the model stands on a sloped ground through them. details: a reader reads the detail sheets (the set's "other" sheets: wall
+sections, eaves, guards, windows, stairs) as typed facts; they fill the build's sizes the brief has no value for and give window surrounds. roof: a reader writes each slope of the roof plan as a plane; the roof is built from them when the
 model then matches the elevations at least as well. structure: the inspector's fixes to the model's own roof and top storey, each kept only when the
 model then matches the elevations better. sections: a reader says where each section sheet cuts the plans, and the model is cut along
 each line and laid over its sheet. section_fixes: the inspector's fixes from those cuts (levels, heights, roof planes, sizes), each kept only
@@ -45,7 +46,7 @@ EXT_TAG, INT_TAG = "zdrawn", "qwords"
 MODEL_FILES = ("blend", "glb")   # the 3D model a person can open: out/<p>/build/model.*, copied to results/run/<p>/<p>.*
 INT_SEEDS = 3                 # pictures of one interior view for the inspector to pick from (the edit model is slow: 80 to 120 s each)
 
-STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "ground", "model", "roof", "extras", "structure",
+STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "ground", "details", "model", "roof", "extras", "structure",
           "sections", "section_fixes", "plans", "furniture", "views", "room_words", "paint", "pick", "sheets"]
 EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
 POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
@@ -240,6 +241,17 @@ def s_ground(p: Project) -> None:
         return
     need([(job, [p.read / "ground.json"], "reader")])
     run_check(p)                                                 # the check puts the points into the brief
+
+
+def s_details(p: Project) -> None:
+    """The detail sheets (reader pass 11); the check puts their facts into the brief and fills the build's sizes it has no value for."""
+    from wenart2.read import details
+    job = details.write_job(p.brief_file, p.ingest, p.read)
+    if job is None:
+        p.rec("details")["note"] = "no sheet of the role \"other\""
+        return
+    need([(job, [p.read / "details.json"], "reader")])
+    run_check(p)                                                 # the check puts the facts into the brief
 
 
 def s_model(p: Project) -> None:
@@ -576,9 +588,9 @@ PROOF = {
     "room_words": lambda p: bool(p.cameras()) and not words_missing(p),
     "paint": lambda p: bool(p.cameras()) and not sum(paint_todo(p), []),
     "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
-}                      # a stage without a proof (resheet, second_look, whole_plan, ground, roof, extras, structure, sections, section_fixes, plans, furniture, pick) is done when run.json says so
+}                      # a stage without a proof (resheet, second_look, whole_plan, ground, details, roof, extras, structure, sections, section_fixes, plans, furniture, pick) is done when run.json says so
 RUN = {"ingest": s_ingest, "read_set": s_read_set, "resheet": s_resheet, "read_sheets": s_read_sheets, "check": s_check,
-       "second_look": s_second_look, "whole_plan": s_whole_plan, "ground": s_ground, "model": s_model, "roof": s_roof, "extras": s_extras, "structure": s_structure,
+       "second_look": s_second_look, "whole_plan": s_whole_plan, "ground": s_ground, "details": s_details, "model": s_model, "roof": s_roof, "extras": s_extras, "structure": s_structure,
        "sections": s_sections, "section_fixes": s_section_fixes, "plans": s_plans, "furniture": s_furniture,
        "views": s_views,
        "room_words": s_room_words, "sheets": s_sheets}

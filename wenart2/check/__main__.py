@@ -15,6 +15,7 @@ import jsonschema
 
 from wenart2.check import align as aln
 from wenart2.check import compare as cmp
+from wenart2.check import details as det
 from wenart2.check import extras as ext
 from wenart2.check import facade as fac
 from wenart2.check import furniture as furn
@@ -30,6 +31,9 @@ def run(ingest_dir, read_dir, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     brief, notes = mrg.merge(read_dir)
+    det_notes = det.convert(brief, read_dir) if brief else []    # the detail sheets' facts and the build sizes they give; before the fixes, so a fix wins
+    if det_notes:
+        notes["details"] = det_notes
     structure, struct_notes = struct.apply(brief, read_dir) if brief else ({}, [])      # the inspector's roof, storey, site and build fixes
     if struct_notes:
         notes["structure"] = struct_notes

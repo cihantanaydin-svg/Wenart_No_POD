@@ -86,6 +86,7 @@ class Model:
 EAVES_BOX = 0.6       # a roof of one form is boxed down to the eaves this far past the walls (or its overhang, if more); beyond, it is a slab
 ON_GROUND = 0.5       # on a sloped site a terrace whose floor is at most this far above the ground under it needs no guard
 GUARD = 1.0           # balcony and terrace guard height above the floor
+SURROUND_W, SURROUND_OUT = (0.05, 0.5), (0.02, 0.3)   # a window surround (details.surround): its width on the wall and how far it stands proud
 
 
 @contextmanager
@@ -179,6 +180,7 @@ def _build(brief: dict) -> Model:
         return next((i for i, s in enumerate(storeys) if s["level"] >= z - 0.05), 0)
     zmax = storeys[-1]["level"] + storeys[-1]["height"] - SLAB   # a tall panel stops at the top storey's ceiling
     rf = brief.get("roof") or {}
+    sur = _surround_size(brief.get("details"), notes)
     surf, in_roof, openings_up, base = None, [], [], None   # eaves below the top storey's ceiling: the top storey is an attic inside the roof; openings_up: the dormers' plans
     alive = [(s, f) for s, f in ((s, footprint_of(s)[0]) for s in storeys) if f is not None]
     planes_P = Pof(byname[rf["planes_storey"]]) if rf.get("planes") and rf.get("planes_storey") in byname else None
@@ -229,6 +231,8 @@ def _build(brief: dict) -> Model:
             cuts.append(c)
             src.append((c, rec))
             out.extend(ps)
+            if sur and ps and rec["kind"] == "window":
+                _surround(out, rec, fp, sur, name)
             m.openings.append(rec)
         # a panel that runs up from a storey below also cuts this storey's walls and its slab edge
         edge_cuts = [c["rect"] for c in carry if c["z0"] <= level - SLAB + 1e-6 and c["z1"] >= level - 1e-6]
@@ -572,6 +576,47 @@ def _opening(o, P, level, zt, zmax, storey, height):
     rec = {"id": o["id"], "kind": kind, "storey": storey, "mid": mid, "width": w, "z0": cut["z0"], "z1": cut["z1"],
            "rooms": o.get("rooms") or [], "inferred": inferred, "dir": d, "shape": shape, "span": span}
     return cut, parts, rec
+
+
+def _surround_size(details, notes):
+    """(width, out) of the window surround the detail sheets draw (`details.surround`), or None."""
+    s = (details or {}).get("surround") or {}
+    w, o = s.get("width"), s.get("out")
+    if w is None and o is None:
+        return None
+    if not (isinstance(w, (int, float)) and SURROUND_W[0] <= w <= SURROUND_W[1] and isinstance(o, (int, float)) and SURROUND_OUT[0] <= o <= SURROUND_OUT[1]):
+        notes.append(f"window surround left out: width {w} (from {SURROUND_W[0]} to {SURROUND_W[1]}), out {o} (from {SURROUND_OUT[0]} to {SURROUND_OUT[1]})")
+        return None
+    return float(w), float(o)
+
+
+def _surround(out, rec, fp, size, storey):
+    """The frame round a window in an outer wall, on the wall's outer face: two upright boxes beside the opening, a sill box
+    under it and, for a plain rectangle, a head box over it; `size` (width on the wall, how far it stands proud)."""
+    (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
+    n = (-dy, dx)
+    outside = [k for k in (1, -1) if not fp.contains(Point(mx + k * n[0], my + k * n[1]))]
+    if len(outside) != 1:            # both sides inside (a wall between rooms) or both outside: no outer face
+        return
+    n = (n[0] * outside[0], n[1] * outside[0])
+    ray = LineString([(mx - n[0] * INNER_FROM_EDGE, my - n[1] * INNER_FROM_EDGE), (mx + n[0], my + n[1])])
+    hit = ray.intersection(fp.exterior)
+    ts = [(q.x - mx) * n[0] + (q.y - my) * n[1] for q in getattr(hit, "geoms", [hit]) if isinstance(q, Point)]
+    if not ts:
+        return
+    sw, so = size
+    face = min(ts, key=abs) + so / 2              # the boxes' centre line, out from the opening's line
+    z0, z1, half = rec["z0"], rec["z1"], w / 2 + sw
+
+    def add(s, hl, za, zb):
+        c = (mx + dx * s + n[0] * face, my + dy * s + n[1] * face)
+        _add(out, "wall", _rect(c, rec["dir"], hl, so / 2), za, zb, storey, f"{storey}:{rec['id']}", rec["inferred"])
+
+    for k in (-1, 1):                              # the uprights
+        add(k * (w / 2 + sw / 2), sw / 2, z0, z1)
+    add(0.0, half, z0 - sw, z0)                    # the sill
+    if rec["shape"] == "rect":
+        add(0.0, half, z1, z1 + sw)                # the head
 
 
 def _cuts_wall(cut, rec, walls, samples=20):
