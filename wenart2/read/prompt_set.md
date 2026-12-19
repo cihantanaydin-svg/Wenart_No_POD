@@ -23,7 +23,12 @@ Write this JSON:
   from the sections and elevations, the names and levels from the plan titles and level marks. `height` is floor
   to floor (next level minus this level; the top storey's from the section). `sheet` is the plan that draws it.
   When one plan stands for several floors (NORMAL KAT, "1., 2., 3. KAT"), write one storey per real floor: the
-  first has the `sheet`, the others have `like` with that storey's name.
+  first has the `sheet`, the others have `like` with that storey's name. Two plans with one storey title are one
+  storey drawn twice (the second often says what differs, for example another kitchen layout in brackets): write the
+  storey once, take the first plan as its `sheet` and say in `unread` that the other is a variant of it.
+- A title, a level mark or a whole small drawing (a section) can lie outside every sheet box: the job lists such
+  strays. Give the sheet they belong to a `region` that takes them in (a plan with its title under it; a section made
+  of stray pieces as a sheet of its own, with its level marks), and read the titles from the list.
 - `anchor_axes`: write it when the plans draw axes. The plans of a set are drawn side by side, so their storeys only
   stack when one point of the building is found on every plan. Name the two axis labels as the plans draw them: `up`,
   one axis that runs up the sheet (a number or letter bubble at both its ends) and `across`, one that runs across
