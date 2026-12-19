@@ -38,10 +38,13 @@ POST_REACH, POST_MIN = 0.25, 0.5     # a post stands on the highest slab or wall
 POST_STANDS_ON = ("wall", "floor", "ceiling", "balcony", "roof")
 BAR_GAP, BAR_SIZE, RAIL_H = 0.11, 0.025, 0.04   # railing bars: spacing, square side; top rail height
 IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the eaves are this far below its ceiling; walls end this far under a one-form roof
-DORMER_SIDE, DORMER_HEAD = 0.25, 0.25     # a dormer front reaches this far past the opening's sides, and above its head
+DORMER_SIDE, DORMER_HEAD = 0.25, 0.0     # a dormer front reaches this far past the opening's sides, and above its head
 INNER_FROM_EDGE = 0.6    # an opening further than this inside the footprint's edge is between rooms: it gets no dormer
 DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
 DORMER_RUN = 60.0                          # a cheek is cut from a strip this long; the roof surface and the footprint end it
+DORMER_DEEP = 1.8                          # a dormer that looks along the slope (the roof never rises to its top) is this deep
+NEAR_PLANE = 0.5      # a wall of a terrace cut into the roof ends under the slope this near beside it
+TERRACE_CUT = 0.5     # a roof plan's terrace this far below the top storey's ceiling is cut into the roof: open, no ceiling
 PLANE_THICK = 0.20    # a flat roof or tower slab is this thick
 ROOF_SLAB = 0.20      # a roof plane is a slab this thick (measured upright) under its surface
 GABLE_MIN = 0.05      # an outer wall rises to a plane's underside where that is at least this far above the wall's top
@@ -207,7 +210,7 @@ def _build(brief: dict) -> Model:
             if holes:
                 slab = fp.difference(unary_union(holes).intersection(enclosed))
         _slab(out, "floor", slab, fp, level - SLAB, level, name, carry_rects)
-        if inroof and surf.covers is not None:   # a roof of planes: what no plane, tower or flat roof covers keeps its ceiling
+        if inroof and surf.covers is not None:   # a roof of planes: what no plane, tower, flat roof or cut-in terrace covers keeps its ceiling
             _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name, surf.covers)
         elif inroof:   # the roof is its ceiling
             pass
@@ -218,8 +221,9 @@ def _build(brief: dict) -> Model:
             exposed = fp.difference(up.buffer(0.01)) if up is not None else fp
             if exposed.area > 0.5:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
-        dormers = _dormers(surf, src, fp, zt) if inroof else []
-        _walls(out, walls, cuts + carry, level, zt, name, {"regions": surf.under_regions, "flats": surf.flats, "dormers": dormers} if inroof else None)
+        dormers = _dormers(surf, src, fp, zt, walls) if inroof else []
+        _walls(out, walls, cuts + carry, level, zt, name,
+               {"regions": surf.under_regions, "near": surf.under_near, "flats": surf.flats, "dormers": dormers} if inroof else None)
         if dormers:
             openings_up += _dormer_parts(out, dormers, walls, surf, fp, name)
             _dissolve(out, lambda q: q["storey"] == name and ":dormer" in q["id"])
@@ -528,8 +532,15 @@ def _half(geom, plane, z, above):
 def _under_roof(out, g, a, b, storey, clip):
     """A wall piece `g` between a and b of a storey in the roof. A dormer's front keeps a flat top; the rest ends at the
     roof's underside (`regions`: the surface's `under_regions`), flat at b where that is higher, cut away where it is lower
-    than a + IN_ROOF_GAP."""
+    than a + IN_ROOF_GAP. A wall beside a terrace cut into the roof (`near`) ends under the slope next to it."""
     wid = f"{storey}:walls"
+
+    def under(piece, pl):
+        if piece.is_empty:
+            return
+        _add(out, "wall", _half(piece, pl, b, True), a, b, storey, wid)
+        _add_sloped(out, "wall", _half(_half(piece, pl, b, False), pl, a + IN_ROOF_GAP, True), a, pl, storey, wid)
+
     for dm in clip["dormers"]:
         _add(out, "wall", g.intersection(dm["ext"]), a, min(b, dm["top"]), storey, f"{storey}:dormer{dm['k']}:front")
         g = g.difference(dm["ext"])
@@ -537,13 +548,13 @@ def _under_roof(out, g, a, b, storey, clip):
         _add(out, "wall", g.intersection(poly), a, min(b, z), storey, wid)
         g = g.difference(poly)
     for region, pl in clip["regions"]:
-        piece = g.intersection(region)
-        if piece.is_empty:
-            continue
-        _add(out, "wall", _half(piece, pl, b, True), a, b, storey, wid)
-        _add_sloped(out, "wall", _half(_half(piece, pl, b, False), pl, a + IN_ROOF_GAP, True), a, pl, storey, wid)
+        under(g.intersection(region), pl)
     if clip.get("flats") is not None:           # a roof of planes may leave a part open: no roof over it, full height
-        _add(out, "wall", g.difference(unary_union([r for r, _ in clip["regions"]])), a, b, storey, wid)
+        rest = unary_union(_parts(g.difference(unary_union([r for r, _ in clip["regions"]]))))
+        for band, pl in clip.get("near") or []:
+            under(unary_union(_parts(rest.intersection(band))), pl)
+            rest = unary_union(_parts(rest.difference(band)))
+        _add(out, "wall", rest, a, b, storey, wid)
 
 
 def _through_roof(surf, c, rec):
@@ -552,7 +563,24 @@ def _through_roof(surf, c, rec):
     return c["z1"] > min(surf.under(mx + dx * t, my + dy * t) for t in (-w / 2, 0.0, w / 2))
 
 
-def _dormers(surf, src, fp, zt):
+def _front(surf, rec, walls):
+    """A dormer front's ends along its wall, from the opening's middle: DORMER_SIDE past the opening's sides; in a wall
+    beside a terrace cut into the roof the whole wall stands up with it, to both its ends."""
+    (mx, my), (dx, dy) = rec["mid"], rec["dir"]
+    half = rec["width"] / 2 + DORMER_SIDE
+    here = Point(mx, my)
+    if walls is None or not any(g.distance(here) < 1e-6 for g, _ in surf.near):
+        return -half, half
+    run = _rect(rec["mid"], rec["dir"], DORMER_RUN / 2, CUT_HALF_DEPTH).intersection(walls)
+    run = run.intersection(unary_union([g for g, _ in surf.near]))
+    part = min(_parts(run), key=lambda g: g.distance(here), default=None)
+    if part is None or part.distance(here) > CUT_HALF_DEPTH:
+        return -half, half
+    ts = [(x - mx) * dx + (y - my) * dy for x, y in part.exterior.coords]
+    return min(min(ts), -half), max(max(ts), half)
+
+
+def _dormers(surf, src, fp, zt, walls=None):
     """A dormer for each opening (cut, record) of a storey in the roof whose head is above the roof's underside at its place."""
     res = []
     for c, rec in src:
@@ -564,8 +592,10 @@ def _dormers(surf, src, fp, zt):
         n = (-dy, dx)  # into the building: the side of the wall that lies inside the footprint
         if fp.contains(Point(mx - 0.6 * n[0], my - 0.6 * n[1])) and not fp.contains(Point(mx + 0.6 * n[0], my + 0.6 * n[1])):
             n = (dy, -dx)
-        res.append({"k": len(res), "mid": rec["mid"], "d": rec["dir"], "n": n, "w": w, "top": min(c["z1"] + DORMER_HEAD, zt),
-                    "ext": _rect(rec["mid"], rec["dir"], w / 2 + DORMER_SIDE, CUT_HALF_DEPTH)})
+        t0, t1 = _front(surf, rec, walls)
+        mid = (mx + dx * (t0 + t1) / 2, my + dy * (t0 + t1) / 2)
+        res.append({"k": len(res), "mid": mid, "d": rec["dir"], "n": n, "w": t1 - t0, "top": min(c["z1"] + DORMER_HEAD, zt),
+                    "ext": _rect(mid, rec["dir"], (t1 - t0) / 2, CUT_HALF_DEPTH)})
     return res
 
 
@@ -598,9 +628,11 @@ def _dormer_parts(out, dormers, walls, surf, fp, storey):
     for dm in dormers:
         (mx, my), (dx, dy), (nx, ny), top, k = dm["mid"], dm["d"], dm["n"], dm["top"], dm["k"]
         plan = [walls.intersection(dm["ext"])]
+        pl = surf.plane_at(mx, my)
+        deep = DORMER_RUN if pl is None or pl[1] * nx + pl[2] * ny > 0.05 else DORMER_DEEP   # does the roof rise behind the front?
         for sgn, side in ((-1, "l"), (1, "r")):
-            off, run = sgn * (dm["w"] / 2 + DORMER_SIDE - DORMER_CHEEK / 2), CUT_HALF_DEPTH + DORMER_RUN / 2
-            strip = _rect((mx + dx * off + nx * run, my + dy * off + ny * run), (nx, ny), DORMER_RUN / 2, DORMER_CHEEK / 2)
+            off, run = sgn * (dm["w"] / 2 - DORMER_CHEEK / 2), CUT_HALF_DEPTH + deep / 2
+            strip = _rect((mx + dx * off + nx * run, my + dy * off + ny * run), (nx, ny), deep / 2, DORMER_CHEEK / 2)
             strip = strip.intersection(fp)
             low = [(_half(strip.intersection(region), pl, top, False), pl) for region, pl in surf.regions]   # where the roof is lower than the top
             foot = Point(mx + dx * off, my + dy * off).buffer(CUT_HALF_DEPTH + 0.3)
@@ -685,24 +717,33 @@ class RoofSurface:
     covers: object = None
     gap: float = IN_ROOF_GAP   # the underside, where the walls of a storey in the roof end: this far under the top
     note: str | None = None    # a line for the model's notes (a mansard whose break cannot be used, built as a hip)
+    near: list = field(default_factory=list)   # a roof of planes: (the band of a cut-in terrace beside a plane, that plane)
 
     @property
     def under_regions(self):
         """`regions` with each plane lowered to the underside."""
         return [(g, _lower(pl, self.gap)) for g, pl in self.regions]
 
+    @property
+    def under_near(self):
+        return [(g, _lower(pl, self.gap)) for g, pl in self.near]
+
     def under(self, x, y):
         return self.z(x, y) - self.gap
 
-    def z(self, x, y):
-        """the roof's height at a plan point (the nearest slope, for a point just outside). A roof of planes: the highest
-        plane over the point; none over it: no roof there (infinity)."""
+    def plane_at(self, x, y):
+        """The slope at a plan point (the nearest one, for a point just outside). A roof of planes: the highest plane over
+        the point, else the one beside it in a cut-in terrace (`near`); neither: None."""
         p = Point(x, y)
         if self.form == "planes":
-            over = [_zv(pl, x, y) for g, pl in self.regions if g.distance(p) < 1e-6]
-            return max(over) if over else math.inf
-        _, pl = min(self.regions, key=lambda r: r[0].distance(p))
-        return _zv(pl, x, y)
+            over = [pl for g, pl in self.regions if g.distance(p) < 1e-6] or [pl for g, pl in self.near if g.distance(p) < 1e-6]
+            return max(over, key=lambda pl: _zv(pl, x, y)) if over else None
+        return min(self.regions, key=lambda r: r[0].distance(p))[1]
+
+    def z(self, x, y):
+        """the roof's height at a plan point; a roof of planes with no plane there: no roof (infinity)."""
+        pl = self.plane_at(x, y)
+        return _zv(pl, x, y) if pl is not None else math.inf
 
 
 def _regions(verts, faces):
@@ -799,8 +840,19 @@ def _planes_surface(roof, fp, ceil, P):
             taken = taken.union(q)
     lows = [low for _, g, _, low, _ in planes if g.intersection(fp).area > 0.01]
     covers = unary_union([g for _, g, _, _, _ in planes] + [g for _, _, g, _, _ in flats])
+    # a terrace cut into the roof is open (no ceiling); its walls end under the slope beside them, the nearest first
+    cut_in = [_biggest(Polygon([P(q) for q in f["outline"]]).buffer(0)) for f in roof.get("flats") or []
+              if f["kind"] == "terrace" and f.get("level") is not None and f["level"] < ceil - TERRACE_CUT]
+    cut_in = unary_union(cut_in).difference(covers) if cut_in else Polygon()
+    near, left = [], cut_in
+    for step in (1, 2, 3):
+        for r, pl in regions:
+            band = unary_union(_parts(r.buffer(NEAR_PLANE * step / 3, join_style=2).intersection(left)))
+            if band.area > 1e-6:
+                near.append((band, pl))
+                left = unary_union(_parts(left.difference(band)))
     return RoofSurface("planes", min(lows) if lows else ceil, [], [], False, regions,
-                       [(g, base) for _, _, g, base, _ in flats], covers, ROOF_SLAB)
+                       [(g, base) for _, _, g, base, _ in flats], covers.union(cut_in), ROOF_SLAB, near=near)
 
 
 def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None):

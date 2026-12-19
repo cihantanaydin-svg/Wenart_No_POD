@@ -1411,3 +1411,60 @@ def test_a_mansard_over_a_smaller_attic_stands_on_the_storey_below(brief):
     assert min(rx) == pytest.approx(below[0] - 0.5, abs=0.02) and max(rx) == pytest.approx(below[2] + 0.5, abs=0.02)
     hip = {**b, "roof": {**b["roof"], "form": "hip", "break": None, "break_in": None}}     # another form keeps the attic's own footprint
     assert "the mansard stands on the storey below its attic" not in recipe.build(hip).notes
+
+
+# ---------------------------------------------------------------- a terrace cut into a roof of planes
+
+def cut_in(brief):
+    """One plane over the house up to 0.5 m inside the east wall, low (4.0) there and rising west; east of it a terrace at
+    the top storey's floor (3.0): the east wall stands inside the terrace's outline."""
+    west = [plane("w", [[-50, -50], [950, -50], [950, 850], [-50, 850]], [1, 0], 30.0, 4.0)]
+    terrace = [{"id": "e1", "kind": "terrace", "outline": [[950, -50], [1050, -50], [1050, 850], [950, 850]], "level": 3.0,
+                "ev": {"sheet": "S1"}, "conf": 0.8, "by": "model"}]
+    return with_planes(brief, west, terrace)
+
+
+def test_a_wall_beside_a_terrace_cut_into_the_roof_ends_under_the_slope_next_to_it(brief):
+    b = cut_in(brief)
+    m = recipe.build(b)
+    surf = recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], 6.0, P=plane_P(m))
+    s = math.tan(math.radians(30.0))
+    assert surf.z(4.9, 0.0) == pytest.approx(4.0 - s * 0.4)                 # the plane goes on over the wall, 0.4 m past its edge
+    assert surf.z(5.3, 0.0) == math.inf                                     # further out than NEAR_PLANE: no roof
+    assert solid_at(m, "wall", (4.9, 0.0), 3.3, "1. KAT")
+    assert not solid_at(m, "wall", (4.9, 0.0), 4.2, "1. KAT")               # it stood to the ceiling (6.0) before
+    assert not solid_at(m, "ceiling", (4.9, 0.0), 5.9)                      # an open terrace has no ceiling
+    high = copy.deepcopy(b)
+    high["roof"]["flats"][0]["level"] = 6.0                                 # a terrace on top of the storey is not cut in
+    m2 = recipe.build(high)
+    assert solid_at(m2, "ceiling", (4.9, 0.0), 5.9) and solid_at(m2, "wall", (4.9, 0.0), 5.6, "1. KAT")
+
+
+def test_a_door_in_a_terrace_wall_under_the_slope_stands_in_a_dormer_as_long_as_the_wall(brief):
+    b = cut_in(brief)
+    top = b["storeys"][-1]
+    door = {**copy.deepcopy(next(o for o in top["openings"] if o["kind"] == "window")), "id": "TD", "kind": "door",
+            "at": [[1000, 350], [1000, 450]], "sill": 0.0, "height": 2.1}
+    top["openings"].append(door)
+    validate(b)
+    m = recipe.build(b)
+    td = next(o for o in m.openings if o["id"] == "TD")
+    k = next(p["id"].split(":")[1] for p in m.prisms if ":dormer" in p["id"] and p["polygon"].buffer(0.01).contains(Point(td["mid"])))
+    front = [p for p in m.prisms if p["id"] == f"1. KAT:{k}:front"]
+    ys = [y for p in front for _, y in p["polygon"].exterior.coords]
+    assert max(ys) - min(ys) > 7.5                                          # the whole east wall, not the door and two sides
+    assert max(p["z1"] for p in front) == pytest.approx(td["z1"] + recipe.DORMER_HEAD)
+    cheeks = [p for p in m.prisms if p["id"].startswith(f"1. KAT:{k}:cheek_")]
+    assert cheeks and min(x for p in cheeks for x, _ in p["polygon"].exterior.coords) > 4.5 - (5.1 - 3.8) / math.tan(math.radians(30.0)) - 0.6
+
+
+def test_a_dormer_that_looks_along_the_slope_is_not_endless(brief):
+    b = with_planes(brief, [plane("w", [[-50, -50], [1050, -50], [1050, 850], [-50, 850]], [1, 0], 30.0, 4.0)])   # falls east
+    m = recipe.build(b)
+    for k in {p["id"].split(":")[1] for p in m.prisms if ":dormer" in p["id"]}:
+        (roof,) = [p for p in m.prisms if p["id"] == f"1. KAT:{k}:roof"]
+        x0, y0, x1, y1 = roof["polygon"].bounds
+        front = [p for p in m.prisms if p["id"] == f"1. KAT:{k}:front"][0]["polygon"].bounds
+        along_y = front[2] - front[0] > front[3] - front[1]                 # a front in a south or north wall looks along the contour
+        if along_y:
+            assert y1 - y0 <= recipe.DORMER_DEEP + 2 * recipe.CUT_HALF_DEPTH + 2 * recipe.DORMER_OVERHANG + 1e-6
