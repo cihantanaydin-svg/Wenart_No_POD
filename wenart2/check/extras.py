@@ -79,7 +79,7 @@ def _one(brief, report, it, model):
         back = it.get("back")
         if back is None:
             c = fp.centroid
-            back = {"box": out if out > 0 else BOX_BACK, "lean_to": out if out > 0 else LEAN_BACK,
+            back = {"box": out if out > 0 else BOX_BACK, "lean_to": out if out > 0 else LEAN_BACK, "hip": out if out > 0 else LEAN_BACK,
                     "gable": max(GABLE_MIN, df - float(np.array([c.x, c.y]) @ n))}[kind]
     corner = lambda al, d: (al + float(m.anchor @ t)) * t + d * n  # noqa: E731
     to_plan = lambda p: [round(float(v), 3) for v in (p + np.array(model.origin)) / m.unit_m]  # noqa: E731

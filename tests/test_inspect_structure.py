@@ -22,10 +22,10 @@ def brief_with(height=3.0, roof=None):
     return b
 
 
-def project(tmp_path, brief, before, fixes, drawn_h):
+def project(tmp_path, brief, before, fixes, drawn_h, x1=10.0):
     """A project whose brief already holds the fixes (as check.run leaves it), `before` what was there, and a drawing of the box."""
     model = recipe.build(brief)
-    root = write_project(tmp_path, (brief, model, recipe.to_json(model.prisms)), drawn_box(0.0, 10.0, h1=drawn_h))
+    root = write_project(tmp_path, (brief, model, recipe.to_json(model.prisms)), drawn_box(0.0, x1, h1=drawn_h))
     (root / "check" / "brief.json").write_text(json.dumps(brief))
     (root / "check" / "check.json").write_text(json.dumps({**CHECK, "structure": before}))
     read = tmp_path / "read"
@@ -43,10 +43,11 @@ def roof_fix(fid, **s):
 
 
 def test_gate_keeps_a_fix_that_brings_the_top_onto_the_drawing_and_drops_one_that_takes_it_away(tmp_path, capsys):
-    # the box is drawn 3.5 m high. f1 raised the storey from 3.0 to 3.5 (good); f2 is a roof fix that made a gable 0.6 m to a ridge of 5.0 (bad)
+    # the box is drawn 4.0 m high (a storey and the 0.5 m parapet of the flat roof). f1 raised the storey from 3.0 to 3.5 (good, also without f2);
+    # f2 is a roof fix that made a gable to a ridge of 5.0 (bad)
     b = brief_with(3.5, {"form": "gable", "ridge": "x", "top": 5.0, "eaves": None})
     before = {"f1": {"storey": "K", "height": 3.0}, "f2": {"roof": {"form": "flat", "ridge": None, "top": None}}}
-    root, read = project(tmp_path, b, before, [storey_fix("f1", 3.5), roof_fix("f2", form="gable", ridge="x", top=5.0)], 3.5)
+    root, read = project(tmp_path, b, before, [storey_fix("f1", 3.5), roof_fix("f2", form="gable", ridge="x", top=5.0)], 4.0)
     assert cli.main(["structure-gate", str(root / "check"), str(root / "ingest"), str(read)]) == 0
     g = json.loads((read / "structure_gate.json").read_text())["fixes"]
     assert g["f1"]["verdict"] == "kept" and g["f1"]["iou_with"] > g["f1"]["iou_without"] + extras.GATE_MIN
@@ -99,3 +100,54 @@ def test_job_file_names_the_prompt_the_roof_and_the_storeys(tmp_path):
                  f"saves it as {answer.resolve()}.", "JSON object and nothing else"):
         assert want in text, want
     assert text.index("prompt_structure.md") < text.index("Roof:") < text.index("### e1")
+
+
+# ---------------------------------------------------------------- the fix to an extra
+
+def extra_fix(fid, name, **s):
+    return {"id": fid, "what": "extra", "name": name, "set": s, "ev": EV, "conf": 0.7}
+
+
+def test_without_puts_an_extras_old_values_back_except_a_field_another_fix_sets():
+    b = brief_with(3.0)
+    b["extras"] = [{"id": "x1", "kind": "hip", "z0": 2.0, "z1": 3.5}, {"id": "x2", "kind": "hip", "z0": 2.0, "z1": 3.5}]
+    f1 = {"extra": "x1", "values": {"kind": "gable", "z1": 3.0}}
+    got = structure._without(b, "f1", f1, {"roof": [], "storey": [], "extra": []})
+    assert (got["extras"][0]["kind"], got["extras"][0]["z1"], got["extras"][0]["z0"]) == ("gable", 3.0, 2.0)   # `values` are the old ones
+    assert b["extras"][0]["kind"] == "hip"                                                                       # the brief itself is not touched
+    other = {"extra": "x1", "values": {"z1": 1.0}}
+    got = structure._without(b, "f1", f1, {"roof": [], "storey": [], "extra": [other]})
+    assert (got["extras"][0]["kind"], got["extras"][0]["z1"]) == ("gable", 3.5)                                  # z1 is also set by another fix
+    got = structure._without(b, "f1", f1, {"roof": [], "storey": [], "extra": [{"extra": "x2", "values": {"z1": 1.0}}]})
+    assert got["extras"][0]["z1"] == 3.0 and got["extras"][1]["z1"] == 3.5                                       # a fix to another extra does not count
+
+
+def test_gate_keeps_an_extra_fix_that_helps_and_drops_one_that_does_not(tmp_path, monkeypatch, capsys):
+    from test_inspect_extras import extra, fake_build
+    monkeypatch.setattr(recipe, "build", fake_build)
+    b = brief_with(3.5, {"form": "flat"})
+    b["extras"] = [extra("good", 10.0, 10.5, z1=3.5), extra("bad", 12.0, 13.0, z1=6.0)]        # as the fixes left them
+    before = {"f1": {"extra": "good", "values": {"z1": 2.0}}, "f2": {"extra": "bad", "values": {"z1": 0.5}}}
+    root, read = project(tmp_path, b, before, [extra_fix("f1", "good", z1=3.5), extra_fix("f2", "bad", z1=6.0)], 4.0, x1=10.5)   # drawn: box and the part to 10.5 m
+    g = structure.gate(root / "check", root / "ingest", read)["fixes"]
+    assert g["f1"]["verdict"] == "kept" and g["f1"]["iou_with"] > g["f1"]["iou_without"]
+    assert g["f2"]["verdict"] == "dropped"
+    fixes = {i["id"]: i for i in json.loads((read / "structure.json").read_text())["fixes"]}
+    assert "dropped" not in fixes["f1"] and fixes["f2"]["dropped"] is True
+    assert "(extra)" in capsys.readouterr().out
+
+
+def test_gate_drops_a_fix_that_only_helped_while_another_was_in(tmp_path, capsys):
+    # drawn 3.5 m. Before: storey 3.0 and a 0.5 m parapet, which is right. f1 raises the storey to 4.0 (top 4.5, bad); f2 cuts the parapet
+    # to 0.25 m: with f1 in (top 4.25) it looks like a help, alone (3.25) it is worse than the 3.5 there was. f1 goes first, f2 follows.
+    b = brief_with(4.0, {"form": "flat", "parapet": 0.25})
+    before = {"f1": {"storey": "K", "height": 3.0}, "f2": {"roof": {"parapet": 0.5}}}
+    root, read = project(tmp_path, b, before, [storey_fix("f1", 4.0), roof_fix("f2", parapet=0.25)], 3.5)
+    g = structure.gate(root / "check", root / "ingest", read)["fixes"]
+    assert (g["f1"]["verdict"], g["f2"]["verdict"]) == ("dropped", "dropped")
+    assert g["f1"]["iou_with"] < g["f1"]["iou_without"] and g["f2"]["iou_with"] < g["f2"]["iou_without"]
+    assert g["f2"]["iou_without"] > 0.99 and g["f2"]["iou_with"] > 0.9                    # measured in round 2: against the model with neither
+    fixes = {i["id"]: i for i in json.loads((read / "structure.json").read_text())["fixes"]}
+    assert fixes["f1"]["dropped"] is True and fixes["f2"]["dropped"] is True
+    out = capsys.readouterr().out.splitlines()
+    assert [o.split(":")[0].split(" ")[0] for o in out] == ["f1", "f2"] and all("dropped" in o for o in out)

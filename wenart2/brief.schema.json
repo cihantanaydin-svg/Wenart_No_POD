@@ -781,9 +781,10 @@
           "enum": [
             "box",
             "gable",
-            "lean_to"
+            "lean_to",
+            "hip"
           ],
-          "description": "box: a prism of the outline from z0 to z1. gable: a ridge roof over the outline, eaves at z0, ridge at z1, the ridge along axis. lean_to: a thin roof slab over the outline that falls along axis from z1 to z0"
+          "description": "box: a prism of the outline from z0 to z1. gable: a ridge roof over the outline, eaves at z0, ridge at z1, the ridge along axis. lean_to: a thin roof slab over the outline that falls along axis from z1 to z0. hip: a roof over the outline that slopes up from its front and its two ends (the side at the wall, against `axis`, stays upright), eaves at z0, top at z1"
         },
         "cls": {
           "enum": [
@@ -811,14 +812,14 @@
           },
           "minItems": 2,
           "maxItems": 2,
-          "description": "a unit vector in the plan: the ridge direction of a gable, the direction a lean_to falls in"
+          "description": "a unit vector in the plan: the ridge direction of a gable, the direction a lean_to falls in, the direction a hip points out of the building"
         },
         "posts": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/pt"
           },
-          "description": "lean_to or box: posts from the ground up to it, at these plan points"
+          "description": "lean_to, hip or box: posts from the ground up to it, at these plan points"
         },
         "what": {
           "type": "string",

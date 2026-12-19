@@ -84,3 +84,62 @@ def test_check_run_applies_the_fixes_and_stays_valid(tmp_path):
     assert check["structure"] == {"f1": {"roof": {"top": 7.9, "eaves": None}}, "f2": {"storey": "ZEMİN KAT", "height": 3.0}}
     assert len(notes["structure"]) == 1 and notes["structure"][0].startswith("f3:")
     jsonschema.Draft202012Validator(SCHEMA).validate(brief_out)
+
+
+# ---------------------------------------------------------------- the fix to an extra
+
+def with_extras():
+    b = brief()
+    b["extras"] = [{"id": "x6", "kind": "gable", "outline": [[0, 0], [100, 0], [100, 100], [0, 100]], "z0": 3.0, "z1": 5.0, "axis": [0.0, -1.0]},
+                   {"id": "c1", "kind": "box", "outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "z0": 3.0, "z1": 4.0}]
+    return b
+
+
+def efix(fid, name="x6", **s):
+    return {"id": fid, "what": "extra", "name": name, "set": s, "ev": EV, "conf": 0.7}
+
+
+def test_an_extra_fix_sets_kind_and_levels_and_keeps_the_old_ones(tmp_path):
+    (tmp_path / "structure.json").write_text(json.dumps({"fixes": [efix("f1", kind="hip", z1=5.5), efix("f2", z0=2.5)]}))
+    b = with_extras()
+    before, notes = st.apply_extras(b, tmp_path)
+    assert notes == [] and (b["extras"][0]["kind"], b["extras"][0]["z0"], b["extras"][0]["z1"]) == ("hip", 2.5, 5.5)
+    assert before == {"f1": {"extra": "x6", "values": {"kind": "gable", "z1": 5.0}}, "f2": {"extra": "x6", "values": {"z0": 3.0}}}
+    assert b["extras"][1] == with_extras()["extras"][1]
+    assert not list(jsonschema.Draft202012Validator({"$defs": SCHEMA["$defs"], "$ref": "#/$defs/extra"}).iter_errors(b["extras"][0]))
+
+
+def test_the_other_functions_leave_extra_fixes_alone_and_the_reverse(tmp_path):
+    (tmp_path / "structure.json").write_text(json.dumps({"fixes": [efix("f1", kind="hip"), fix("f2")]}))
+    b = with_extras()
+    before, notes = st.apply(b, tmp_path)
+    assert notes == [] and list(before) == ["f2"] and b["extras"] == with_extras()["extras"]
+    assert list(st.apply_extras(b, tmp_path)[0]) == ["f1"] and b["roof"]["top"] == 8.2
+
+
+def test_bad_extra_fixes_are_noted_and_not_applied(tmp_path):
+    bad = [efix("a", name="nope", kind="hip"), efix("b", colour="red"), efix("c", kind="dome"), efix("d", z1="high"), efix("e", z1=2.0),
+           efix("f", z0=9.0), efix("g", kind="lean_to", name="c1"), efix("h", z1=True), efix("i"), efix("j", kind="box"), efix("k", z0=3.0, z1=3.0)]
+    (tmp_path / "structure.json").write_text(json.dumps({"fixes": bad + [{**efix("l", kind="hip"), "dropped": True}]}))
+    b = with_extras()
+    before, notes = st.apply_extras(b, tmp_path)
+    assert before == {} and b == with_extras()
+    assert [n.split(":")[0] for n in notes] == list("abcdefghijk") and all(n.endswith("not applied") for n in notes)
+
+
+def test_no_file_gives_no_extra_fixes(tmp_path):
+    assert st.apply_extras(with_extras(), tmp_path) == ({}, [])
+
+
+def test_check_run_applies_an_extra_fix_after_the_extras_are_made(tmp_path, monkeypatch):
+    run_check(tmp_path)
+    read = tmp_path / "read"
+    made = [{"id": "x6", "kind": "gable", "outline": [[0, 0], [100, 0], [100, 100], [0, 100]], "z0": 3.0, "z1": 5.0, "axis": [0.0, -1.0]}]
+    monkeypatch.setattr(check_main.ext, "convert", lambda brief, report, rd: (made, ["a note"]))
+    (read / "structure.json").write_text(json.dumps({"fixes": [efix("f1", kind="hip"), efix("f2", name="zz", kind="hip")]}))
+    totals, errors = check_main.run(tmp_path / "ingest", read, tmp_path / "out")
+    load = lambda n: json.loads((tmp_path / "out" / n).read_text())  # noqa: E731
+    assert errors == [] and totals["valid"]
+    assert load("brief.json")["extras"][0]["kind"] == "hip"
+    assert load("check.json")["structure"] == {"f1": {"extra": "x6", "values": {"kind": "gable"}}}
+    assert load("notes.json")["structure"] == ["f2: no extra with the id 'zz'; not applied"] and load("notes.json")["extras"] == ["a note"]
