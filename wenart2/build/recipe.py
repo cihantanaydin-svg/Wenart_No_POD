@@ -33,6 +33,7 @@ STEP_RISE = 0.18
 BARREL_SEGMENTS = 8
 END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends (`roof.end_overhang` replaces it)
 ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
+END_REACH, END_SHARE = 0.3, 0.6   # a mansard over an attic: an end is a gable where the attic stands this near its edge over this share of it
 ARC_SEGMENTS = 10     # straight pieces per half of an arch's curve; a round opening gets twice this per half
 LEAN_THICK, POST_SIZE = 0.12, 0.20   # extras: the lean-to slab, the square side of a post
 POST_REACH, POST_MIN = 0.25, 0.5     # a post stands on the highest slab or wall within POST_REACH of it that leaves it POST_MIN tall
@@ -166,7 +167,7 @@ def _build(brief: dict) -> Model:
         if rf.get("form") == "mansard" and under_fp is not None and under_fp.union(top_fp).area > top_fp.area * 1.02:
             base = under_fp.union(top_fp)   # the attic stands inside a mansard: the roof sits on the storey below, whose walls carry its eaves
             m.notes.append("the mansard stands on the storey below its attic")
-        surf = roof_surface(rf, base, ceil, under_fp)
+        surf = roof_surface(rf, base, ceil, under_fp, attic=top_fp if base is not top_fp else None)
     for i, s in enumerate(storeys):
         p = plan_of(s)
         level = s["level"]
@@ -225,7 +226,8 @@ def _build(brief: dict) -> Model:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
         dormers = _dormers(surf, src, fp, zt, walls) if inroof else []
         _walls(out, walls, cuts + carry, level, zt, name,
-               {"regions": surf.under_regions, "near": surf.under_near, "flats": surf.flats, "dormers": dormers} if inroof else None)
+               {"regions": surf.under_regions, "near": surf.under_near, "flats": surf.flats, "dormers": dormers,
+                "gap": 1e-3 if surf.form == "mansard" else IN_ROOF_GAP} if inroof else None)   # a mansard's gable end: no slit
         if dormers:
             openings_up += _dormer_parts(out, dormers, walls, surf, fp, name)
             _dissolve(out, lambda q: q["storey"] == name and ":dormer" in q["id"])
@@ -542,14 +544,14 @@ def _half(geom, plane, z, above):
 def _under_roof(out, g, a, b, storey, clip):
     """A wall piece `g` between a and b of a storey in the roof. A dormer's front keeps a flat top; the rest ends at the
     roof's underside (`regions`: the surface's `under_regions`), flat at b where that is higher, cut away where it is lower
-    than a + IN_ROOF_GAP. A wall beside a terrace cut into the roof (`near`) ends under the slope next to it."""
+    than a + IN_ROOF_GAP (`gap`). A wall beside a terrace cut into the roof (`near`) ends under the slope next to it."""
     wid = f"{storey}:walls"
 
     def under(piece, pl):
         if piece.is_empty:
             return
         _add(out, "wall", _half(piece, pl, b, True), a, b, storey, wid)
-        _add_sloped(out, "wall", _half(_half(piece, pl, b, False), pl, a + IN_ROOF_GAP, True), a, pl, storey, wid)
+        _add_sloped(out, "wall", _half(_half(piece, pl, b, False), pl, a + clip.get("gap", IN_ROOF_GAP), True), a, pl, storey, wid)
 
     for dm in clip["dormers"]:
         _add(out, "wall", g.intersection(dm["ext"]), a, min(b, dm["top"]), storey, f"{storey}:dormer{dm['k']}:front")
@@ -903,30 +905,36 @@ def _gables(m, surf, in_roof):
     """Gable and knee walls: under each part of the roof (of planes, or the slopes of a roof of one form), the outer wall ring (OUTER_WALL wide) of the highest
     storey whose top is not above the part's highest point rises from that top (the top of its ceiling slab; a storey in
     the roof: of its walls) to the planes' underside, where that is GABLE_MIN above it (`<storey>:gable`). Not inside a
-    higher storey that reaches into the part: its own walls stand there (a lower wing's roof closes against them)."""
+    higher storey that reaches into the part: its own walls stand there (a lower wing's roof closes against them). A
+    mansard over a storey in the roof: the ring of the storey below outside that storey's rectangle rises too (beside an
+    attic that stands on a gable end, the end wall of the storey below closes the rest of the gable)."""
     def top(s):
         return s["z1"] if s["name"] in in_roof else s["z1"] + SLAB   # a storey in the roof has no ceiling under the planes
 
     for region, under in surf.under_regions:
         high = max(_zv(under, x, y) for x, y in region.exterior.coords) + surf.gap
         under_it = [s for s in m.storeys if s["level"] < high and s["footprint"].intersection(region).area > 0.01]
-        fit = [s for s in under_it if top(s) <= high]
-        if not fit:
-            continue
-        s = max(fit, key=lambda s: s["level"])
-        fp, z = s["footprint"], top(s)
-        ring = fp.difference(fp.buffer(-OUTER_WALL, join_style=2)).intersection(region)
-        above = [q["footprint"] for q in under_it if q["level"] > s["level"]]
-        if above:
-            ring = ring.difference(unary_union(above))
-        _add_sloped(m.prisms, "wall", _half(ring, under, z + GABLE_MIN, True), z, under, s["name"], f"{s['name']}:gable")
+        fit = sorted((s for s in under_it if top(s) <= high), key=lambda s: -s["level"])
+        for k, s in enumerate(fit):
+            if k > 0 and (surf.form != "mansard" or fit[k - 1]["name"] not in in_roof):   # the roof stands on the storey above
+                break
+            fp, z = s["footprint"], top(s)
+            ring = fp.difference(fp.buffer(-OUTER_WALL, join_style=2)).intersection(region)
+            above = [q["footprint"] for q in under_it if q["level"] > s["level"]]
+            if k > 0:   # a lower storey: only outside the rectangles of the fit storeys above it, no slivers
+                ring = ring.difference(unary_union([q["footprint"].minimum_rotated_rectangle for q in fit[:k]]))
+                ring = ring.intersection(ring.buffer(-GABLE_MIN, join_style=2).buffer(GABLE_MIN, join_style=2))
+            if above:
+                ring = ring.difference(unary_union(above))
+            _add_sloped(m.prisms, "wall", _half(ring, under, z + GABLE_MIN, True), z, under, s["name"], f"{s['name']}:gable")
 
 
-def roof_surface(roof, fp, zb, below=None, P=None):
+def roof_surface(roof, fp, zb, below=None, P=None, attic=None):
     """The pitched roof over `fp` starting at level `zb` (the top of the top storey), or None for a flat or terrace roof.
     The one place that turns the brief's roof into numbers: `_roof` builds its mesh from this, and the walls of a storey
     inside the roof are cut under its slopes. A roof with `planes` (and `P`, the map of their plan points): the surface of
-    the planes; its `zb` is the lowest start of a plane over `fp`."""
+    the planes; its `zb` is the lowest start of a plane over `fp`. `attic`: the footprint of the top storey inside a mansard
+    that sits on the storey below; an end of the ridge where it stands on the edge of `fp` is a gable (`_gable_ends`)."""
     if (roof or {}).get("planes") and P is not None:
         return _planes_surface(roof, fp, zb, P)
     form = (roof or {}).get("form", "flat")
@@ -955,12 +963,13 @@ def roof_surface(roof, fp, zb, below=None, P=None):
     end = roof["end_overhang"] if roof.get("end_overhang") is not None else min(ov, END_OVERHANG)
     la = la0 + (ov if form in ("hip", "mansard") else end)
     wb = wb0 + ov
+    lg = la0 + end   # a mansard's gable end
     if below is not None:  # never past the storey below, grown by ROOF_REACH
         ext = []
         for ax in (a, b):
             d = [(q[0] - c.x) * ax[0] + (q[1] - c.y) * ax[1] for q in below.buffer(ROOF_REACH, join_style=2).exterior.coords]
             ext.append(min(max(d), -min(d)))
-        la, wb = max(min(la, ext[0]), la0), max(min(wb, ext[1]), wb0)
+        la, wb, lg = max(min(la, ext[0]), la0), max(min(wb, ext[1]), wb0), max(min(lg, ext[0]), la0)
     t = math.tan(math.radians(pitch))
     f = 0.2  # fascia height
     top = roof.get("top")
@@ -1006,20 +1015,38 @@ def roof_surface(roof, fp, zb, below=None, P=None):
         faces += [[i, (i + 1) % k, k + (i + 1) % k, k + i] for i in range(k)]
     else:  # hip: a fascia ring, then the hip; mansard: the steep lower slopes up to the break ring, then the hip on that ring
         bi, zr = (roof["break_in"], roof["break"]) if form == "mansard" else (0.0, zb + f)
-        A, B = la - bi, wb - bi                       # the ring the hip stands on, half sizes along and across the ridge
-        ra = max(A - B, 0.0)
-        zh = top if form == "mansard" and top is not None else zr + min(A, B) * t   # the ridge
-        verts = [V(sa, sb, zb) for sa, sb in ((-la, -wb), (la, -wb), (la, wb), (-la, wb))]
-        verts += [V(sa, sb, zr) for sa, sb in ((-A, -B), (A, -B), (A, B), (-A, B))]
+        # a mansard over an attic whose walls stand on an end facade: that end is a gable, the profile runs straight to it
+        gab = _gable_ends(fp, attic, c, a, b, la0, wb0) if form == "mansard" and attic is not None else (False, False)
+        e0, e1 = [lg if g else la for g in gab]                   # the eaves' ends along the ridge (- end, + end)
+        r0, r1 = [lg if g else la - bi for g in gab]              # the ring's ends: at a gable end the same as the eaves'
+        A, B = (r0 + r1) / 2, wb - bi                             # the ring the hip stands on, half sizes along and across the ridge
+        q0, q1 = [lg if g else r - B for g, r in zip(gab, (r0, r1))]   # the ridge's ends
+        zh = top if form == "mansard" and top is not None else zr + (B if any(gab) else min(A, B)) * t   # the ridge
+        verts = [V(sa, sb, zb) for sa, sb in ((-e0, -wb), (e1, -wb), (e1, wb), (-e0, wb))]
+        verts += [V(sa, sb, zr) for sa, sb in ((-r0, -B), (r1, -B), (r1, B), (-r0, B))]
         faces = [[0, 1, 2, 3]] + [[i, (i + 1) % 4, 4 + (i + 1) % 4, 4 + i] for i in range(4)]
-        if ra > 0:
-            verts += [V(-ra, 0, zh), V(ra, 0, zh)]
+        if form == "mansard" and not any(gab) and B - A > 1e-6:   # a ring wider than long: the ridge runs across
+            verts += [V(0, A - B, zh), V(0, B - A, zh)]
+            faces += [[4, 5, 8], [5, 6, 9, 8], [6, 7, 9], [7, 4, 8, 9]]
+        elif q0 + q1 > 1e-6:                                      # a ridge along the axis; at a gable end the faces stand upright
+            verts += [V(-q0, 0, zh), V(q1, 0, zh)]
             faces += [[4, 5, 9, 8], [6, 7, 8, 9], [5, 6, 9], [7, 4, 8]]
         else:
             verts += [V(0, 0, zh)]
             faces += [[4, 5, 8], [5, 6, 8], [6, 7, 8], [7, 4, 8]]
     faces = _outward(verts, faces)
     return RoofSurface(form, zb, verts, faces, inferred, _regions(verts, faces), gap=ROOF_SLAB, note=note)
+
+
+def _gable_ends(fp, attic, c, a, b, la0, wb0):
+    """(- end, + end) along the ridge axis `a` from `c`: does the attic's footprint reach the edge of `fp` at that end
+    (within END_REACH, over END_SHARE of the edge's length)? Its own wall stands on that facade: no steep slope there."""
+    res = []
+    for s in (-la0, la0):
+        line = LineString([(c.x + a[0] * s + b[0] * w, c.y + a[1] * s + b[1] * w) for w in (-wb0, wb0)])
+        edge = line.intersection(fp.buffer(END_REACH, join_style=2)).length
+        res.append(edge > 0 and line.intersection(attic.buffer(END_REACH, join_style=2)).length >= END_SHARE * edge)
+    return tuple(res)
 
 
 def _mansard_why(roof, zb, la, wb):
