@@ -8,6 +8,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
+from wenart2.check.merge import norm
 from wenart2.check.sheetfiles import brief_region, sheet_json
 
 AREA_TOL = 0.05       # room area against its area text
@@ -139,12 +140,63 @@ def item_key(m):
     return ["facade", m["storey"], m["side"]]
 
 
+def planfix_changed(read_dir) -> dict:
+    """{(type, storey, id): time} of the second-look items a planfix answer (`<read dir>/planfix_<sheet>.json`, its
+    `changed`) corrected, with that answer file's mtime_ns: a room or an opening by its id on each storey the sheet draws (a
+    `like` storey too); a changed opening also makes the facade items of those storeys new (id "*": any side). An outline or
+    a balcony change concerns the storey outline only: no second-look item."""
+    read = Path(read_dir)
+    f = read / "set.json"
+    try:
+        storeys = (json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}).get("storeys") or []
+    except ValueError:
+        storeys = []
+    sheet_of = {norm(s.get("name", "")): s for s in storeys if isinstance(s, dict)}
+
+    def sheet(s):                                              # a `like` storey is drawn on its source storey's sheet
+        for _ in range(len(sheet_of) + 1):
+            if not s.get("like"):
+                return s.get("sheet")
+            s = sheet_of.get(norm(s["like"]), {})
+        return None
+    out = {}
+    for f in sorted(read.glob("planfix_*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        sid, t = (d.get("sheet") if isinstance(d, dict) else None) or f.stem[len("planfix_"):], f.stat().st_mtime_ns
+        names = [n for n, s in sheet_of.items() if sheet(s) == sid]
+        for c in (d.get("changed") or []) if isinstance(d, dict) else []:
+            what = c.get("what") if isinstance(c, dict) else None
+            for n in names if what in ("room", "opening") and c.get("id") not in (None, "") else []:
+                out[(what, n, str(c["id"]))] = max(t, out.get((what, n, str(c["id"])), 0))
+                if what == "opening":
+                    out[("facade", n, "*")] = max(t, out.get(("facade", n, "*"), 0))
+    return out
+
+
+def changed_at(changed: dict, key):
+    """The time of the planfix that changed this second-look item [type, storey, id], or None."""
+    typ, storey, ident = key
+    return changed.get((typ, norm(storey), "*" if typ == "facade" else str(ident)))
+
+
+def second_look_log(read_dir) -> list:
+    """The verdicts of `<read dir>/second_look.json` without those a planfix overrode: an answer about an item a planfix
+    changed counts only when it is newer than that planfix answer (`at`: the answer file's mtime_ns)."""
+    f = Path(read_dir) / "second_look.json"
+    log = json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+    changed = planfix_changed(read_dir) if log else {}
+    return [v for v in log if (t := changed_at(changed, v["key"])) is None or (v.get("at") or 0) > t]
+
+
 def settle(mism, read_dir):
     """Split the mismatches by `<read dir>/second_look.json`: those whose item the reader last answered "kept" or
-    "drawing_disagrees" are settled (with the verdict), the rest stay open. A later answer replaces an earlier one."""
-    f = Path(read_dir) / "second_look.json"
+    "drawing_disagrees" are settled (with the verdict), the rest stay open. A later answer replaces an earlier one; an
+    answer older than a planfix that changed its item does not count (`second_look_log`)."""
     last = {}
-    for v in (json.loads(f.read_text(encoding="utf-8")) if f.exists() else []):
+    for v in second_look_log(read_dir):
         last[tuple(v["key"])] = v
     open_, settled = [], []
     for m in mism:

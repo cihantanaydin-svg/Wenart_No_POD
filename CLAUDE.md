@@ -62,6 +62,10 @@ forgets a stage and the later ones. An AI stage is answered through the Claude A
 run live). Without a key the runner prints the waiting job files (role, path) and exits 3; session subagents answer
 them and the same command goes on. Exit 4: painting needs a pod (`--pod` starts one and always takes it down; at most
 about two hours of projects a run).
+A set that draws more than one building: the set reader reads one and lists the others in set.json `buildings`, and
+the runner makes each a sibling project `<p>+2`, `<p>+3` (`out/<p>+2/`, `results/run/<p>+2/`) that links to `<p>`'s ingest
+files, takes its client notes and reads only its own building. `run <p>` runs the siblings after `<p>`, the same stages,
+and `status <p>` lists them after it; a sibling makes no siblings.
 
 The same by hand, stage by stage:
 
@@ -213,10 +217,12 @@ beats both. The build makes window surrounds from them. Many "other" sheets are 
 tables, strips of a plan's dimension chains): the reader says so and gives no fact. A stair is built in its drawn form
 (`form` straight, u, l; `first`: the half the first flight takes), flights and landings as slabs, open underneath. A plan
 look's reading faults go back to the reader of that sheet, who corrects the plan file (a recessed porch is a step in the
-outline) and lists the changes in `read/planfix.json`; the corrected plan then passes the second look again.
+outline) and lists the changes in `read/planfix_<sheet>.json`; the corrected plan then passes the second look again.
+The planfix loop is part of stage `plans`: a corrected reading sends the run back to check, and the second look asks again
+in new rounds, where an older answer counts only for an item the planfix did not change.
 Open: light wells and sunk yards as pits, ramps, winding stairs, one gabled dormer per door group (the build makes a flat
 one per opening), the facts the build does not use yet (parapet, plinth, garden wall, pool, chimney, boxed eaves' fascia),
-the planfix loop as a runner stage, a roof plan the set reader calls "other" (real06).
+a roof plan the set reader calls "other" (real06).
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are

@@ -194,3 +194,26 @@ def test_ranges_keep_figures_on_small_sheets():
 def test_the_set_prompt_makes_a_roof_drawn_from_above_a_plan():
     text = " ".join(jobs.PROMPT["set"].read_text(encoding="utf-8").split())
     assert 'A sheet that draws the roof from above (ÇATI PLANI' in text and 'is role "plan" (the roof plan), never "other", also when it has no title' in text
+
+
+def test_a_set_with_more_buildings_lists_them_and_a_bad_entry_is_refused(ingest, read):
+    read.mkdir()
+    more = {**SET, "buildings": [{"name": "B BLOK", "sheets": ["s02", [400.0, 0.0, 500.0, 100.0]], "why": "its own outline and stair core"}]}
+    (read / "set.json").write_text(json.dumps(more))
+    assert check.lint_file(read / "set.json", "set") == []
+    for bad in ({"sheets": ["s02"]}, {"name": "B", "sheets": "s02"}, {"name": "B", "sheets": []}, {"name": "B", "sheets": ["s02"], "level": 3},
+                "B BLOK"):
+        (read / "set.json").write_text(json.dumps({**SET, "buildings": [bad]}))
+        assert any(p.startswith(".buildings[0]") for p in check.lint_file(read / "set.json", "set")), bad
+    assert "buildings" in jobs.PROMPT["set"].read_text() and "building" in json.loads(jobs.SCHEMA.read_text())["$defs"]
+
+
+def test_the_set_job_of_one_building_names_it(ingest, read, tmp_path):
+    jobs.write_jobs(ingest, read)
+    assert "One building" not in (read / "jobs" / "01_set.md").read_text()
+    b = tmp_path / "building.json"
+    b.write_text(json.dumps({"of": "t", "name": "B BLOK, parcel 3406", "sheets": ["s02", [400, 0, 450, 100]], "why": "x"}))
+    assert main(["jobs", str(ingest), str(read), "--building", str(b)]) == 0
+    t = (read / "jobs" / "01_set.md").read_text()
+    assert "This job reads one building of the set: B BLOK, parcel 3406, drawn on sheets s02, x 400 to 450, y 0 to 100." in t
+    assert "do not list `buildings` again" in t

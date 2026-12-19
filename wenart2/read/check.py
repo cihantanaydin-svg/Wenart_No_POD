@@ -15,7 +15,7 @@ ITEM_KEYS = ("ev", "conf", "by")
 # per pass: top-level key -> schema def of its items (list) or of itself (dict); None: not checked deeper
 PASSES = {
     "set": {"project": None, "unit_m": None, "sheets": ["sheet"], "storeys": ["storey"], "anchor_axes": None,
-            "site": "site", "unread": None},
+            "site": "site", "buildings": ["building"], "unread": None},
     "plan": {"storey": None, "sheet": None, "anchor": "anchor", "outline": "ring", "rooms": ["room"], "openings": ["opening"],
              "stairs": ["stair"], "balconies": ["balcony"], "unread": None},
     "vertical": {"storeys": ["storey"], "roof": "roof", "facade": "facade", "site": "site", "unread": None},

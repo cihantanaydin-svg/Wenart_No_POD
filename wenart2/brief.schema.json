@@ -60,6 +60,13 @@
         "$ref": "#/$defs/section"
       }
     },
+    "buildings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/building"
+      },
+      "description": "set.json: the other buildings this drawing set draws; each is read as its own project (wenart2/run.py: <project>+2, +3, ...)"
+    },
     "build": {
       "type": "object",
       "additionalProperties": false,
@@ -211,6 +218,46 @@
             "code",
             "inferred"
           ]
+        }
+      }
+    },
+    "building": {
+      "type": "object",
+      "required": [
+        "name",
+        "sheets"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "as the drawing names it, e.g. B BLOK, parcel 3406"
+        },
+        "sheets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            ]
+          },
+          "description": "the ingest sheet ids that draw it; a stray drawing by its region [xmin, ymin, xmax, ymax]"
+        },
+        "why": {
+          "type": "string",
+          "description": "what makes it a building of its own (its own outline, stair core, street)"
         }
       }
     },

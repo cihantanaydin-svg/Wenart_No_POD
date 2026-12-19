@@ -10,6 +10,7 @@ Write this JSON:
      "storeys": [ {"name", "level", "height", "sheet", "like", "ev", "conf", "by"} ],
      "anchor_axes": {"up": "3", "across": "C", "ev": {"sheet", "handles", "text"}},
      "site":    {"north", "street_side", "streets", "ground_level", "ev", "conf", "by"},
+     "buildings": [ {"name", "sheets", "why"} ],
      "unread":  [ "..." ]}
 
 - `sheets`: one per drawn sheet. `role` is plan, section, elevation, site, area_table or other (details, legends,
@@ -41,4 +42,11 @@ Write this JSON:
   shaft corner). Leave it out where you find no such point.
 - `site`: north arrow, the street side on the plan sheets (up, down, left, right), the ground level at the street.
   `streets` lists every plan side that faces a street (a corner plot has two); `street_side` is the main one.
-- If the set draws more than one building, read the first one and name the others in `unread`.
+- More than one building: a set can draw two blocks on two parcels, twin villas, or a main house and a guest house,
+  each with its own outline, stair core and plans. Read one of them: the one the job names, or without a name the one
+  drawn most fully (most plans, sections and elevations). `sheets`, `storeys`, `anchor_axes` and `site` are about that
+  building only. List every other building in `buildings`:
+  `"buildings": [{"name": "B BLOK, parcel 3406", "sheets": ["s03", "s06"], "why": "its own outline, stair core and street"}]`
+  (`name` as the drawing names it; `sheets`: the ingest sheet ids that draw it, a stray drawing by its region
+  [xmin, ymin, xmax, ymax]; `why`: what makes it a building of its own). Each is read later as its own project. Two blocks
+  that are one mirrored pair under one roof are one building. With one building leave `buildings` out.

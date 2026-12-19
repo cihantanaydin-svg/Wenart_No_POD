@@ -23,6 +23,11 @@ when the model then matches the elevations and sections better. plans: the model
 sheet; the inspector names the solids the plans draw and the model lacks (columns, canopies, steps), and they go through the extras gate; the
 look's reading faults outside go back to each sheet's reader (planfix), and a corrected reading sends the run back to check once. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
 pick: every seed of a painted view is kept and an inspector says which one stays.
+
+A set that draws more than one building: the set reader of <p> reads one and lists the others in set.json `buildings`.
+Each becomes a sibling project <p>+2, <p>+3, ... (out/<p>+2/, results/run/<p>+2/): its ingest folder links to <p>'s
+files (nothing is ingested twice), its golden folder and client notes are <p>'s, its set job names its building
+(out/<p>+2/building.json), and it runs the same stages right after <p>. A sibling makes no siblings.
 """
 from __future__ import annotations
 
@@ -55,6 +60,7 @@ POD_FILE = lambda: POD_SCRIPT.parents[1] / "out" / "pod.json"      # noqa: E731 
 MODULES = {"ingest": "wenart2.ingest.__main__", "read": "wenart2.read.__main__", "check": "wenart2.check.__main__",
            "build": "wenart2.build.__main__", "inspect": "wenart2.inspect.__main__", "paint": "wenart2.paint.views"}
 ROLE = {"set": "reader", "plan": "reader", "vertical": "reader", "second": "reader", "complete": "reader"}
+SIBLING = re.compile(r"^(.+)\+(\d+)$")       # <p>+2: one more building of <p>'s drawing set
 
 
 class Waiting(Exception):
@@ -91,8 +97,11 @@ def ok(rc: int, what: str) -> None:
 class Project:
     def __init__(self, root, name: str):
         self.root, self.name = Path(root), name
-        self.golden = self.root / "golden" / name
+        m = SIBLING.match(name)
+        self.of = m.group(1) if m else None           # a sibling: the project whose drawing set it shares
+        self.golden = self.root / "golden" / (self.of or name)
         self.dir = self.root / "out" / name
+        self.building = self.dir / "building.json"     # a sibling's building: {of, name, sheets, why}
         self.ingest, self.read, self.check = (self.dir / n for n in ("ingest", "read", "check"))
         self.second, self.overlay, self.inspect, self.build = (self.dir / n for n in ("second", "overlay", "inspect", "build"))
         self.results = self.root / "results" / "run" / name
@@ -142,6 +151,8 @@ def write_jobs(p: Project, *extra) -> None:
     argv = ["jobs", p.ingest, p.read, *extra]
     if (p.golden / "client_notes.md").is_file():
         argv += ["--notes", p.golden / "client_notes.md"]
+    if p.of and p.building.is_file():
+        argv += ["--building", p.building]
     ok(call("read", argv), "wenart2.read jobs")
 
 
@@ -180,6 +191,8 @@ def build_model(p: Project) -> None:
 
 
 def s_ingest(p: Project) -> None:
+    if p.of:
+        raise RuntimeError(f"{p.name} shares the ingest of {p.of}: run {p.of} first")
     dwgs = sorted(f for f in p.golden.glob("*") if f.suffix.lower() == ".dwg")
     if len(dwgs) != 1:
         raise RuntimeError(f"{p.golden} must hold exactly one .dwg, found {len(dwgs)}")
@@ -205,9 +218,12 @@ def s_check(p: Project) -> None:
 
 
 def s_second_look(p: Project) -> None:
+    """Two rounds of packets and answers (second/r1, r2). After a planfix changed the plan readings, two new rounds in
+    second/planfix<n>/: the earlier answers are applied already (their verdicts no longer settle a changed item)."""
     applied = p.rec("second_look").setdefault("applied", [])
+    n = p.marks.get("planfixes", 0)
     for k in (1, 2):
-        d = p.second / f"r{k}"
+        d = (p.second / f"planfix{n}" if n else p.second) / f"r{k}"
         if k in applied:
             continue
         if not (d / "packets.json").is_file():
@@ -381,6 +397,7 @@ def planfix(p: Project, look: Path, notes) -> bool:
     if not changed:
         return False
     p.marks["planfix_look"] = stamp
+    p.marks["planfixes"] = p.marks.get("planfixes", 0) + 1         # the second look's new rounds (s_second_look)
     p.forget("check")
     p.rec("plans")["note"] = f"plan readings corrected ({', '.join(changed)}): run again from check"
     print(f"{p.name}: plan readings corrected ({', '.join(changed)}): from check again")
@@ -661,6 +678,49 @@ def execute(p: Project, stage: str, fn, *args) -> str:
     return r["state"]
 
 
+# ---------------------------------------------------------------- more than one building: sibling projects
+
+def buildings(p: Project) -> list[dict]:
+    """The other buildings the set reader of `p` listed (set.json `buildings`); none for a sibling."""
+    f = p.read / "set.json"
+    if p.of or not f.is_file():
+        return []
+    try:
+        rows = json.loads(f.read_text(encoding="utf-8")).get("buildings") or []
+    except (ValueError, AttributeError):
+        return []
+    return [b for b in rows if isinstance(b, dict) and b.get("name") and isinstance(b.get("sheets"), list)] if isinstance(rows, list) else []
+
+
+def share_ingest(src: Path, dst: Path) -> None:
+    """dst: links to every file of the ingest folder src and its own index.json without src's derived sheets, so the
+    sibling's reader can name its own parts of sheets (`ingest resheet` replaces the derived sheets of its folder)."""
+    if (dst / "index.json").is_file() or not (src / "index.json").is_file():
+        return
+    index = json.loads((src / "index.json").read_text(encoding="utf-8"))
+    theirs = {n for d in index.pop("derived", None) or [] for n in (d.get("files") or {}).values()}
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in sorted(src.iterdir()):
+        if f.name != "index.json" and f.name not in theirs and not (dst / f.name).exists():
+            (dst / f.name).symlink_to(f.resolve(), target_is_directory=f.is_dir())
+    (dst / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def siblings(p: Project) -> list[Project]:
+    """One project <p>+2, <p>+3, ... per building of `buildings(p)`, made when missing: the shared ingest and the
+    building file its set job names (written again only when the set reader changed the entry)."""
+    out = []
+    for k, b in enumerate(buildings(p), 2):
+        s = Project(p.root, f"{p.name}+{k}")
+        share_ingest(p.ingest, s.ingest)
+        text = json.dumps({"of": p.name, **{x: b[x] for x in ("name", "sheets", "why") if x in b}}, ensure_ascii=False, indent=1)
+        if not s.building.is_file() or s.building.read_text(encoding="utf-8") != text:
+            s.dir.mkdir(parents=True, exist_ok=True)
+            s.building.write_text(text, encoding="utf-8")
+        out.append(s)
+    return out
+
+
 # ---------------------------------------------------------------- the command
 
 def advance(p: Project, last: str) -> str:
@@ -682,12 +742,24 @@ def advance(p: Project, last: str) -> str:
 
 
 def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minutes=120, max_usd=5.0, min_vram=44) -> int:
-    projects = [Project(root, n) for n in names]
-    if redo:
-        for p in projects:
-            p.forget(redo)
     last = until or STAGES[-1]
-    states = {p.name: advance(p, last) for p in projects}
+    found: dict[str, Project] = {}
+    states: dict[str, str] = {}
+
+    def one(p: Project) -> None:
+        if p.name in found:
+            return
+        found[p.name] = p
+        if redo:
+            p.forget(redo)
+        states[p.name] = advance(p, last)
+
+    for n in names:                                          # each project, then its siblings (the other buildings of its set)
+        p = Project(root, n)
+        one(p)
+        for s in siblings(p):
+            one(s)
+    projects = list(found.values())
     code = EXIT_FAILED if "failed" in states.values() else EXIT_WAITING if "waiting" in states.values() else 0
     if STAGES.index(last) < STAGES.index("paint"):
         return code
@@ -772,6 +844,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "status":
         for n in a.projects:
-            print("\n".join(status_lines(Project(a.root, n))))
+            p = Project(a.root, n)
+            for q in [p] + [Project(a.root, f"{n}+{k}") for k in range(2, len(buildings(p)) + 2)]:
+                print("\n".join(status_lines(q)))
         return 0
     return run_projects(a.projects, a.root, a.until, a.redo, a.pod, a.max_minutes, a.max_usd, a.min_vram)

@@ -15,13 +15,13 @@ chooses); if it still overlaps more than as read, back to as read. So an area te
 A sheet the reader named that is no ingest sheet has its own segments file (index.json `derived`, made by
 `wenart2.ingest resheet`); an old folder without one uses the segments of the ingest sheet it is a part of (s03c -> s03).
 """
-import json
 import math
 from pathlib import Path
 
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 
+from wenart2.check import compare as cmp
 from wenart2.check.sheetfiles import brief_region, sheet_files
 
 TOL_M = 0.30        # how far a corner may move
@@ -302,9 +302,8 @@ def _sheet_of(ingest_dir, sid, region=None):
 
 def settled_items(read_dir):
     """{(room | opening, storey, id)} the reader settled in the second look (last verdict corrected or kept)."""
-    f = Path(read_dir) / "second_look.json" if read_dir else None
     last = {}
-    for v in (json.loads(f.read_text(encoding="utf-8")) if f and f.exists() else []):
+    for v in cmp.second_look_log(read_dir) if read_dir else []:      # an answer older than a planfix of its item does not count
         last[tuple(v["key"])] = v["verdict"]
     return {k for k, v in last.items() if v in ("corrected", "kept")}
 
