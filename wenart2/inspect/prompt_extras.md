@@ -13,7 +13,9 @@ decide what stays. You get, in the job file, for each elevation sheet:
 - `zero_y` (the y of level 0.00 on that sheet) and `unit_m` (metres per drawing unit): a level is
   `(y - zero_y) * unit_m`.
 
-Look at the red areas of at least 0.3 m. Each is one of four kinds:
+Look at the red areas of at least 0.3 m. Look also at the roof faces: a part the drawing draws standing on a roof face
+(a dormer, a chimney, a turret) lies inside the outline and shows no red; list it when the model's picture has a plain
+roof there. Each part is one of four kinds:
 
 - `gable`: a pitched roof part seen from its end as a triangle (a cross gable, a gable end above the eaves, a gabled
   dormer or hood). `x` is its foot from left to right, `levels` its eaves level and its top.
