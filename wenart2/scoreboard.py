@@ -209,11 +209,29 @@ def geometry_column(inspect_dir):
     return g
 
 
+def sections_column(inspect_dir):
+    """The built model cut along the drawn section lines (`python -m wenart2.inspect sections`): the mean outline match over
+    the section sheets whose silhouette could be filled, and how many storey floors sit within LEVEL_TOL_M of the sheet's
+    own level mark (over all sections and the floors that have a mark)."""
+    f = Path(inspect_dir) / "sections.json"
+    if not f.exists():
+        return None
+    secs = list(json.loads(f.read_text(encoding="utf-8"))["sections"].values())
+    ok = [s["silhouette"] for s in secs if (s.get("silhouette") or {}).get("measure_usable")]
+    floors = [lv for s in secs for lv in s.get("levels") or [] if lv.get("diff_m") is not None]
+    g = {"sections": len(secs), "usable": len(ok), "floors": len(floors),
+         "floors_on_mark": sum(abs(lv["diff_m"]) <= LEVEL_TOL_M for lv in floors)}
+    if ok:
+        g["match"] = round(sum(s["model_iou"] for s in ok) / len(ok), 3)
+    return g
+
+
 def project_row(p, out_root, golden, judges, costs):
     d = Path(out_root) / p
     row = {"project": p, "read": (d / "check" / "check.json").exists() and (d / "check" / "brief.json").exists()}
     row["judges"], row["cost"] = judges_column(p, judges), costs_column(p, costs)
     row["geometry"] = geometry_column(d / "inspect")
+    row["sections"] = sections_column(d / "inspect")
     if not row["read"]:
         return row
     brief = json.loads((d / "check" / "brief.json").read_text(encoding="utf-8"))
@@ -237,21 +255,25 @@ def _n(a, b):
 
 def cells(r):
     if not r["read"]:
-        return ["not read yet"] + [""] * 8
+        return ["not read yet"] + [""] * 9
     rm, st, c = r["rooms"], r["storeys"], r["corrections"]
     corr = f"{c['held']} of {c['testable']} ({len(c['untestable'])} untestable)" if c["testable"] or c["untestable"] else ""
     j, k = r["judges"], r["cost"]
     g = r.get("geometry")
     geo = "" if not g else "no usable side" if not g["usable"] else (f"{g['match']:.0%}; " if "match" in g else "") + \
         f"{g['covers']:.0%}, {g['outside']:.0%}, {g['top_diff_m']:g} m ({g['usable']} of {g['sides']} sides)"
+    x = r.get("sections")
+    sec = "" if not x else (f"{x['match']:.0%} ({x['usable']} of {x['sections']} sections)" if "match" in x else "no usable section") + \
+        (f"; floors {x['floors_on_mark']} of {x['floors']}" if x["floors"] else "")
     dd = f" (+{rm['drawing_disagrees']} where the text disagrees with the drawing's dimensions)" if rm.get("drawing_disagrees") else ""
     return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]) + dd, _n(st["with_mark"], st["storeys"]) if st["marks_found"] else "no level marks",
-            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, geo, _n(j["accepted"], j["views"]) if j else "",
+            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, geo, sec, _n(j["accepted"], j["views"]) if j else "",
             f"{k['usd']:.2f}" if k else "", f"{k['minutes']:g}" if k else ""]
 
 
 HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "storey levels on a level mark", "facade openings matched",
-        "v1 corrections that hold", "3D model against elevations: outline match; covers, outside, top", "views accepted by judges", "$", "min"]
+        "v1 corrections that hold", "3D model against elevations: outline match; covers, outside, top",
+        "3D model cut along the sections: outline match; floors on their marks", "views accepted by judges", "$", "min"]
 
 
 def markdown(rows):
@@ -277,6 +299,8 @@ def markdown(rows):
           "  the model covers; outside: share of the model's silhouette that lies outside the drawing's; top: the worst difference of the highest point.",
           "  Outline match: the area both silhouettes share over the area either covers (intersection over union), the mean over the usable sides.",
           "  It is the one number for how well the 3D model's shape is the drawn building's.",
+          "- Model cut along the sections: the model cut by the upright plane through each drawn section line and laid over that section sheet. Outline",
+          "  match as above, the mean over the usable section sheets. Floors: the model's storey floors within 0.10 m of the sheet's own level mark.",
           "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
           "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",

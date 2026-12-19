@@ -202,7 +202,7 @@ def test_main_writes_the_scoreboard(tmp_path):
     assert rows["p1"]["corrections"]["held"] == 1 and rows["p1"]["judges"] == {"accepted": 1, "views": 1}
     assert rows["p1"]["cost"] == {"minutes": 4.0, "usd": 0.25}
     text = md.read_text()
-    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) |  | 1 of 1 | 0.25 | 4 |" in text
+    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) |  |  | 1 of 1 | 0.25 | 4 |" in text
     assert "| p2 | not read yet |" in text
 
 
@@ -216,3 +216,12 @@ def test_geometry_column_reads_the_usable_sides(tmp_path):
     with_iou["sheets"]["s1"]["silhouette"]["model_iou"], with_iou["sheets"]["s2"]["silhouette"]["model_iou"] = 0.9, 0.8
     (tmp_path / "elevations.json").write_text(json.dumps(with_iou))
     assert sb.geometry_column(tmp_path)["match"] == 0.85                     # the outline match: the mean IoU of the usable sides
+
+
+def test_sections_column_reads_the_usable_sections_and_the_floors(tmp_path):
+    assert sb.sections_column(tmp_path) is None
+    secs = {"s1": {"silhouette": {"measure_usable": True, "model_iou": 0.9}, "levels": [{"diff_m": 0.0}, {"diff_m": 0.3}, {"diff_m": None}]},
+            "s2": {"silhouette": {"measure_usable": True, "model_iou": 0.8}, "levels": [{"diff_m": -0.05}]},
+            "s3": {"silhouette": {"measure_usable": False, "model_iou": 0.1}}}
+    (tmp_path / "sections.json").write_text(json.dumps({"sections": secs}), encoding="utf-8")
+    assert sb.sections_column(tmp_path) == {"sections": 3, "usable": 2, "floors": 3, "floors_on_mark": 2, "match": 0.85}
