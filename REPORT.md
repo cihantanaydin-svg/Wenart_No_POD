@@ -3,6 +3,56 @@
 19 December 2026. Branch `claude/pensive-archimedes-kbvvpr`. Client drawings and renders are not in this file or in
 git: the sheets are in `results/run/<project>/` on the working machine.
 
+## Steps 9 and 10: the ground, the floor plans and the detail sheets (after Step 8)
+
+You said: "floor sections seems not counted into for these clays, for example real04 is nothing like the floor drawings also
+there is info for the ground slopes gradients not taken into consideration", and then: "understand the drawings fully and
+apply it to the clay ... all sections of the drawing properly understood and applied". Furniture and painting stay parked.
+No pod ran and nothing was spent ($13.75 of the $60 so far).
+
+What there is now for every golden project, in `results/step9/`: `<p>_clay.png` (the clay views on the drawn ground; a sloped
+site has a second high view from the far corner), `<p>_plans.png` (each storey: the plan as drawn, the model cut level 1.2 m
+above that floor, one over the other) and `<p>_sections.png`; the models are `results/run/<p>/<p>.blend` and `.glb`.
+
+What was wrong, and what is built now:
+
+1. The ground. Every model stood on one flat ground. real04's site plan puts the entrance side at 43.00 and the garden side
+   at 40.00, so its basement is a full glazed storey on the garden side; the model had buried it. A reader now reads the
+   ground round each building (site plan spot levels, then the ground lines of sections and elevations, then what a plan
+   draws outside a storey's doors) and the model stands on a sloped ground through those points. Five sites slope or step
+   (real04, real02, real13, real17, real26), four are level or nearly so, and real19's drawings give no ground level.
+2. Every floor plan is counted. Code cuts the model level through each storey and lays the cut over that storey's plan sheet.
+   The share of the cut walls that lie on a drawn line is in the scoreboard, and it is in every gate beside the elevations
+   and the sections: a part that an elevation suggested and no plan draws is now dropped (real13 had one).
+3. An inspector looks at each cut, floor by floor. What it found: walls and openings sit on the plans almost everywhere.
+   Missing were solids the plans draw (columns, window piers, an entrance canopy, loggia side walls), and a few reading
+   faults (real17's recessed entrance porch read as a straight wall, real10's pointed glazed bay built as two solid walls).
+   The solids come in as parts placed by their plan outline, through the same gate as the other parts; the reading faults
+   went back to the reader of that sheet, who corrected the plan.
+4. The detail sheets. An audit of each set showed the sheets no stage read: system details, eaves and parapet details,
+   guard, window and stair details, garden walls, pools. A reader now reads them into typed facts, and the build takes the
+   sizes it had no value for (slab, sill, head, guard, eaves overhang) and builds window surrounds. Many of those sheets
+   turned out to be plumbing, sewer or lift drawings, or strips of a plan's dimension chains: the reader says so.
+5. Stairs are built in their drawn form: two flights with a landing for a U stair, open underneath (every plan look had
+   reported one solid block).
+6. real02 was read again: its plan titles and its section lay outside every sheet and no reader had seen them. It is now
+   three storeys with a two-pitch roof on its slope (its ground comes from what the basement plan draws outside its glazed
+   living room; the set has no site plan).
+
+<<TABLE>>
+
+The plan looks still list differences that are not built yet: see "open" below. The numbers are in `SCOREBOARD.md`.
+
+One thing needs your word. real19's set holds two blocks (A BLOK twice, B BLOK once, and a fourth plan of another block);
+the client's note says the four plans are four floors of one building, and the model follows the note. The drawing itself
+says otherwise (different footprints, different stair cores, the titles). Its clay is unchanged until you say which is right.
+
+Open after these steps: light wells and sunk yards as pits in the ground, ramps, winding stairs, one gabled dormer per door
+group (the build makes a flat one per opening), the detail facts the build does not use yet (parapet, plinth, garden wall,
+pool, chimney, the fascia of boxed eaves), sending a plan look's reading faults back to the reader as a stage of the runner
+(done by hand now), a roof plan the set reader filed as "other" (real06). Ten more drawing sets in `golden/` (real03, real08,
+real09, real11, real12, real14, real16, real18, real20, real21) have never been run through this pipeline.
+
 ## Step 8: the clay models, built section by section (after Checkpoint 3)
 
 You said: "Focus on the perfect clay of these buildings" and "understand the sections in the drawing, build section by
