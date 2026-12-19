@@ -50,6 +50,7 @@ class Model:
     origin: tuple = (0.0, 0.0)
     storeys: list = field(default_factory=list)    # {name, level, z1, footprint}
     notes: list = field(default_factory=list)      # what the build left out, in words
+    furniture: list = field(default_factory=list)  # {id, kind, storey, polygon, top}: the footprints, for the cameras
 
 
 def build(brief: dict) -> Model:
@@ -162,6 +163,9 @@ def build(brief: dict) -> Model:
             _add(out, "wall", unary_union(balconies).difference(fp) if balconies else None, gl, level - 0.15, name,
                  f"{name}:plinth_balcony", True)
 
+    for f in brief.get("furniture") or []:   # the plan's furniture as plain solids
+        s = byname.get(f["storey"])
+        _furniture(m, f, Pof(s) if s else None, s["level"] if s else 0.0, brief["furniture"])
     top = m.storeys[-1]
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
     m.top_z = top["level"] + top["height"]
@@ -594,6 +598,99 @@ def _extra(m, x, P):
         top_z, spot = under(px, py), Point(px, py).buffer(POST_REACH)
         base = max([p["z1"] for p in solid if p["z1"] <= top_z - POST_MIN and p["polygon"].intersects(spot)], default=m.ground_z)
         _add(m.prisms, "wall", box(px - h, py - h, px + h, py + h), max(base, m.ground_z), top_z, "extras", f"{pid}:post{k}")
+
+
+# ---------------------------------------------------------------- furniture
+
+BACKED = ("sofa", "armchair", "bed", "wardrobe", "cabinet", "tv_unit", "counter")   # kinds that stand with their back to a wall
+BOX_TOP = {"wardrobe": 2.20, "cabinet": 0.90, "counter": 0.90, "tv_unit": 0.50, "other": 0.45, "rug": 0.012}   # plain boxes: height
+SEAT_TOP, SEAT_BACK_TOP = 0.42, 0.85   # sofa and armchair: the seat, the top of the backrest
+CHAIR_SEAT = (0.41, 0.46)              # chair and stool: the seat slab
+
+
+def _furniture(m, f, P, level, items):
+    """One item of the brief's `furniture` as prisms of class furniture (ids `furn:<id>:<part>`) and a footprint in
+    m.furniture. A bad one is left out and a line goes to m.notes."""
+    id_, kind = f["id"], f["kind"]
+    poly = _biggest(Polygon([P(q) for q in f["outline"]]).buffer(0)) if P and len(f["outline"]) >= 3 else Polygon()
+    why = ("a storey the brief does not have" if P is None else "fewer than 3 outline points" if len(f["outline"]) < 3
+           else "outline has no area" if poly.is_empty or poly.area < 1e-4 else None)
+    if why:
+        m.notes.append(f"furniture left out: {id_}: {why}")
+        return
+    rect = list(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    c = poly.minimum_rotated_rectangle.centroid
+    edges = [(rect[i], rect[(i + 1) % 4]) for i in range(4)]
+    sides = []   # (outward normal, middle of the side, length), the four sides of the rectangle
+    for a, b in edges:
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        n = math.hypot(mid[0] - c.x, mid[1] - c.y) or 1.0
+        sides.append((((mid[0] - c.x) / n, (mid[1] - c.y) / n), mid, math.dist(a, b)))
+    long_side = max(sides[0][2], sides[1][2])
+    back = f.get("back")
+    if back and math.hypot(*back) > 1e-9:
+        b = max(sides, key=lambda s: s[0][0] * back[0] + s[0][1] * back[1])[0]
+    elif kind in BACKED:   # the long side nearest to the room's boundary
+        room = next((r for r in m.rooms if r["id"] == f["room"] and r["storey"] == f["storey"]), None)
+        longs = [s for s in sides if s[2] >= long_side - 1e-6]
+        b = (min(longs, key=lambda s: room["polygon"].exterior.distance(Point(s[1]))) if room is not None else longs[0])[0]
+    elif kind == "chair":   # the side away from the nearest table of its room
+        tables = [Polygon([P(q) for q in g["outline"]]).centroid for g in items if g["kind"] in ("table", "coffee_table")
+                  and g["storey"] == f["storey"] and g["room"] == f["room"] and len(g["outline"]) >= 3]
+        t = min(tables, key=c.distance) if tables else c
+        away = (c.x - t.x, c.y - t.y)
+        b = max(sides, key=lambda s: s[0][0] * away[0] + s[0][1] * away[1])[0] if math.hypot(*away) > 1e-9 else sides[0][0]
+    else:
+        b = sides[0][0]
+    w = (-b[1], b[0])   # across the piece; b runs to its back
+    pts = [((x - c.x) * b[0] + (y - c.y) * b[1], (x - c.x) * w[0] + (y - c.y) * w[1]) for x, y in rect]
+    eb, ew = max(s for s, _ in pts) - min(s for s, _ in pts), max(t for _, t in pts) - min(t for _, t in pts)
+
+    def part(name, s0, s1, t0, t1, z0, z1, shape=None):
+        """a box [s0, s1] along the back direction, [t0, t1] across, from the middle of the piece; `shape` replaces it"""
+        g = shape or Polygon([(c.x + b[0] * s + w[0] * t, c.y + b[1] * s + w[1] * t) for s, t in ((s0, t0), (s1, t0), (s1, t1), (s0, t1))])
+        _add(m.prisms, "furniture", g, level + z0, level + z1, f["storey"], f"furn:{id_}:{name}")
+
+    def ellipse(sc):   # the circle (or ellipse) inside the box, scaled by sc
+        e = affinity.scale(Point(0, 0).buffer(1.0, 16), eb / 2 * sc, ew / 2 * sc)
+        return affinity.translate(affinity.rotate(e, math.atan2(b[1], b[0]), origin=(0, 0), use_radians=True), c.x, c.y)
+
+    def legs(size, inset, z1):
+        """four square legs, each `inset` from its corner (less on a small piece)"""
+        si, ti = (min(inset, max(0.0, (e - 2 * size) / 2)) for e in (eb, ew))
+        for k, (s, t) in enumerate((s, t) for s in (-1, 1) for t in (-1, 1)):
+            a, a2, d, d2 = s * (eb / 2 - si), s * (eb / 2 - si - size), t * (ew / 2 - ti), t * (ew / 2 - ti - size)
+            part(f"leg{k}", min(a, a2), max(a, a2), min(d, d2), max(d, d2), 0.0, z1)
+
+    h2, w2 = eb / 2, ew / 2
+    if kind in ("sofa", "armchair"):
+        part("seat", -h2, h2, -w2, w2, 0.0, SEAT_TOP)
+        part("back", h2 - min(0.18, eb), h2, -w2, w2, SEAT_TOP, SEAT_BACK_TOP)
+        for name, t0, t1 in (("arm_l", -w2, -w2 + min(0.14, ew / 2)), ("arm_r", w2 - min(0.14, ew / 2), w2)):
+            part(name, -h2, h2, t0, t1, SEAT_TOP, 0.62)
+    elif kind in ("chair", "stool"):
+        part("seat", -h2, h2, -w2, w2, CHAIR_SEAT[0], CHAIR_SEAT[1], ellipse(1.0) if f.get("round") else None)
+        legs(0.04, 0.0, CHAIR_SEAT[0])
+        if kind == "chair":
+            part("back", h2 - min(0.04, eb), h2, -w2, w2, CHAIR_SEAT[1], 0.90)
+    elif kind in ("table", "coffee_table"):
+        z0, z1 = (0.71, 0.75) if kind == "table" else (0.36, 0.40)
+        part("top", -h2, h2, -w2, w2, z0, z1, ellipse(1.0) if f.get("round") else None)
+        if f.get("round"):
+            part("leg0", -0.06, 0.06, -0.06, 0.06, 0.0, z0)
+        else:
+            legs(0.06, 0.06, z0)
+    elif kind == "bed":
+        part("box", -h2, h2, -w2, w2, 0.0, 0.50)
+        part("headboard", h2 - min(0.06, eb), h2, -w2, w2, 0.50, 1.00)
+    elif kind == "plant":
+        r = min(0.2, min(eb, ew) / 2)
+        part("pot", 0, 0, 0, 0, 0.0, 0.40, Point(c.x, c.y).buffer(r, 12))   # the box is not used when a shape is given
+        part("leaves", 0, 0, 0, 0, 0.40, 1.30, Point(c.x, c.y).buffer(min(eb, ew) / 2, 12))
+    else:   # wardrobe, cabinet, counter, tv_unit, rug, other
+        part("box", -h2, h2, -w2, w2, 0.0, BOX_TOP.get(kind, BOX_TOP["other"]))
+    top = max((p["z1"] for p in m.prisms if p["id"].startswith(f"furn:{id_}:") and p["storey"] == f["storey"]), default=level)
+    m.furniture.append({"id": id_, "kind": kind, "storey": f["storey"], "polygon": poly, "top": top})
 
 
 def _gable(poly, ax, z0, z1):

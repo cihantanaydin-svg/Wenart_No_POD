@@ -296,3 +296,43 @@ def test_buried_storeys_do_not_widen_the_exterior_frame(model):
     a, b = cameras._building_points(model), cameras._building_points(deep)
     assert b[:, 2].min() == pytest.approx(model.ground_z - 3.0)          # the half-buried storey counts, the buried one does not
     assert b[:, 2].max() == a[:, 2].max()
+
+
+def _with_piece(model, room, polygon, top):
+    import copy
+    m = copy.copy(model)
+    m.furniture = [{"id": "f", "kind": "sofa", "storey": room["storey"], "polygon": polygon, "top": room["z"] + top}]
+    return m
+
+
+def test_no_interior_camera_stands_in_a_sofa(model):
+    r = next(x for x in model.rooms if x["id"] == "salon")
+    first = cameras.interior_cameras(model, "salon")[0]
+    x, y = first["position"][:2]
+    sofa = box(x - 0.8, y - 0.4, x + 0.8, y + 0.4)           # a sofa where the best camera stood
+    cams = cameras.interior_cameras(_with_piece(model, r, sofa, 0.85), "salon")
+    assert cams and all(not sofa.buffer(0.25).contains(Point(c["position"][:2])) for c in cams)
+    assert cams[0]["position"] != first["position"]
+    flat = cameras.interior_cameras(_with_piece(model, r, sofa, 0.012), "salon")   # a rug is walked over
+    assert flat[0]["position"] == first["position"]
+    other = copy_with_storey(_with_piece(model, r, sofa, 0.85), "ELSEWHERE")        # a piece of another storey does not matter
+    assert cameras.interior_cameras(other, "salon")[0]["position"] == first["position"]
+
+
+def copy_with_storey(m, name):
+    m.furniture = [{**f, "storey": name} for f in m.furniture]
+    return m
+
+
+def test_no_camera_looks_into_a_tall_piece_right_beside_it(model):
+    r = next(x for x in model.rooms if x["id"] == "salon")
+    first = cameras.interior_cameras(model, "salon")[0]
+    x, y = first["position"][:2]
+    f = first["target"][0] - x, first["target"][1] - y
+    n = math.hypot(*f)
+    ahead = Point(x + f[0] / n * 0.5, y + f[1] / n * 0.5).buffer(0.1)   # a wardrobe 0.4 m in front of the camera
+    wardrobe = Polygon(ahead.exterior.coords)
+    cams = cameras.interior_cameras(_with_piece(model, r, wardrobe, 2.2), "salon")
+    assert cams and not any(c["position"][:2] == first["position"][:2] and c["target"] == first["target"] for c in cams)
+    low = cameras.interior_cameras(_with_piece(model, r, wardrobe, 0.5), "salon")   # a low piece is no hindrance outside its own footprint
+    assert low[0]["position"] == first["position"] and low[0]["target"] == first["target"]
