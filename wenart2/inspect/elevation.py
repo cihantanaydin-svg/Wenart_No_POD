@@ -28,6 +28,8 @@ PAD_M = 2.0
 BELOW_M = 1.0                 # the frame shows this much under the ground line
 MAX_PIXELS = 30e6             # a bigger frame is drawn at a lower PPM
 CLOSE_PX = 5                  # the drawing's gaps this small are closed before the outside is filled
+RUN_PAST_M = 2.0              # a level line that runs this far past both ends of the building is the ground or a level mark's line
+GROUND_TOL_M = 0.10           # on a sloped ground the pictures are cut this far above the ground's profile (the drawn ground line lies in it)
 MIN_FILL = 0.50               # the silhouette must fill this share of its box, else the fill leaked
 MIN_BOX_SHARE = 0.60          # ... and its box must cover this share of the linework's box
 JUMP_M = 0.05                 # a depth step this big between neighbouring pixels draws an outline
@@ -286,29 +288,50 @@ def draw_lines(img, segs, fr: Frame, colour, aa=True):
     cv2.polylines(img, list(pts), False, colour, 1, cv2.LINE_AA if aa else cv2.LINE_8, 4)
 
 
-def drawing_silhouette(segs, fr: Frame, row_ground, box_check=True):
+def under_ground(fr: Frame, row_ground, profile=None):
+    """Mask of the frame at and under the ground: from the row `row_ground` down on a flat ground; with a profile ((X, height)
+    rows of a sloped ground) from GROUND_TOL_M above it down, column by column (past its ends the ground stays level)."""
+    rows = np.full(fr.w, row_ground, float)
+    if profile is not None and len(profile):
+        X = fr.x0 + (np.arange(fr.w) + 0.5) / fr.ppm
+        rows = np.round((fr.h1 - (np.interp(X, profile[:, 0], profile[:, 1]) + GROUND_TOL_M)) * fr.ppm)
+    return np.arange(fr.h)[:, None] >= rows[None, :]
+
+
+def without_level_lines(segs, mx0, mx1):
+    """An elevation's lines without the level lines that run RUN_PAST_M past both ends of the building (mx0, mx1): the drawn
+    ground and the lines of level marks. Left in, one above the ground cut makes the linework's box far wider than the building."""
+    if not len(segs):
+        return segs
+    lo, hi = np.minimum(segs[:, 0], segs[:, 2]), np.maximum(segs[:, 0], segs[:, 2])
+    level = np.abs(segs[:, 1] - segs[:, 3]) < 0.02
+    return segs[~(level & (lo < mx0 - RUN_PAST_M) & (hi > mx1 + RUN_PAST_M))]
+
+
+def drawing_silhouette(segs, fr: Frame, row_ground, box_check=True, profile=None):
     """The drawing's building as a mask on the frame, above the ground line, plus an honest note.
     Raster the linework, close gaps of CLOSE_PX, fill from the outside (4-connected, the ground line closes the bottom),
     keep the pieces that are at least a tenth of the biggest. -> (mask, info). box_check=False: the silhouette's box is not
-    held against the linework's (a section's ground lines and axis lines run far past the building)."""
+    held against the linework's (a section's ground lines and axis lines run far past the building). profile: a sloped
+    ground's (X, height) rows: the ground line is then that profile, not one row (`under_ground`)."""
     H, W = fr.h, fr.w
     img = np.zeros((H, W, 3), np.uint8)
     draw_lines(img, segs, fr, (255, 255, 255), aa=False)
     lines = img[..., 0]
     if row_ground < 0 or row_ground >= H:
         return np.zeros((H, W), bool), {"usable": False, "note": "the ground line is outside the frame"}
-    lines[row_ground:] = 0
+    below = under_ground(fr, row_ground, profile)
+    lines[below] = 0
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (CLOSE_PX, CLOSE_PX))
     closed = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, k)
     pad = np.ones((H + 1, W + 2), np.uint8)               # 1 = empty, 0 = line; a border of empty pixels left, right and top
-    pad[1:H + 1, 1:W + 1] = np.where(closed > 0, 0, 1)
-    pad[row_ground + 1, 1:W + 1] = 0                      # the ground line closes the bottom
+    pad[1:H + 1, 1:W + 1] = np.where((closed > 0) | below, 0, 1)   # the ground closes the bottom
     pad[row_ground + 2:, :] = 0
     seed_mask = np.zeros((pad.shape[0] + 2, pad.shape[1] + 2), np.uint8)
     cv2.floodFill(pad, seed_mask, (0, 0), 2, flags=4)
     outside = pad[1:H + 1, 1:W + 1] == 2
     sil = ~outside
-    sil[row_ground:] = False
+    sil[below] = False
     sil = cv2.morphologyEx(sil.astype(np.uint8), cv2.MORPH_OPEN, k)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(sil, connectivity=8)
     if n <= 1:
@@ -398,6 +421,8 @@ def side_masks(prisms, m: SideMap, segs):
     """The model and the drawing's silhouette on one frame. -> dict(fr, r (render_model), sil, info, info1, mtop, dtop)."""
     mx0, mx1, mtop = model_extent(prisms, m)
     segs = without_frame(segs, m, mx0, mx1, mtop)
+    if getattr(m, "ground_cut", False):
+        segs = without_level_lines(segs, mx0, mx1)
     # stage 1: the drawing's building on the sheet's own region, to find the frame
     if m.region:
         rx0, ry0, rx1, ry1 = m.region
@@ -406,7 +431,8 @@ def side_masks(prisms, m: SideMap, segs):
         rX0, rX1, rH1 = (segs[:, [0, 2]].min(), segs[:, [0, 2]].max(), segs[:, [1, 3]].max()) if len(segs) else (mx0, mx1, mtop)
     f1 = Frame(rX0, rX1, m.ground - BELOW_M, max(rH1, m.ground + 1.0))
     box_check = getattr(m, "box_check", True)
-    sil1, info1 = drawing_silhouette(segs, f1, f1.row(m.ground), box_check)
+    profile = getattr(m, "ground_profile", None) if getattr(m, "ground_cut", False) else None   # an elevation on a sloped ground
+    sil1, info1 = drawing_silhouette(segs, f1, f1.row(m.ground), box_check, profile)
     if info1["usable"]:
         bx0, by0, bx1, by1 = info1["box_m"]
         dX0, dX1, dtop = f1.x0 + bx0, f1.x0 + bx1, f1.h0 + by1
@@ -414,7 +440,9 @@ def side_masks(prisms, m: SideMap, segs):
         dX0, dX1, dtop = rX0, rX1, rH1
     fr = Frame(min(dX0, mx0) - PAD_M, max(dX1, mx1) + PAD_M, m.ground - BELOW_M, max(dtop, mtop) + PAD_M)
     r = render_model(prisms, m, fr)
-    sil, info = drawing_silhouette(segs, fr, r["row_ground"], box_check)
+    if profile is not None:                                    # the model too ends at the ground's profile
+        r["mask"] = r["mask"] & ~under_ground(fr, r["row_ground"], profile)
+    sil, info = drawing_silhouette(segs, fr, r["row_ground"], box_check, profile)
     return {"fr": fr, "r": r, "sil": sil, "info": info, "info1": info1, "mtop": mtop, "dtop": dtop if info1["usable"] else None}
 
 

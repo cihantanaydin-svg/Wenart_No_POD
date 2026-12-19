@@ -91,22 +91,27 @@ def front_points(brief, origin, n) -> np.ndarray:
     return np.array(pts, float).reshape(-1, 2)
 
 
-def ground_along(gnd, xy, to_x):
-    """(lowest ground, profile) along world points xy: the profile is (X, height) rows sorted by X (X = to_x(x, y)), the
-    lowest height per STEP_M of X; (gnd.level, None) when the ground is flat or there are no points."""
+def ground_along(gnd, xy, to_x, n=None):
+    """(lowest ground, profile) along world points xy: the profile is (X, height) rows sorted by X (X = to_x(x, y)), per
+    STEP_M of X the lowest height, or with `n` (the outward direction of an elevation) the height at the point furthest out:
+    an elevation draws the ground before its nearest front, not the lower ground of a wall that stands back.
+    (gnd.level, None) when the ground is flat or there are no points."""
     if gnd.flat or not len(xy):
         return float(gnd.level), None
     h = np.array([gnd.at(x, y) for x, y in xy])
     X = np.asarray(to_x(xy[:, 0], xy[:, 1]), float)
+    out = xy @ np.asarray(n, float) if n is not None else -h
     rows = {}
-    for x, z in zip(np.round(X / STEP_M).astype(int), h):
-        rows[x] = min(rows.get(x, np.inf), z)
-    prof = np.array(sorted((k * STEP_M, z) for k, z in rows.items()))
-    return float(h.min()), prof
+    for x, z, d in zip(np.round(X / STEP_M).astype(int), h, out):
+        if x not in rows or d > rows[x][0] + 1e-9:
+            rows[x] = (d, z)
+    prof = np.array(sorted((k * STEP_M, z) for k, (_, z) in rows.items()))
+    return float(prof[:, 1].min()), prof
 
 
 class SideMap:
     """Sheet (x, y), side (along, height) and world (x, y, z) of one elevation sheet. All methods take numbers or arrays."""
+    ground_cut = True        # an elevation shows nothing under the ground: on a sloped site its silhouettes end at the ground's profile
 
     def __init__(self, brief, check, sheet, origin=None):
         self.sheet = sheet
@@ -129,7 +134,7 @@ class SideMap:
         gnd = site_ground(brief)
         if gnd is not None:
             xy = front_points(brief, origin, self.n)
-            self.ground, self.ground_profile = ground_along(gnd, xy, lambda x, y: self.world_to_elev(x, y, 0.0)[0])
+            self.ground, self.ground_profile = ground_along(gnd, xy, lambda x, y: self.world_to_elev(x, y, 0.0)[0], self.n)
 
     # sheet <-> side
     def sheet_to_side(self, x, y):

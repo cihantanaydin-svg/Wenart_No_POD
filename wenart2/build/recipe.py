@@ -324,7 +324,7 @@ def _build(brief: dict) -> Model:
 @dataclass
 class Ground:
     """The finished ground: flat at `level`, or (`tris`) triangles in plan, each with the plane (c0, cx, cy) of its surface,
-    through the brief's ground points and the ground square's four far corners. `level`: the flat level, or the lowest point's."""
+    through the brief's ground points and their twins far out (`_ground`). `level`: the flat level, or the lowest point's."""
     level: float = 0.0
     tris: list = field(default_factory=list)       # (Polygon, plane)
     points: list = field(default_factory=list)     # (x, y, level) in the model's metres
@@ -368,7 +368,13 @@ def _ground(site, byname, Pof, notes) -> Ground:
     if len(pts) == 1:
         return Ground(level=pts[0][2], points=pts)
     r = GROUND_RADIUS
-    far = [(cx, cy, min(pts, key=lambda q: math.hypot(q[0] - cx, q[1] - cy))[2]) for cx, cy in ((-r, -r), (r, -r), (r, r), (-r, r))]
+    hull = MultiPoint([(x, y) for x, y, _ in pts]).convex_hull
+    if hull.geom_type == "Polygon":            # past the points the ground goes on level: each point of the hull has a twin far out on
+        c = hull.centroid                      # its ray from the middle, so a side whose ends are level stays level all the way out
+        on = [q for q in pts if hull.exterior.distance(Point(q[0], q[1])) < 1e-6]
+        far = [(c.x + (x - c.x) * r / math.hypot(x - c.x, y - c.y), c.y + (y - c.y) * r / math.hypot(x - c.x, y - c.y), lv) for x, y, lv in on]
+    else:                                      # two points, or all on one line: the ground square's corners, each as high as its nearest point
+        far = [(cx, cy, min(pts, key=lambda q: math.hypot(q[0] - cx, q[1] - cy))[2]) for cx, cy in ((-r, -r), (r, -r), (r, r), (-r, r))]
     z = {(round(x, 6), round(y, 6)): lv for x, y, lv in pts + far}
     tris = []
     for t in triangulate(MultiPoint([(x, y) for x, y, _ in pts + far])):
