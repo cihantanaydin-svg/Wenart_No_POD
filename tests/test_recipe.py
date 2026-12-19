@@ -1670,3 +1670,44 @@ def test_a_hip_part_that_starts_above_the_storey_it_roofs_gets_a_wall_ring_up_to
     assert seat and all((p["z0"], p["z1"]) == pytest.approx((top, top + 0.2)) for p in seat)
     b["extras"] = [{**part, "z0": top + 2.0, "z1": top + 3.0}]                    # far above: a part of its own, no ring
     assert not [p for p in recipe.build(b).prisms if ":seat:" in p["id"]]
+
+
+# ---------------------------------------------------------------- a part from a plan never stands through the roof
+
+def plan_part(id_, z0, z1, plan=True, outline=None, **kw):
+    """A column 40 x 40 cm under the middle of the fixture house's ridge (model x, y -0.2 to 0.2)."""
+    return {"id": id_, "kind": "box", "cls": "wall", "outline": outline or rect(480, 380, 520, 420), "z0": z0, "z1": z1,
+            **({"plan": True, "sheet": "S1"} if plan else {}), **kw}
+
+
+def test_a_wall_part_from_a_plan_ends_at_the_roofs_underside_over_it(brief):
+    b = with_planes(brief, gable_planes())                       # eaves 6.0, ridge 8.25 at model y 0: the slope rises 0.5 a metre
+    b["extras"] = [plan_part("col", 3.0, 9.0), plan_part("elev", 3.0, 9.0, plan=False), plan_part("low", 3.0, 5.0),
+                   plan_part("canopy", 3.0, 9.0, cls="roof")]
+    m = recipe.build(b)
+    (col,) = extra_prisms(m, "col")
+    assert col["z0"] == 3.0 and col["z1"] == pytest.approx(8.25 - 0.5 * 0.2 - recipe.ROOF_SLAB)   # the lowest underside over its outline
+    assert extra_prisms(m, "elev")[0]["z1"] == 9.0                                          # a part from the elevations: as it was
+    assert extra_prisms(m, "low")[0]["z1"] == 5.0                                           # under the roof already: as it was
+    assert extra_prisms(m, "canopy")[0]["z1"] == 9.0                                        # not a wall: as it was
+    g = with_planes(brief, gable_planes())
+    g["extras"] = [plan_part("out", 3.0, 9.0, outline=rect(1200, 380, 1240, 420))]          # beside the roof: nothing over it
+    assert extra_prisms(recipe.build(g), "out")[0]["z1"] == 9.0
+
+
+def test_a_wall_part_from_a_plan_above_the_roofs_underside_is_left_out_with_a_note(brief):
+    b = with_planes(brief, gable_planes())
+    b["extras"] = [plan_part("high", 8.5, 9.5), plan_part("elev", 8.5, 9.5, plan=False)]
+    m = recipe.build(b)
+    assert not extra_prisms(m, "high") and extra_prisms(m, "elev")
+    assert [n for n in m.notes if n.startswith("extra left out: high") and "roof" in n]
+
+
+def test_a_wall_part_from_a_plan_ends_under_a_roof_of_one_form(brief):
+    b = copy.deepcopy(brief)                                     # the fixture's own gable roof, ridge along x
+    b["extras"] = [plan_part("col", 3.0, 12.0)]
+    validate(b)
+    m = recipe.build(b)
+    (col,) = extra_prisms(m, "col")
+    under = min(top_of(m, (x, y), "roof:gable") for x in (-0.2, 0.2) for y in (-0.2, 0.2)) - recipe.ROOF_SLAB
+    assert 6.0 < col["z1"] < 12.0 and col["z1"] == pytest.approx(under, abs=1e-6)

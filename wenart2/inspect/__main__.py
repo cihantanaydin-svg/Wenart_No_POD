@@ -18,8 +18,11 @@ python -m wenart2.inspect sections-job <check dir> <ingest dir> <inspect dir> --
 The inspector's job file for the model cut along the sections (prompt_sections.md; answer: read/section_fixes.json, the job's folder's parent).
 python -m wenart2.inspect sections-gate <check dir> <ingest dir> <read dir>
 Keep a fix from the sections only when the model built with it matches the elevations and sections better; writes section_fixes_gate.json.
-python -m wenart2.inspect plans-job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <plan_look.json>]
+python -m wenart2.inspect plans-job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <plan_look.json>] [--notes <client_notes.md>]
 The inspector's job file for the model cut through each storey (prompt_plans.md; answer: read/plan_look.json, the job's folder's parent).
+python -m wenart2.inspect planfix-jobs <check dir> <ingest dir> <inspect dir> <read dir> [--notes <client_notes.md>]
+The reader's jobs read/jobs/planfix_<sheet>.md: the plan look's differences outside with cause reading or unsure, per sheet
+(prompt wenart2/read/prompt_planfix.md; answer: read/planfix_<sheet>.json).
 python -m wenart2.inspect plans-merge <read dir>
 Put the `parts` of read/plan_look.json into read/extras.json as items placed by their plan outline (`"plan": true`).
 python -m wenart2.inspect roof-gate <check dir> <ingest dir> <read dir>
@@ -83,6 +86,11 @@ def main(argv=None):
         lj.add_argument(n)
     lj.add_argument("--out", required=True)
     lj.add_argument("--answer", help="where the answer goes (default: plan_look.json beside the job's folder)")
+    lj.add_argument("--notes", help="the client's notes (golden/<p>/client_notes.md)")
+    lf = sub.add_parser("planfix-jobs", help="the reader's jobs: the plan look's reading faults outside, one job per plan sheet")
+    for n in ("check_dir", "ingest_dir", "inspect_dir", "read_dir"):
+        lf.add_argument(n)
+    lf.add_argument("--notes", help="the client's notes (golden/<p>/client_notes.md)")
     lm = sub.add_parser("plans-merge", help="the plan look's parts into read/extras.json")
     lm.add_argument("read_dir")
     rg = sub.add_parser("roof-gate", help="drop the roof plan's planes when they do not bring the model closer to the drawing")
@@ -141,8 +149,16 @@ def main(argv=None):
         from wenart2.inspect import plan
         out = Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(plan.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent.parent / "plan_look.json"), encoding="utf-8")
+        out.write_text(plan.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent.parent / "plan_look.json", a.notes),
+                       encoding="utf-8")
         print(f"wrote {out.resolve()}")
+        return 0
+    if a.cmd == "planfix-jobs":
+        from wenart2.inspect import plan
+        jobs = plan.planfix_jobs(a.check_dir, a.ingest_dir, a.inspect_dir, a.read_dir, a.notes)
+        for job, answer in jobs:
+            print(f"reader {job} -> {answer}")
+        print(f"{len(jobs)} planfix jobs" if jobs else "no reading fault outside: no planfix job")
         return 0
     if a.cmd == "plans-merge":
         from wenart2.inspect import plan

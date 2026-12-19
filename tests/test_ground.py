@@ -237,3 +237,13 @@ def test_a_section_stands_on_the_lowest_ground_along_its_cut_when_that_is_below_
     flat["sheets"].append(b["sheets"][-1])
     fm = sc.SectionMap(flat, cut, recipe.build(flat).origin)
     assert fm.ground_low is None and fm.ground_profile is None and sc.foot(fm, solid_) == min(p["z0"] for p in solid_)
+
+
+def test_a_ground_whose_points_all_have_one_level_is_flat(tmp_path):
+    for lv in (0.0, -1.5):
+        b = sloped(south=lv, north=lv + 0.005)                   # four points within a centimetre: a level site
+        m = recipe.build(b)
+        assert m.ground.flat and not m.ground.tris and m.ground.level == pytest.approx(lv + 0.0025, abs=1e-3)
+        assert not [c for c in cameras.plan(m, exterior=True) if c["id"] == "ext_high_2"]   # no second high view
+    m = recipe.build(sloped())
+    assert not m.ground.flat and [c for c in cameras.plan(m, exterior=True) if c["id"] == "ext_high_2"]

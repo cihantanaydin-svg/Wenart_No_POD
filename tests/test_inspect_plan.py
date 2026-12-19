@@ -237,3 +237,76 @@ def test_the_gates_measure_counts_the_plan_sheets(house, tmp_path):
     assert worse["plan S1"]["iou"] < base["plan S1"]["iou"] - 0.05
     row = extras.compare(worse, base)
     assert row["verdict"] == "dropped" and row["plans"] == 1 and extras.measured(row).endswith("1 plans)")
+
+
+# ---------------------------------------------------------------- client notes and the planfix jobs
+
+def look_setup(house, tmp_path):
+    """The house cut over its sheet S1 (and a second plan sheet S2 without files), the look's pictures in ins/."""
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    ingest = write_ingest(tmp_path, wall_lines(prisms, pm))
+    Image.new("RGB", (8, 8)).save(ingest / "S1.png")
+    (ingest / "S1_tiles").mkdir()
+    (ingest / "S1.json").write_text("{}", encoding="utf-8")
+    for d in ("check", "build", "read/jobs"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "check" / "brief.json").write_text(json.dumps(brief), encoding="utf-8")
+    (tmp_path / "build" / "prisms.json").write_text(json.dumps(prisms), encoding="utf-8")
+    assert cli.main(["plans", str(tmp_path / "build"), str(tmp_path / "check"), str(ingest), "--out", str(tmp_path / "ins")]) == 0
+    notes = tmp_path / "client_notes.md"
+    notes.write_text("The upper plan is the first floor.", encoding="utf-8")
+    return ingest, notes
+
+
+def diff(sheet, side, cause, words):
+    return {"sheet": sheet, "storey": "ZEMİN KAT", "where": "x 0-100, y 0-10", "drawing": words, "model": "a plain wall", "side": side, "cause": cause}
+
+
+def test_the_look_job_carries_the_client_notes_as_settled(house, tmp_path):
+    ingest, notes = look_setup(house, tmp_path)
+    job = tmp_path / "read" / "jobs" / "plans.md"
+    args = ["plans-job", str(tmp_path / "check"), str(ingest), str(tmp_path / "ins"), "--out", str(job)]
+    assert cli.main(args) == 0
+    plain = job.read_text(encoding="utf-8")
+    assert "client" not in plain and "1. " + str(pl.PROMPT) + "\n\n## Storeys" in plain          # no notes: the job as before
+    assert cli.main(args + ["--notes", str(notes)]) == 0
+    text = job.read_text(encoding="utf-8")
+    assert f"2. {notes.resolve()}  (the client's own notes)" in text
+    assert "what the client states is settled: do not report it as a difference" in text.lower()
+    assert text.index("client_notes.md") < text.index("## Storeys")
+
+
+def test_planfix_jobs_only_for_sheets_with_a_reading_fault_outside(house, tmp_path, capsys):
+    ingest, notes = look_setup(house, tmp_path)
+    read = tmp_path / "read"
+    faults = [diff("S1", "outside", "reading", "a recessed porch 1.2 m deep, ÇATI KAT"), diff("S1", "inside", "reading", "a wall between rooms"),
+              diff("S1", "outside", "build", "a terrace guard"), diff("S1", "outside", "unsure", "a window 1.6 m wide"),
+              diff("S2", "outside", "build", "a canopy"), diff("S3", "outside", "reading", "a door; no reading file")]
+    (read / "plan_look.json").write_text(json.dumps({"differences": faults, "parts": [], "agrees": []}, ensure_ascii=False), encoding="utf-8")
+    for s in ("S1", "S2"):
+        (read / f"plan_{s}.json").write_text("{}", encoding="utf-8")
+    assert list(pl.reading_faults(read)) == ["S1", "S3"] and len(pl.reading_faults(read)["S1"]) == 2
+    jobs = pl.planfix_jobs(tmp_path / "check", ingest, tmp_path / "ins", read, notes)
+    assert jobs == [(read.resolve() / "jobs" / "planfix_S1.md", read.resolve() / "planfix_S1.json")]   # S2: no reading fault; S3: no reading file
+    text = jobs[0][0].read_text(encoding="utf-8")
+    for p in pl.READ_PROMPTS:
+        assert str(p) in text
+    assert [p.name for p in pl.READ_PROMPTS] == ["prompt_common.md", "prompt_plan.md", "prompt_planfix.md"]
+    assert str((ingest / "S1.png").resolve()) in text and "S1_plan_overlay.png" in text and "S1_plan_model.png" in text
+    assert str(read.resolve() / "plan_S1.json") in text and str(read.resolve() / "planfix_S1.json") in text
+    assert json.dumps(faults[0], ensure_ascii=False) in text and json.dumps(faults[3], ensure_ascii=False) in text   # word for word
+    assert "a wall between rooms" not in text and "a terrace guard" not in text
+    assert f"4. {notes.resolve()}  (the client's own notes)" in text and "settled: do not report it as a difference" in text
+    assert '"changed": [{"what", "id", "why"}], "kept": [{"difference", "why"}]' in text
+    assert cli.main(["planfix-jobs", str(tmp_path / "check"), str(ingest), str(tmp_path / "ins"), str(read)]) == 0
+    assert "1 planfix jobs" in capsys.readouterr().out
+    (read / "plan_look.json").write_text(json.dumps({"differences": faults[1:3], "parts": [], "agrees": []}), encoding="utf-8")
+    assert pl.planfix_jobs(tmp_path / "check", ingest, tmp_path / "ins", read) == []                    # no reading fault outside: no job
+
+
+def test_the_planfix_prompt_keeps_its_may_and_must_not_lists():
+    text = pl.READ_PROMPTS[2].read_text(encoding="utf-8")
+    for words in ("What you may change", "What you must not change", "a step in the", "levels and heights", "above the cut plane",
+                  "copy every item you do not change exactly as it stands", '"changed"', '"kept"', "railing"):
+        assert words in text, words

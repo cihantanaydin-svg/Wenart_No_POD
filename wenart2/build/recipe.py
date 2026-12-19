@@ -30,6 +30,7 @@ SHELL = 0.25         # wall thickness of a storey that has an outline and no roo
 OUTER_WALL = 0.20    # the outer wall is at least this thick all round, whatever the rooms say
 GROUND_RADIUS = 300.0
 GROUND_THICK = 0.3   # the ground is a slab this thick under its surface
+LEVEL_SITE = 0.01    # ground points whose levels differ by no more than this make a flat site
 CUT_HALF_DEPTH = 0.25   # an opening cuts this far each side of the wall's centre line
 FRAME_W, FRAME_HALF_DEPTH, GLASS_HALF_DEPTH, LEAF_HALF_DEPTH = 0.05, 0.07, 0.01, 0.025
 DEFAULTS = {"door": (0.0, 2.10), "window": (0.90, 1.40), "glazed_door": (0.0, 2.20)}  # (sill, height)
@@ -290,9 +291,9 @@ def _build(brief: dict) -> Model:
     m.top_z = top["level"] + top["height"]
     below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
     holes = unary_union(openings_up) if openings_up else None
-    built = None
+    built = pitched = None   # pitched: the roof's surface over planes, for the parts the plans add
     if planes_P is not None:
-        _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, holes)
+        pitched = _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, holes)
     else:
         if flats_P is not None:   # a roof of one form with the roof plan's flats: open over each terrace or deck cut into it
             cut = _cut_in(rf, flats_P, m.top_z, ("terrace", "flat_roof"))
@@ -309,8 +310,12 @@ def _build(brief: dict) -> Model:
         m.notes.append("in the roof: " + ", ".join(in_roof))
     if built is None and (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
         _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
-    for x in brief.get("extras") or []:   # parts the elevations show beyond the plain model
-        _extra(m, x, lambda q: (q[0] * u - ox, q[1] * u - oy))
+    Pe = lambda q: (q[0] * u - ox, q[1] * u - oy)   # noqa: E731 the extras' plan points
+    for x in brief.get("extras") or []:   # parts the elevations and the plans show beyond the plain model
+        if x.get("plan") and (x.get("cls") or ("wall" if x.get("kind") == "box" else "roof")) == "wall" and (pitched or built) is not None:
+            x = _under_roof_top(m, x, Pe, pitched or built)   # a wall the plan draws ends under the roof over it
+        if x is not None:
+            _extra(m, x, Pe)
     slabs = [q for q in out if q["cls"] == "balcony" and q.get("polygon") is not None]
     if gnd.flat:
         ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
@@ -356,7 +361,8 @@ class Ground:
 
 
 def _ground(site, byname, Pof, notes) -> Ground:
-    """The ground of `site`: flat at `ground_level` without points, flat at the point's level with one, else sloped."""
+    """The ground of `site`: flat at `ground_level` without points, flat at their level when all points have one level
+    (within LEVEL_SITE), else sloped."""
     pts, seen = [], set()
     for g in site.get("ground") or []:
         s = byname.get(g.get("storey"))
@@ -371,8 +377,8 @@ def _ground(site, byname, Pof, notes) -> Ground:
         pts.append((x, y, float(g["level"])))
     if not pts:
         return Ground(level=float(site.get("ground_level") or 0.0))
-    if len(pts) == 1:
-        return Ground(level=pts[0][2], points=pts)
+    if max(p[2] for p in pts) - min(p[2] for p in pts) <= LEVEL_SITE:   # one point, or all at one level: a flat site
+        return Ground(level=round(sum(p[2] for p in pts) / len(pts), 3), points=pts)
     r = GROUND_RADIUS
     hull = MultiPoint([(x, y) for x, y, _ in pts]).convex_hull
     if hull.geom_type == "Polygon":            # past the points the ground goes on level: each point of the hull has a twin far out on
@@ -1097,14 +1103,16 @@ def _planes_surface(roof, fp, ceil, P):
 def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None):
     """Each plane a slab ROOF_SLAB thick under its surface (`roof:plane:<id>`; flat under a cap at the roof's top), open
     over the dormers (`holes`); the outer walls under the planes rise to their underside (`_gables`); a tower as a ring of
-    walls OUTER_WALL thick (a stair inside) with a roof slab on top; a flat roof as a slab under its level."""
+    walls OUTER_WALL thick (a stair inside) with a roof slab on top; a flat roof as a slab under its level. -> the planes'
+    surface (None without a plane)."""
     built = roof_planes(roof, P, ceil)
     for pid, _, pieces, _, _ in built:
         for q, top in pieces:
             _add_sloped(m.prisms, "roof", q.difference(holes) if holes is not None else q, _lower(top, ROOF_SLAB), top,
                         storey, f"roof:plane:{pid}")
-    if built:
-        _gables(m, _planes_surface(roof, m.storeys[-1]["footprint"], ceil, P), in_roof)
+    surf = _planes_surface(roof, m.storeys[-1]["footprint"], ceil, P) if built else None
+    if surf is not None:
+        _gables(m, surf, in_roof)
     left = [p["id"] for p in roof.get("planes") or []]
     left = [i for i in left if i not in {b[0] for b in built}]
     if left:
@@ -1113,6 +1121,7 @@ def _plane_roof(m, roof, P, ceil, storey, in_roof=(), holes=None):
         if kind == "tower":
             _add(m.prisms, "wall", g.difference(g.buffer(-OUTER_WALL, join_style=2)), base, level - PLANE_THICK, storey, f"roof:tower:{fid}")
         _add(m.prisms, "roof", g, max(base, level - PLANE_THICK), level, storey, f"roof:{kind}:{fid}")
+    return surf
 
 
 def _gables(m, surf, in_roof):
@@ -1322,6 +1331,28 @@ def _seat(m, poly, z0, id_):
     ring = fp.difference(fp.buffer(-OUTER_WALL, join_style=2)).intersection(poly)
     higher = [q["footprint"] for q in m.storeys if q["level"] > s["level"]]
     _add(m.prisms, "wall", ring.difference(unary_union(higher)) if higher else ring, top, z0, s["name"], f"{s['name']}:seat:{id_}", True)
+
+
+def _roof_underside(surf, poly):
+    """The lowest underside of the pitched roof `surf` over a plan polygon (each slope is a plane: its lowest point over a
+    piece is a corner of that piece), or None where no slope lies over it."""
+    zs = [min(_zv(pl, px, py) for g in _parts(poly.intersection(r)) for px, py in g.exterior.coords)
+          for r, pl in surf.under_regions if poly.intersection(r).area > 1e-6]
+    return min(zs) if zs else None
+
+
+def _under_roof_top(m, x, P, surf):
+    """A wall part from a plan (`plan` true) with its top cut at the lowest underside of the roof over its outline; None,
+    with a note, when nothing of it is left under the roof."""
+    pts = [P(q) for q in x.get("outline") or []]
+    poly = _biggest(Polygon(pts).buffer(0)) if len(pts) >= 3 else Polygon()
+    z = _roof_underside(surf, poly) if not poly.is_empty else None
+    if z is None or z >= x["z1"]:
+        return x
+    if z <= x["z0"] + 1e-3:
+        m.notes.append(f"extra left out: {x['id']}: a part from the plan that lies above the roof's underside ({round(z, 2)})")
+        return None
+    return {**x, "z1": z}
 
 
 def _extra(m, x, P):

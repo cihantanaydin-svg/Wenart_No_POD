@@ -8,6 +8,7 @@ from PIL import Image
 
 from wenart2 import run
 from wenart2.inspect import pick
+from wenart2.inspect import plan as plan_look
 from wenart2.read import details, furniture, ground, roof, rooms, sections
 
 
@@ -35,9 +36,10 @@ class Fake:
     """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
 
     def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False, ground_sheets=False, plan_sheets=False,
-                 detail_sheets=False):
+                 detail_sheets=False, planfix_sheets=()):
         self.root, self.sides, self.packets, self.roof_plan, self.section_sheets = Path(root), sides, list(packets), roof_plan, section_sheets
         self.ground_sheets, self.plan_sheets, self.detail_sheets = ground_sheets, plan_sheets, detail_sheets
+        self.planfix_sheets = list(planfix_sheets)     # the plan sheets whose look has a reading fault outside
         self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
@@ -167,6 +169,14 @@ class Fake:
         put(job, "job")
         return job
 
+    def planfix_jobs(self, check, ingest, inspect, read, notes=None):
+        self.log("planfix-jobs", str(notes))
+        out = []
+        for s in self.planfix_sheets:
+            put(Path(read) / "jobs" / f"planfix_{s}.md", "job")
+            out.append((Path(read) / "jobs" / f"planfix_{s}.md", Path(read) / f"planfix_{s}.json"))
+        return out
+
     def furniture_job(self, brief_path, ingest, read, rooms_dir, chosen):
         self.log("furniture", str(brief_path))
         put(Path(read) / "furniture_candidates.json", json.dumps({"rooms": {r: {"candidates": []} for r in chosen}}))
@@ -247,6 +257,7 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(sections, "write_job", f.sections_job)
         monkeypatch.setattr(ground, "write_job", f.ground_job)
         monkeypatch.setattr(details, "write_job", f.details_job)
+        monkeypatch.setattr(plan_look, "planfix_jobs", f.planfix_jobs)
         monkeypatch.setattr(pick, "write_job", f.pick_job)
         monkeypatch.setattr(pick, "apply", f.pick_apply)
         monkeypatch.setattr(run, "AI", None)
@@ -732,3 +743,77 @@ def test_a_set_without_a_plan_picture_passes_the_plans_stage(tmp_path, make, mon
     assert go(tmp_path, "p1", until="plans") == 0
     assert "no plan sheet" in run.Project(tmp_path, "p1").stages["plans"]["note"]
     assert f.calls("inspect", "plans") and not f.calls("inspect", "plans-job") and not f.calls("inspect", "plans-merge")
+
+
+def no_planfix_answers(f, monkeypatch):
+    """Every job but the planfix is answered."""
+    monkeypatch.setattr(run, "AI", lambda job, role: f.ai(job, role) if not Path(job).name.startswith("planfix_") else None)
+
+
+def test_a_reading_fault_outside_goes_to_the_reader_then_the_run_goes_again_from_check_once(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, plan_sheets=True, planfix_sheets=["S1"])
+    no_planfix_answers(f, monkeypatch)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="plans") == run.EXIT_WAITING
+    st = run.Project(tmp_path, "p1").stages["plans"]
+    assert st["state"] == "waiting" and st["waiting_for"] == [{"job": str(p.read / "jobs" / "planfix_S1.md"), "role": "reader",
+                                                              "outputs": [str(p.read / "planfix_S1.json")]}]
+    assert not f.calls("inspect", "plans-merge") and len(f.kinds("planfix-jobs")) == 1
+    f.events.clear()
+    put(p.read / "planfix_S1.json", json.dumps({"sheet": "S1", "changed": [{"what": "outline", "id": None, "why": "a recessed porch"}], "kept": []}))
+    assert go(tmp_path, "p1", until="plans") == 0
+    s = steps(f)
+    merge = s.index(("inspect", "plans-merge"))
+    assert len(f.kinds("planfix-jobs")) == 1 and not f.calls("inspect", "plans-job")          # asked once; the look is not asked again
+    assert not [e for e in f.kinds("AI") if e[2] in ("plans.md", "planfix_S1.md")]
+    fix = s.index(("planfix-jobs",))                       # (a look newer than the brief makes the check run first, as before)
+    assert s[fix + 1] == ("check",) and fix < merge                                             # from check on again
+    assert ("inspect", "gate") in s[fix:merge] and s[fix:].count(("inspect", "plans")) == 1 and s.index(("inspect", "plans"), fix) < merge
+    q = run.Project(tmp_path, "p1")
+    assert q.stages["plans"]["state"] == "done" and "S1" in q.stages["plans"]["note"] and q.marks["planfix_look"]
+    assert all(q.stages[x]["state"] == "done" for x in run.STAGES[run.STAGES.index("check"):run.STAGES.index("plans") + 1] if x in q.stages)
+    assert json.loads((p.dir / "run.json").read_text())["marks"]["planfix_look"] == (p.read / "plan_look.json").stat().st_mtime_ns
+    n = len(f.events)
+    assert go(tmp_path, "p1", until="plans") == 0 and len(f.events) == n                       # run again: nothing to do
+    f.events.clear()
+    assert go(tmp_path, "p1", until="plans", redo="plans") == 0                                 # the same look: no planfix again
+    assert not f.kinds("planfix-jobs") and ("inspect", "plans-merge") in steps(f)
+
+
+def test_a_planfix_that_changes_nothing_goes_straight_on(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, plan_sheets=True, planfix_sheets=["S1", "S2"])
+    no_planfix_answers(f, monkeypatch)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="plans") == run.EXIT_WAITING
+    assert [w["job"] for w in run.Project(tmp_path, "p1").stages["plans"]["waiting_for"]] == [str(p.read / "jobs" / f"planfix_{s}.md") for s in ("S1", "S2")]
+    for s in ("S1", "S2"):
+        put(p.read / f"planfix_{s}.json", json.dumps({"sheet": s, "changed": [], "kept": [{"difference": "x", "why": "the sheet agrees"}]}))
+    f.events.clear()
+    assert go(tmp_path, "p1", until="plans") == 0
+    s = steps(f)
+    fix = s.index(("planfix-jobs",))
+    assert s[fix + 1] == ("inspect", "plans-merge") and s.count(("planfix-jobs",)) == 1
+    assert "marks" not in json.loads((p.dir / "run.json").read_text())
+    assert "note" not in run.Project(tmp_path, "p1").stages["plans"]
+
+
+def test_a_planfix_answer_older_than_the_look_is_put_aside(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, plan_sheets=True, planfix_sheets=["S1"])
+    no_planfix_answers(f, monkeypatch)
+    p = run.Project(tmp_path, "p1")
+    put(p.read / "planfix_S1.json", json.dumps({"changed": [{"what": "outline"}]}))
+    import os
+    os.utime(p.read / "planfix_S1.json", (1, 1))
+    assert go(tmp_path, "p1", until="plans") == run.EXIT_WAITING
+    assert (p.read / "planfix_S1.json.old").is_file() and not (p.read / "planfix_S1.json").exists()
+
+
+def test_the_client_notes_go_to_the_look_and_the_planfix_jobs(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, plan_sheets=True, planfix_sheets=["S1"])
+    no_planfix_answers(f, monkeypatch)
+    put(tmp_path / "golden/p1/client_notes.md", "the upper plan is the first floor")
+    go(tmp_path, "p1", until="plans")
+    notes = tmp_path / "golden/p1/client_notes.md"
+    job = f.calls("inspect", "plans-job")[0]
+    assert job[job.index("--notes") + 1] == str(notes)
+    assert f.kinds("planfix-jobs")[0][1] == str(notes)
