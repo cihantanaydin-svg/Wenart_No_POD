@@ -114,6 +114,31 @@ def _site(s: dict) -> str:
     return f"- site: {json.dumps(bits, ensure_ascii=False)}\n" if bits else ""
 
 
+STRAY_TEXTS = 60        # the set job lists at most this many stray texts, the largest first
+
+
+def _strays(ingest: Path) -> str:
+    """What no ingest sheet holds, for the set job: the texts (a plan's title under it, a section's level marks) with their
+    place, and where the pieces lie. A sheet's region that takes them in gives them to that sheet (`ingest resheet`)."""
+    f = ingest / "strays.json"
+    if not f.is_file():
+        return ""
+    data = _load(f)
+    texts = sorted((t for t in data.get("texts") or [] if isinstance(t, dict) and str(t.get("text", "")).strip()),
+                   key=lambda t: -(t.get("height") or 0))[:STRAY_TEXTS]
+    rows = [f"- x {t.get('x', 0):.0f}, y {t.get('y', 0):.0f}, height {t.get('height') or 0:g}: " + " / ".join(str(t["text"]).split("\n"))
+            for t in texts]
+    groups = [g for g in _load(ingest / "index.json").get("strays") or [] if isinstance(g, dict) and g.get("region")]
+    boxes = [f"- {_rng(g['region'])}: {g.get('n_items')} pieces" for g in groups if (g.get("n_items") or 0) >= 4]
+    if not rows and not boxes:
+        return ""
+    return ("## Strays: what lies in no sheet above\n"
+            "A title under a plan, a small section or a level mark can lie outside every sheet box. A sheet whose `region` you draw\n"
+            "around such pieces gets them. Stray texts (the largest first):\n" + "\n".join(rows) + "\n"
+            + ("Groups of stray pieces of four or more (a drawing no sheet holds may be one of them):\n" + "\n".join(boxes) + "\n" if boxes else "")
+            + "\n")
+
+
 def set_job(read: Path, ingest: Path, sh: Sheets) -> tuple[str, list[Path]]:
     out = read / "set.json"
     rows = "\n".join(f"- {s['id']}: {sh.dir / (s['id'] + '.png')}  region {_rng(s['region'])}; tiles {sh.dir / (s['id'] + '_tiles')}/; "
@@ -122,6 +147,7 @@ def set_job(read: Path, ingest: Path, sh: Sheets) -> tuple[str, list[Path]]:
             f"- overview of all of model space with the sheet boxes and ids: {ingest / 'overview.png'}\n"
             f"- index (per sheet: region, largest texts, layers): {ingest / 'index.json'}\n"
             f"- every sheet image (open each at least once; the tiles are for the sheets you need to read closely):\n{rows}\n\n"
+            + _strays(ingest) +
             "## Facts\n- `unit_m` is not known yet: find it as the pass says.\n"
             "- The set may draw several plans or details in one ingest sheet; give each its own id, role and region.\n")
     done = [f"{out} is valid JSON with only the keys the pass lists (project, unit_m, sheets, storeys, anchor_axes, site, unread).",
