@@ -33,6 +33,10 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
     now = ["## The model now", "", "Roof: " + (", ".join(f"{k} {roof.get(k)}" for k in ROOF_SHOWN) if roof else "none in the brief"), "",
            "Storeys (name, level, height, in metres):"]
     now += [f"- {s['name']}: level {s['level']}, height {s['height']}" for s in brief.get("storeys", [])]
+    parts = [x for x in brief.get("extras") or [] if x.get("cls", "roof") == "roof" or x["kind"] != "box"]
+    if parts:
+        now += ["", "Roof parts added before (id, kind, from level to level, what):"]
+        now += [f"- {x['id']}: {x['kind']}, {round(x['z0'], 2)} to {round(x['z1'], 2)}, {x.get('what') or ''}" for x in parts]
     blocks = []
     for sh in brief.get("sheets", []):
         sid = sh["id"]

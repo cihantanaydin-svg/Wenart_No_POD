@@ -29,6 +29,12 @@ Write a fix only where the drawing clearly differs from the model by 0.15 m or m
   top storey (or a penthouse), when its walls end higher or lower than the model's. The height runs from the storey's
   level to the top of its walls.
 
+- `"what": "extra"` with `name` (the id of a roof part the job file lists under "Roof parts added before") and `set`
+  holding only what changes: `kind` (`hip`: slopes on all sides, no upright triangle at either end; `gable`: two
+  slopes and upright triangles at the ends; `lean_to`: one slope that leans on the wall), `z0` (the level of its eaves
+  or underside), `z1` (the level of its top). Only when the part's roof is clearly of another kind than the drawing's,
+  or stands 0.15 m or more off in level on a sheet that shows it.
+
 Do not write a fix for: a part that is missing or extra (that was the last pass), openings, railings, materials, a roof
 made of several roofs (say so in `unread`: the model has one roof), a top storey that sits inside the roof slopes with
 dormers (code builds that from the eaves level: give the right `eaves` and `top`).
@@ -40,7 +46,9 @@ and nothing else:
                 "ev": {"sheet": "s04", "text": "MAHYA KOTU +7.55; the eaves end 0.8 m past the wall line on s04 and s05"},
                 "conf": 0.8},
                {"id": "f2", "what": "storey", "name": "TERAS KAT", "set": {"height": 2.9},
-                "ev": {"sheet": "s08", "text": "the penthouse's top is marked +26.90, its floor +24.00"}, "conf": 0.7}],
+                "ev": {"sheet": "s08", "text": "the penthouse's top is marked +26.90, its floor +24.00"}, "conf": 0.7},
+               {"id": "f3", "what": "extra", "name": "x6", "set": {"kind": "hip"},
+                "ev": {"sheet": "s16", "text": "the wing's roof ends in a slope on s16 and on s02, no gable triangle"}, "conf": 0.7}],
      "unread": ["s05: the roof is two hips of different height; the model has one"]}
 
 An empty `fixes` list is a good answer when the model's roof is the drawn roof.
