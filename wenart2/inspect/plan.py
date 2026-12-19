@@ -31,6 +31,7 @@ CUT_M = 1.2              # the cut plane lies this far above the storey's level
 WALL_TOL_M = 0.10        # a cut wall pixel this close to a drawn line is on the drawing
 OUTLINE_TOL_M = 0.15     # a pixel of the cut's outer outline this close to a drawn line is on the drawing
 PAD_M = 2.0
+GATE_PAD_M = 8.0         # a gate's frame is set on its first model: wide, so a part only another variant has still lies in it
 EPS = 1e-6
 CUT_DARK = (80, 80, 80)
 BLACK = (0, 0, 0)
@@ -224,6 +225,48 @@ def cut_numbers(view, dist, fr: el.Frame, wall_class="wall"):
             "outline_on_line": round(float((edge & (dist <= OUTLINE_TOL_M)).sum()) / edge.sum(), 3) if edge.any() else None}
 
 
+# ---------------------------------------------------------------- the plans' part of a gate's measure
+
+def wall_cut(prisms, cut, fr: el.Frame):
+    """Mask of the walls the level `cut` goes through. Only those are drawn, so a gate can ask it of every variant."""
+    m = np.zeros((fr.h, fr.w), bool)
+    for p in prisms:
+        if p["cls"] != "wall" or p["z0"] >= cut - EPS:
+            continue
+        s = _spans(p, fr)
+        if s is not None:
+            (i0, j0, i1, j1), mask, zlo, zhi = s
+            m[j0:j1, i0:i1] |= mask & (zlo < cut - EPS) & (zhi >= cut - EPS)
+    return m
+
+
+def gate_frames(brief, ingest_dir, prisms, origin) -> dict:
+    """{plan sheet: (storey name, frame, distance to the sheet's lines)}: set on a gate's first model, so every variant of it is
+    measured in the same frame."""
+    out = {}
+    for storey, sheet, _ in plan_storeys(brief, ingest_dir):
+        try:
+            pm = PlanMap(brief, storey, origin)
+            fr = frame_of(brief, storey, prisms, pm, GATE_PAD_M)
+            segs = sheet_lines(ingest_dir, brief, sheet, pm)
+        except (PlanError, ValueError, KeyError):
+            continue
+        if len(segs):
+            out[sheet] = (storey["name"], fr, drawn_distance(segs, fr))
+    return out
+
+
+def wall_shares(frames, prisms, levels) -> dict:
+    """{plan sheet: {"iou": the share of the storey's cut wall area on a drawn line, "usable"}} for a model's prisms and its
+    storey levels ({name: level}). The share stands where a side has its outline's IoU in a gate's sum."""
+    out = {}
+    for sheet, (name, fr, dist) in frames.items():
+        wall = wall_cut(prisms, levels[name] + CUT_M, fr) if name in levels else np.zeros((1, 1), bool)
+        ok = bool(wall.any())
+        out[sheet] = {"iou": round(float((wall & (dist <= WALL_TOL_M)).sum()) / float(wall.sum()), 4) if ok else 0.0, "usable": ok}
+    return out
+
+
 # ---------------------------------------------------------------- one sheet
 
 def sheet_lines(ingest_dir, brief, sheet, pm: PlanMap):
@@ -235,8 +278,8 @@ def sheet_lines(ingest_dir, brief, sheet, pm: PlanMap):
     return segs + np.array([off[0], off[1], off[0], off[1]]) if len(segs) else segs
 
 
-def frame_of(brief, storey, prisms, pm: PlanMap):
-    """The storey's own model and its plan's points, plus PAD_M."""
+def frame_of(brief, storey, prisms, pm: PlanMap, pad=PAD_M):
+    """The storey's own model and its plan's points, plus `pad`."""
     plan = _plan_of(brief, storey)
     pts = [np.array(plan.get("outline") or [], float).reshape(-1, 2)] + [np.array(r["outline"], float).reshape(-1, 2) for r in plan.get("rooms") or []]
     xy = [pm.plan_to_world(q) for q in pts if len(q)]
@@ -247,7 +290,7 @@ def frame_of(brief, storey, prisms, pm: PlanMap):
     if not xy:
         raise PlanError("no plan points and no model for this storey")
     xy = np.vstack(xy)
-    return el.Frame(xy[:, 0].min() - PAD_M, xy[:, 0].max() + PAD_M, xy[:, 1].min() - PAD_M, xy[:, 1].max() + PAD_M)
+    return el.Frame(xy[:, 0].min() - pad, xy[:, 0].max() + pad, xy[:, 1].min() - pad, xy[:, 1].max() + pad)
 
 
 def process_storey(brief, prisms, ingest_dir, storey, sheet, same, out_dir, origin=None):

@@ -173,3 +173,25 @@ def test_the_job_names_every_plan_sheet_with_its_pictures_and_shares(house, tmp_
     assert "### S1  (storey ZEMİN KAT, cut at level 1.2; the storeys 1. KAT share this plan)" in text
     assert "S1_plan_overlay.png" in text and "prompt_plans.md" in text and str(tmp_path / "read" / "plan_look.json") in text
     assert "share of the model's cut wall area on a drawn line: 0." in text
+
+
+def test_the_gates_measure_counts_the_plan_sheets(house, tmp_path):
+    from wenart2.inspect import extras
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    ingest = write_ingest(tmp_path, wall_lines(prisms, pm))
+    sides = extras.Sides(brief, {}, ingest)
+    base = sides.scores(model)
+    assert base["plan S1"]["kind"] == "plan" and base["plan S1"]["usable"] and base["plan S1"]["iou"] > 0.8
+    fast = pl.wall_shares(pl.gate_frames(brief, ingest, prisms, model.origin), prisms, {s["name"]: s["level"] for s in model.storeys})
+    st = brief["storeys"][0]
+    fr = pl.frame_of(brief, st, prisms, pm)
+    slow = pl.cut_numbers(pl.top_view(prisms, st["level"] + pl.CUT_M, fr), pl.drawn_distance(pl.sheet_lines(ingest, brief, "S1", pm), fr), fr)
+    assert abs(fast["S1"]["iou"] - slow["cut_wall_on_line"]) < 0.01                       # the fast cut is the plan picture's cut
+    b = copy.deepcopy(brief)                                                              # a block of wall where the plan draws nothing
+    b["extras"] = [{"id": "x1", "kind": "box", "cls": "wall", "outline": [[1100, 300], [1400, 300], [1400, 600], [1100, 600]],
+                    "z0": 0.0, "z1": 3.0, "sheet": "S1", "conf": 0.5, "by": "model"}]
+    worse = sides.scores(recipe.build(b))
+    assert worse["plan S1"]["iou"] < base["plan S1"]["iou"] - 0.05
+    row = extras.compare(worse, base)
+    assert row["verdict"] == "dropped" and row["plans"] == 1 and extras.measured(row).endswith("1 plans)")

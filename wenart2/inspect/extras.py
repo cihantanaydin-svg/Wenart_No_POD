@@ -57,9 +57,10 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
 # ---------------------------------------------------------------- the gate
 
 class Sides:
-    """The fitted elevation sheets and the sections of a project: the outline score of a model on each (the sheets' lines are
-    read once). A section is scored as `inspect sections` lays it: the model cut along its line, its silhouette against the
-    sheet's; one section a sheet."""
+    """The fitted elevation sheets, the sections and the plan sheets of a project: the score of a model on each (the sheets'
+    lines are read once). A section is scored as `inspect sections` lays it: the model cut along its line, its silhouette
+    against the sheet's; one section a sheet. A plan sheet is scored as `inspect plans` cuts it: the share of the storey's
+    cut walls that lie on a drawn line (key `plan <sheet>`)."""
 
     def __init__(self, brief, check, ingest_dir):
         fits = (check.get("facade") or {}).get("sides", {})
@@ -81,6 +82,13 @@ class Sides:
             out[sid] = {**el.score(prisms, m, self.cache[sid]), "kind": "side"}
         for sec in self.sections:
             out[sec["sheet"]] = {**self.section_score(prisms, sec, model.origin), "kind": "section"}
+        from wenart2.inspect import plan as pl
+        origin = tuple(round(float(v), 6) for v in model.origin)
+        if self.cache.get("plans", (None,))[0] != origin:              # the frames of the first model scored (same origin: same frames)
+            self.cache["plans"] = (origin, pl.gate_frames(self.brief, self.ingest_dir, prisms, model.origin))
+        levels = {s["name"]: s["level"] for s in model.storeys}
+        for sid, row in pl.wall_shares(self.cache["plans"][1], prisms, levels).items():
+            out["plan " + sid] = {**row, "kind": "plan"}
         return out
 
     def section_score(self, prisms, sec, origin) -> dict:
@@ -101,14 +109,15 @@ class Sides:
 
 
 def compare(with_, without) -> dict:
-    """The verdict row of two score sets (Sides.scores): the IoU summed over every side and section usable in both. Higher
-    with = kept, lower = dropped, between = unmeasured (left to the judges)."""
+    """The verdict row of two score sets (Sides.scores): the match summed over every side, section and plan usable in both
+    (a side's and a section's outline IoU, a plan's share of cut walls on a drawn line). Higher with = kept, lower = dropped,
+    between = unmeasured (left to the judges)."""
     pairs = [(with_[k], without[k]) for k in with_ if k in without and with_[k]["usable"] and without[k]["usable"]]
     if not pairs:
         return {"verdict": "unmeasured", "why": "no side or section has a usable silhouette measure"}
     a, b = round(sum(q["iou"] for q, _ in pairs), 4), round(sum(q["iou"] for _, q in pairs), 4)
-    n_sec = sum(q.get("kind") == "section" for q, _ in pairs)
-    row = {"iou_with": a, "iou_without": b, "sides": len(pairs) - n_sec, "sections": n_sec}
+    n_sec, n_plan = (sum(q.get("kind") == k for q, _ in pairs) for k in ("section", "plan"))
+    row = {"iou_with": a, "iou_without": b, "sides": len(pairs) - n_sec - n_plan, "sections": n_sec, "plans": n_plan}
     if a > b + GATE_MIN:
         row["verdict"] = "kept"
     elif a < b - GATE_MIN:
@@ -122,7 +131,8 @@ def measured(row) -> str:
     """The printed part of a verdict row: the IoU with and without, and how many sides and sections were measured."""
     if "iou_with" not in row:
         return ""
-    return f", iou {row['iou_with']} with, {row['iou_without']} without ({row['sides']} sides, {row['sections']} sections)"
+    plans = f", {row['plans']} plans" if row.get("plans") else ""
+    return f", iou {row['iou_with']} with, {row['iou_without']} without ({row['sides']} sides, {row['sections']} sections{plans})"
 
 
 def gate(check_dir, ingest_dir, read_dir) -> dict:

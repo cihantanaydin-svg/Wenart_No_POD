@@ -54,9 +54,10 @@ def job_text(brief, ingest_dir, answer) -> str | None:
         if s.get("zero_y") is not None:
             lines.append(f"- zero_y (the sheet y of level 0.00): {s['zero_y']}")
         lines.append("")
-    lines += ["## Plan sheets of the two lowest storeys", ""]
+    k = storeys.index(on)                               # the plan the points are given on, and the storey below it
+    lines += ["## Plan sheets at the ground: the storey the points are given on and the one below it", ""]
     done = set()
-    for st in storeys[:2]:
+    for st in [on] + storeys[max(k - 1, 0):k]:
         sid = _plan_sheet(brief, st)
         if not sid or sid in done:
             continue
