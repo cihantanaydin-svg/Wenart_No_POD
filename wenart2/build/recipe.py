@@ -149,6 +149,9 @@ def build(brief: dict) -> Model:
         cuts, src = [], []
         for o in p.get("openings") or []:
             c, ps, rec = _opening(o, Pof(s), level, zt, zmax, name, s["height"])
+            if inroof and o.get("drawn") is False and not c["rect"].is_empty and _through_roof(surf, c, rec):
+                m.notes.append(f"opening under the roof that no elevation draws, not built: {name}:{o['id']}")
+                continue                        # the plan has it, the fitted elevation of its wall does not: no dormer, no hole in the roof
             if not _cuts_wall(c, rec, walls):   # the outlines touch here: no wall, so no glass or frame in the air
                 m.notes.append(f"opening without a wall: {name}:{o['id']}")
                 c, ps = {**c, "rect": Polygon(), "span": False}, []
@@ -235,6 +238,11 @@ def _clip(room, allowed):
     g = room.intersection(allowed) if allowed is not None else room
     polys = [x for x in getattr(g, "geoms", [g]) if isinstance(x, Polygon) and not x.is_empty]
     return max(polys, key=lambda x: x.area) if polys else Polygon()
+
+
+def _parts(g):
+    """The polygons of a geometry (none for an empty one or for lines and points)."""
+    return [x for x in (g.geoms if hasattr(g, "geoms") else [g]) if isinstance(x, Polygon) and not x.is_empty]
 
 
 def _biggest(g):
@@ -499,6 +507,12 @@ def _under_roof(out, g, a, b, storey, clip):
         _add(out, "wall", g.difference(unary_union([r for r, _ in clip["regions"]])), a, b, storey, wid)
 
 
+def _through_roof(surf, c, rec):
+    """Does the opening's head reach above the roof's underside somewhere along its width?"""
+    (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
+    return c["z1"] > min(surf.under(mx + dx * t, my + dy * t) for t in (-w / 2, 0.0, w / 2))
+
+
 def _dormers(surf, src, fp, zt):
     """A dormer for each opening (cut, record) of a storey in the roof whose head is above the roof's underside at its place."""
     res = []
@@ -506,7 +520,7 @@ def _dormers(surf, src, fp, zt):
         if c["rect"].is_empty or rec["span"]:
             continue
         (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
-        if c["z1"] <= min(surf.under(mx + dx * t, my + dy * t) for t in (-w / 2, 0.0, w / 2)):
+        if not _through_roof(surf, c, rec):
             continue   # the roof's underside is above the head all along the opening: the wall just ends under it
         n = (-dy, dx)  # into the building: the side of the wall that lies inside the footprint
         if fp.contains(Point(mx - 0.6 * n[0], my - 0.6 * n[1])) and not fp.contains(Point(mx + 0.6 * n[0], my + 0.6 * n[1])):
@@ -549,8 +563,13 @@ def _dormer_parts(out, dormers, walls, surf, fp, storey):
             off, run = sgn * (dm["w"] / 2 + DORMER_SIDE - DORMER_CHEEK / 2), CUT_HALF_DEPTH + DORMER_RUN / 2
             strip = _rect((mx + dx * off + nx * run, my + dy * off + ny * run), (nx, ny), DORMER_RUN / 2, DORMER_CHEEK / 2)
             strip = strip.intersection(fp)
-            for region, pl in surf.regions:
-                piece = _half(strip.intersection(region), pl, top, False)   # where the roof is lower than the top
+            low = [(_half(strip.intersection(region), pl, top, False), pl) for region, pl in surf.regions]   # where the roof is lower than the top
+            foot = Point(mx + dx * off, my + dy * off).buffer(CUT_HALF_DEPTH + 0.3)
+            # a cheek ends where the roof first reaches the dormer's top: past the ridge the roof is low again, and that is not this dormer
+            near = [g for g in _parts(unary_union([g for g, _ in low if g is not None and not g.is_empty])) if g.intersects(foot)]
+            reach = unary_union(near) if near else Polygon()
+            for g, pl in low:
+                piece = g.intersection(reach) if g is not None and not g.is_empty else Polygon()
                 _add_sloped(out, "wall", piece, _lower(pl, surf.gap), top, storey, f"{storey}:dormer{k}:cheek_{side}")
                 plan.append(piece)
         hull = unary_union(plan).convex_hull

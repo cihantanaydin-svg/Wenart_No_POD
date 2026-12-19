@@ -977,6 +977,34 @@ def test_dormers_of_windows_side_by_side_are_one_solid(brief):
     assert slabs[0]["polygon"].area > alone[0]["polygon"].area + 0.5       # one slab over both windows
 
 
+def test_a_dormers_cheeks_end_where_the_roof_first_reaches_its_top(brief):
+    """Past the ridge the roof is low again; a cheek there would be a wall across the far slope."""
+    m = recipe.build(attic(brief, "gable"))
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    cheeks = [p for p in m.prisms if ":dormer0:cheek" in p["id"]]
+    assert cheeks
+    ridge = sum(m.storeys[-1]["footprint"].bounds[1::2]) / 2             # ridge x: it runs along x through the middle
+    side = 1 if w2["mid"][1] > ridge else -1
+    for p in cheeks:
+        y0, y1 = p["polygon"].bounds[1], p["polygon"].bounds[3]
+        assert side * (y0 - ridge) >= -0.05 and side * (y1 - ridge) >= -0.05
+    (slab,) = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:roof"]
+    depth = m.storeys[-1]["footprint"].bounds[3] - m.storeys[-1]["footprint"].bounds[1]
+    assert slab["polygon"].bounds[3] - slab["polygon"].bounds[1] < depth / 2 + 0.5
+
+
+def test_an_attic_opening_that_no_elevation_draws_gets_no_dormer_and_is_not_built(brief):
+    b = attic(brief, "gable")
+    next(o for o in b["storeys"][1]["openings"] if o["id"] == "W2")["drawn"] = False
+    validate(b)
+    m = recipe.build(b)
+    assert not [p for p in m.prisms if ":dormer" in p["id"]] and not [p for p in m.prisms if p["id"] == "1. KAT:W2"]
+    assert "opening under the roof that no elevation draws, not built: 1. KAT:W2" in m.notes
+    low = copy.deepcopy(brief)                                           # the same mark on a storey that is not in the roof changes nothing
+    next(o for o in low["storeys"][1]["openings"] if o["id"] == "W2")["drawn"] = False
+    assert [p for p in recipe.build(low).prisms if p["id"] == "1. KAT:W2"]
+
+
 def test_a_window_in_a_gable_end_needs_no_dormer(brief):
     # the fixture footprint is 10 x 8 m; the ridge runs along x, so the wall at x = +5 is a gable end
     b = attic(brief, "gable", window=[[987.5, 300], [987.5, 420]])

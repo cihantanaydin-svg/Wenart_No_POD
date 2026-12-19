@@ -13,3 +13,4 @@
 | 2026-12-19 | paint real26 real19 real07 real06 real15 real10 real17 real13 | 9orjbnvbj5yltz (RTX PRO 6000) | 59 | 2.65 | 10.76 |
 | 2026-12-19 | paint real26 | sdbibgvqxpa1sy (A100 PCIe) | 13 | 0.46 | 11.22 |
 | 2026-12-19 | paint real07 | m5vvpdk24753ti (A100 SXM) | 25 | 0.90 | 12.12 |
+| 2026-12-19 | paint real15 real19 real02 | 42naveriei745u (A100 PCIe) | 47 | 1.63 | 13.75 |
