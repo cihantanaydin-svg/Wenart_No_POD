@@ -7,7 +7,9 @@ For each plan sheet you get: the overlay (the drawing's lines blue; the model's 
 cut seen from above: floors light grey, roofs of lower parts pink, glass blue, door leaves beige, the ground pale green; the
 model's outlines orange), the model's cut alone, the drawing alone, zoom tiles of the sheet and its texts. A strong blue mark in a wall is an opening of
 this storey that the cut plane misses (a bathroom window with a high sill, a window on a stair landing): it is built, do
-not report it as missing.
+not report it as missing. A terrace's floor is pink where it lies on the storey below (that storey's roof) and mid grey
+where its own slab reaches out past it: both are floor, not a hole. A roof slope the cut goes through is dark like a wall:
+under a pitched roof that is right where the plan shows the roof.
 
 Go through each storey from the outside in:
 1. The outline: does the model's outer wall run where the drawing's does, all round? Steps, recesses, bays, a part that
