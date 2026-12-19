@@ -40,6 +40,10 @@ IN_ROOF_MIN, IN_ROOF_GAP = 0.3, 0.05      # a top storey is in the roof when the
 DORMER_SIDE, DORMER_HEAD = 0.25, 0.25     # a dormer front reaches this far past the opening's sides, and above its head
 DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
 DORMER_RUN = 60.0                          # a cheek is cut from a strip this long; the roof surface and the footprint end it
+PLANE_THICK = 0.20    # a roof plane's solid starts this far under its lowest edge; a flat roof or tower slab is this thick
+DEFAULT_PITCH = 30.0  # a roof plane with no pitch of its own and none of the roof
+EAVES_BELOW_HIGH = 0.3   # a plane with only its high edge starts at the eaves when they are at least this far below it
+STEEPEST = 60.0       # degrees: a plane steeper than this is a misreading
 
 
 @dataclass
@@ -113,8 +117,15 @@ def build(brief: dict) -> Model:
     rf = brief.get("roof") or {}
     surf, in_roof = None, []   # eaves below the top storey's ceiling: the top storey is an attic inside the roof
     alive = [(s, f) for s, f in ((s, footprint_of(s)[0]) for s in storeys) if f is not None]
-    if alive and rf.get("eaves") is not None and rf["eaves"] < alive[-1][0]["level"] + alive[-1][0]["height"] - IN_ROOF_MIN:
-        surf = roof_surface(rf, alive[-1][1], alive[-1][0]["level"] + alive[-1][0]["height"], alive[-2][1] if len(alive) > 1 else None)
+    planes_P = Pof(byname[rf["planes_storey"]]) if rf.get("planes") and rf.get("planes_storey") in byname else None
+    if rf.get("planes") and planes_P is None:
+        m.notes.append(f"roof planes left out: no storey named {rf.get('planes_storey')!r}")
+    ceil = alive[-1][0]["level"] + alive[-1][0]["height"] if alive else None
+    if alive and planes_P is not None:   # a roof of planes: the top storey is in it when a plane over it starts low enough
+        ps = roof_surface(rf, alive[-1][1], ceil, P=planes_P)
+        surf = ps if ps.zb < ceil - IN_ROOF_MIN else None
+    elif alive and rf.get("eaves") is not None and rf["eaves"] < ceil - IN_ROOF_MIN:
+        surf = roof_surface(rf, alive[-1][1], ceil, alive[-2][1] if len(alive) > 1 else None)
     for i, s in enumerate(storeys):
         p = plan_of(s)
         level = s["level"]
@@ -130,7 +141,7 @@ def build(brief: dict) -> Model:
         for r in p.get("rooms") or []:
             m.rooms.append({"id": r["id"], "name": r["name"], "type": r["type"], "flat": r.get("flat"),
                             "storey": name, "polygon": _clip(ring(r["outline"], s), room_union), "z": level, "height": zt - level})
-        inroof = surf is not None and zt > rf["eaves"] + IN_ROOF_GAP   # its walls reach above the eaves: they end under the roof
+        inroof = surf is not None and zt > surf.zb + IN_ROOF_GAP   # its walls reach above the eaves: they end under the roof
         if inroof:
             in_roof.append(name)
         cuts, src = [], []
@@ -154,7 +165,9 @@ def build(brief: dict) -> Model:
             if holes:
                 slab = fp.difference(unary_union(holes).intersection(enclosed))
         _slab(out, "floor", slab, fp, level - SLAB, level, name, carry_rects)
-        if inroof:   # the roof is its ceiling
+        if inroof and surf.covers is not None:   # a roof of planes: what no plane, tower or flat roof covers keeps its ceiling
+            _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name, surf.covers)
+        elif inroof:   # the roof is its ceiling
             pass
         elif nxt is None:
             _slab(out, "ceiling", fp, fp, zt, zt + SLAB, name)
@@ -164,7 +177,7 @@ def build(brief: dict) -> Model:
             if exposed.area > 0.5:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
         dormers = _dormers(surf, src, fp, zt) if inroof else []
-        _walls(out, walls, cuts + carry, level, zt, name, {"regions": surf.regions, "dormers": dormers} if inroof else None)
+        _walls(out, walls, cuts + carry, level, zt, name, {"regions": surf.regions, "flats": surf.flats, "dormers": dormers} if inroof else None)
         if dormers:
             _dormer_parts(out, dormers, walls, surf, fp, name)
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
@@ -188,7 +201,10 @@ def build(brief: dict) -> Model:
     m.footprint = max((f for _, f in fps), key=lambda f: f.area)
     m.top_z = top["level"] + top["height"]
     below = m.storeys[-2]["footprint"] if len(m.storeys) > 1 else None
-    _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below, surf)
+    if planes_P is not None:
+        _plane_roof(m, rf, planes_P, m.top_z, top["name"])
+    else:
+        _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below, surf)
     if in_roof:
         m.notes.append("in the roof: " + ", ".join(in_roof))
     if (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
@@ -459,6 +475,9 @@ def _under_roof(out, g, a, b, storey, clip):
     for dm in clip["dormers"]:
         _add(out, "wall", g.intersection(dm["ext"]), a, min(b, dm["top"]), storey, f"{storey}:dormer{dm['k']}:front")
         g = g.difference(dm["ext"])
+    for poly, z in clip.get("flats") or []:     # under a tower or a flat roof of a roof of planes: the wall ends at its underside
+        _add(out, "wall", g.intersection(poly), a, min(b, z), storey, wid)
+        g = g.difference(poly)
     for region, pl in clip["regions"]:
         piece = g.intersection(region)
         if piece.is_empty:
@@ -466,6 +485,8 @@ def _under_roof(out, g, a, b, storey, clip):
         top = (pl[0] - IN_ROOF_GAP, pl[1], pl[2])
         _add(out, "wall", _half(piece, top, b, True), a, b, storey, wid)
         _add_sloped(out, "wall", _half(_half(piece, top, b, False), top, a + IN_ROOF_GAP, True), a, top, storey, wid)
+    if clip.get("flats") is not None:           # a roof of planes may leave a part open: no roof over it, full height
+        _add(out, "wall", g.difference(unary_union([r for r, _ in clip["regions"]])), a, b, storey, wid)
 
 
 def _dormers(surf, src, fp, zt):
@@ -558,17 +579,25 @@ def _balcony(out, poly, fp, b, level, storey, k, below=None, ground=False):
 
 @dataclass
 class RoofSurface:
-    """What a pitched roof is: its mesh, and its top as slope regions (a plan polygon and the plane (c0, cx, cy) over it)."""
+    """What a pitched roof is: its mesh, and its top as slope regions (a plan polygon and the plane (c0, cx, cy) over it).
+    A roof of planes (form "planes") has no mesh; its regions do not overlap, `flats` are (polygon, the underside of a tower
+    or flat roof), `covers` is what the planes and those flats cover."""
     form: str
     zb: float                 # where the roof starts (the eaves line when the brief has one)
     verts: list
     faces: list
     inferred: bool
     regions: list = field(default_factory=list)
+    flats: list | None = None
+    covers: object = None
 
     def z(self, x, y):
-        """the roof's height at a plan point (the nearest slope, for a point just outside)"""
+        """the roof's height at a plan point (the nearest slope, for a point just outside). A roof of planes: the highest
+        plane over the point; none over it: no roof there (infinity)."""
         p = Point(x, y)
+        if self.form == "planes":
+            over = [_zv(pl, x, y) for g, pl in self.regions if g.distance(p) < 1e-6]
+            return max(over) if over else math.inf
         _, pl = min(self.regions, key=lambda r: r[0].distance(p))
         return _zv(pl, x, y)
 
@@ -589,10 +618,112 @@ def _regions(verts, faces):
     return res
 
 
-def roof_surface(roof, fp, zb, below=None):
+def plane_levels(p, roof, ceil, run):
+    """(low, slope, None) of a roof plane whose extent along its fall is `run` (m), or (None, None, why). With s the tangent of
+    its pitch (its own, the roof's, DEFAULT_PITCH): low and high: their slope; high and its own pitch: low = high - s run;
+    low only: s; neither: low = the eaves (else `ceil`), s; high only: low = the eaves when they are EAVES_BELOW_HIGH below it
+    (the slope from the two), else high - s run."""
+    low, high, own = p.get("low"), p.get("high"), p.get("pitch")
+    s = math.tan(math.radians(next(v for v in (own, roof.get("pitch"), DEFAULT_PITCH) if v is not None)))
+    eaves = roof.get("eaves")
+    if run <= 1e-9:
+        return None, None, "no run along its fall"
+    if low is not None and high is not None:
+        slope = (high - low) / run
+    elif high is not None and own is None and eaves is not None and eaves <= high - EAVES_BELOW_HIGH:
+        low, slope = eaves, (high - eaves) / run
+    elif high is not None:
+        low, slope = high - s * run, s
+    else:
+        low, slope = (low if low is not None else eaves if eaves is not None else ceil), s
+    if slope <= 0:
+        return None, None, f"low {round(low, 2)} is not below high {round(low + slope * run, 2)}"
+    if math.degrees(math.atan(slope)) > STEEPEST:
+        return None, None, f"steeper than {STEEPEST:.0f} degrees ({math.degrees(math.atan(slope)):.0f})"
+    return low, slope, None
+
+
+def roof_planes(roof, P, ceil):
+    """The roof's planes as (id, plan polygon in metres, top pieces [(polygon, plane (c0, cx, cy) or a level)], low, high);
+    a plane `plane_levels` refuses is left out. `P` maps the planes' plan points (a shift and a scale: `fall` keeps its
+    direction). Over a plane z = low + slope * (t_low - t(x, y)), t(q) = q . fall, t_low the largest t over it (its lowest
+    edge). A plane without `high` is flat at the roof's `top` where it would rise above it."""
+    res = []
+    for p in roof.get("planes") or []:
+        g = _biggest(Polygon([P(q) for q in p["outline"]]).buffer(0))
+        n = math.hypot(*p["fall"])
+        if g.is_empty or g.area < 1e-4 or n < 1e-9:
+            continue
+        f = (p["fall"][0] / n, p["fall"][1] / n)
+        ts = [x * f[0] + y * f[1] for x, y in g.exterior.coords]
+        t_low, run = max(ts), max(ts) - min(ts)
+        low, slope, why = plane_levels(p, roof, ceil, run)
+        if why:
+            continue
+        plane = (low + slope * t_low, -slope * f[0], -slope * f[1])
+        cap = roof.get("top") if p.get("high") is None else None
+        pieces = [(g, plane)] if cap is None else [(_half(g, plane, cap, False), plane), (_half(g, plane, cap, True), cap)]
+        high = low + slope * run if cap is None else min(low + slope * run, cap)
+        res.append((p["id"], g, [(q, pl) for q, pl in pieces if not q.is_empty], low, high))
+    return res
+
+
+def roof_flats(roof, P, ceil):
+    """The roof's towers and flat roofs as (id, kind, plan polygon in metres, underside, level); a tower stands from the top
+    storey's ceiling `ceil` (or the eaves when they are lower), a flat roof is a slab under its level. Terraces build nothing."""
+    res = []
+    eaves = roof.get("eaves")
+    for f in roof.get("flats") or []:
+        g = _biggest(Polygon([P(q) for q in f["outline"]]).buffer(0))
+        if f["kind"] == "terrace" or g.is_empty or g.area < 1e-4:
+            continue
+        if f["kind"] == "tower":
+            base = min(ceil, eaves) if eaves is not None else ceil
+        else:
+            base = f["level"] - PLANE_THICK
+        res.append((f["id"], f["kind"], g, base, f["level"]))
+    return res
+
+
+def _planes_surface(roof, fp, ceil, P):
+    planes, flats = roof_planes(roof, P, ceil), roof_flats(roof, P, ceil)
+    regions, taken = [], Polygon()
+    for _, _, pieces, _, _ in planes:           # each point of the plan under one plane: the first one the reader wrote
+        for q, pl in pieces:
+            r = q.difference(taken)
+            if r.area > 1e-6:
+                regions.append((r, pl if isinstance(pl, tuple) else (pl, 0.0, 0.0)))
+            taken = taken.union(q)
+    lows = [low for _, g, _, low, _ in planes if g.intersection(fp).area > 0.01]
+    covers = unary_union([g for _, g, _, _, _ in planes] + [g for _, _, g, _, _ in flats])
+    return RoofSurface("planes", min(lows) if lows else ceil, [], [], False, regions,
+                       [(g, base) for _, _, g, base, _ in flats], covers)
+
+
+def _plane_roof(m, roof, P, ceil, storey):
+    """One roof solid per plane (`roof:plane:<id>`) from a flat bottom PLANE_THICK under its low edge up to its surface;
+    a tower as a wall solid with a roof slab on top; a flat roof as a slab under its level."""
+    built = roof_planes(roof, P, ceil)
+    for pid, _, pieces, low, _ in built:
+        for q, top in pieces:
+            _add_sloped(m.prisms, "roof", q, low - PLANE_THICK, top, storey, f"roof:plane:{pid}")
+    left = [p["id"] for p in roof.get("planes") or []]
+    left = [i for i in left if i not in {b[0] for b in built}]
+    if left:
+        m.notes.append("roof planes left out (no area or bad levels): " + ", ".join(left))
+    for fid, kind, g, base, level in roof_flats(roof, P, ceil):
+        if kind == "tower":
+            _add(m.prisms, "wall", g, base, level - PLANE_THICK, storey, f"roof:tower:{fid}")
+        _add(m.prisms, "roof", g, max(base, level - PLANE_THICK), level, storey, f"roof:{kind}:{fid}")
+
+
+def roof_surface(roof, fp, zb, below=None, P=None):
     """The pitched roof over `fp` starting at level `zb` (the top of the top storey), or None for a flat or terrace roof.
     The one place that turns the brief's roof into numbers: `_roof` builds its mesh from this, and the walls of a storey
-    inside the roof are cut under its slopes."""
+    inside the roof are cut under its slopes. A roof with `planes` (and `P`, the map of their plan points): the surface of
+    the planes; its `zb` is the lowest start of a plane over `fp`."""
+    if (roof or {}).get("planes") and P is not None:
+        return _planes_surface(roof, fp, zb, P)
     form = (roof or {}).get("form", "flat")
     if form in ("flat", "terrace"):
         return None

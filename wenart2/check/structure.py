@@ -62,16 +62,17 @@ def _fixes(read_dir, extra):
     return [x for x in json.loads(f.read_text(encoding="utf-8")).get("fixes", []) if not x.get("dropped") and (x.get("what") == "extra") == extra]
 
 
-def apply_extras(brief, read_dir):
+def apply_extras(brief, read_dir, replaced=()):
     """(before, notes) for the extra fixes. Changes the extras of `brief` in place; call it once `brief["extras"]` is made.
-    `before[id]` is `{"extra": <extra id>, "values": {key: old value}}`."""
+    `before[id]` is `{"extra": <extra id>, "values": {key: old value}}`. `replaced`: ids of extras the roof's planes took over."""
     before, notes = {}, []
     for fix in _fixes(read_dir, True):
         fid = fix.get("id")
         why = _bad(fix)
         x = next((e for e in brief.get("extras") or [] if e.get("id") == fix.get("name")), None)
         if why is None and x is None:
-            why = f"no extra with the id {fix.get('name')!r}"
+            why = (f"the extra {fix.get('name')!r} is replaced by the roof plan's planes" if fix.get("name") in replaced
+                   else f"no extra with the id {fix.get('name')!r}")
         if why is None:
             new = {**{k: x[k] for k in ("kind", "z0", "z1")}, **fix["set"]}
             if new["z1"] <= new["z0"]:
