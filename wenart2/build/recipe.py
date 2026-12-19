@@ -50,6 +50,7 @@ NEAR_PLANE = 0.5      # a wall of a terrace cut into the roof ends under the slo
 TERRACE_CUT = 0.5     # a roof plan's terrace this far below the top storey's ceiling is cut into the roof: open, no ceiling
 PLANE_THICK = 0.20    # a flat roof or tower slab is this thick
 ROOF_SLAB = 0.20      # a roof plane is a slab this thick (measured upright) under its surface
+EXTRA_SEAT = 0.6      # a gable or hip part that starts at most this far above the storey it roofs gets a wall ring up to its base
 GABLE_MIN = 0.05      # an outer wall rises to a plane's underside where that is at least this far above the wall's top
 DEFAULT_PITCH = 30.0  # a roof plane with no pitch of its own and none of the roof
 EAVES_BELOW_HIGH = 0.3   # a plane with only its high edge starts at the eaves when they are at least this far below it
@@ -1089,6 +1090,22 @@ def _roof(out, roof, fp, zb, storey, below=None, surf=None, holes=None):
     return surf
 
 
+def _seat(m, poly, z0, id_):
+    """A gable or hip part that starts a little above the storey it roofs would float over a dark slot: that storey's outer
+    wall ring under the part rises to the part's base (at most EXTRA_SEAT; not where a higher storey stands)."""
+    under = [s for s in m.storeys if s["z1"] + SLAB <= z0 + 1e-6 and s["footprint"].intersection(poly).area > 0.5]
+    if not under:
+        return
+    s = max(under, key=lambda q: q["z1"])
+    top = s["z1"] + SLAB
+    if not 0.02 < z0 - top <= EXTRA_SEAT:
+        return
+    fp = s["footprint"]
+    ring = fp.difference(fp.buffer(-OUTER_WALL, join_style=2)).intersection(poly)
+    higher = [q["footprint"] for q in m.storeys if q["level"] > s["level"]]
+    _add(m.prisms, "wall", ring.difference(unary_union(higher)) if higher else ring, top, z0, s["name"], f"{s['name']}:seat:{id_}", True)
+
+
 def _extra(m, x, P):
     """One extra of the brief ("extras": box, gable, lean_to or hip, plan points in the frame the build maps with no
     shift) as prisms of storey "extras". A bad one is left out and a line goes to m.notes."""
@@ -1110,6 +1127,7 @@ def _extra(m, x, P):
         verts, faces = (_gable if kind == "gable" else _hip)(poly, ax, z0, z1)
         m.prisms.append({"cls": cls, "polygon": None, "z0": z0, "z1": z1, "storey": "extras", "id": pid,
                          "inferred": False, "mesh": {"verts": verts, "faces": _outward(verts, faces)}})
+        _seat(m, poly, z0, id_)
     else:
         ts = [px * ax[0] + py * ax[1] for px, py in poly.exterior.coords]
         t0, t1 = min(ts), max(ts)

@@ -1656,3 +1656,17 @@ def test_a_head_that_ends_inside_the_roof_slab_needs_no_dormer():
     under = 5.0 - recipe.ROOF_SLAB
     assert not recipe._through_roof(surf, {"z1": under + recipe.DORMER_MIN - 0.01}, rec)     # hidden in the slab
     assert recipe._through_roof(surf, {"z1": under + recipe.DORMER_MIN + 0.01}, rec)
+
+
+def test_a_hip_part_that_starts_above_the_storey_it_roofs_gets_a_wall_ring_up_to_its_base(brief):
+    b = copy.deepcopy(brief)
+    top = max(st["level"] + st["height"] for st in b["storeys"])
+    b["roof"] = {**b["roof"], "form": "flat"}
+    part = {"id": "x1", "kind": "hip", "outline": [[-50, -50], [1050, -50], [1050, 850], [-50, 850]], "z0": top + 0.2, "z1": top + 1.5,
+            "axis": [1, 0], "ev": {"sheet": "S1"}, "conf": 0.7, "by": "model"}
+    b["extras"] = [part]
+    m = recipe.build(b)
+    seat = [p for p in m.prisms if p["id"].endswith(":seat:x1")]
+    assert seat and all((p["z0"], p["z1"]) == pytest.approx((top, top + 0.2)) for p in seat)
+    b["extras"] = [{**part, "z0": top + 2.0, "z1": top + 3.0}]                    # far above: a part of its own, no ring
+    assert not [p for p in recipe.build(b).prisms if ":seat:" in p["id"]]
