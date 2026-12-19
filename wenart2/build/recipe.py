@@ -42,7 +42,7 @@ DORMER_SIDE, DORMER_HEAD = 0.25, 0.0     # a dormer front reaches this far past 
 INNER_FROM_EDGE = 0.6    # an opening further than this inside the footprint's edge is between rooms: it gets no dormer
 DORMER_CHEEK, DORMER_ROOF, DORMER_OVERHANG = 0.12, 0.10, 0.10   # cheek thickness, flat roof slab thickness, slab overhang
 DORMER_RUN = 60.0                          # a cheek is cut from a strip this long; the roof surface and the footprint end it
-DORMER_DEEP = 1.8                          # a dormer that looks along the slope (the roof never rises to its top) is this deep
+DORMER_DEEP = 1.8                          # a dormer whose cheeks the roof never ends (it looks along the slope) is this deep
 NEAR_PLANE = 0.5      # a wall of a terrace cut into the roof ends under the slope this near beside it
 TERRACE_CUT = 0.5     # a roof plan's terrace this far below the top storey's ceiling is cut into the roof: open, no ceiling
 PLANE_THICK = 0.20    # a flat roof or tower slab is this thick
@@ -628,17 +628,24 @@ def _dormer_parts(out, dormers, walls, surf, fp, storey):
     for dm in dormers:
         (mx, my), (dx, dy), (nx, ny), top, k = dm["mid"], dm["d"], dm["n"], dm["top"], dm["k"]
         plan = [walls.intersection(dm["ext"])]
-        pl = surf.plane_at(mx, my)
-        deep = DORMER_RUN if pl is None or pl[1] * nx + pl[2] * ny > 0.05 else DORMER_DEEP   # does the roof rise behind the front?
         for sgn, side in ((-1, "l"), (1, "r")):
-            off, run = sgn * (dm["w"] / 2 - DORMER_CHEEK / 2), CUT_HALF_DEPTH + deep / 2
-            strip = _rect((mx + dx * off + nx * run, my + dy * off + ny * run), (nx, ny), deep / 2, DORMER_CHEEK / 2)
-            strip = strip.intersection(fp)
+            off = sgn * (dm["w"] / 2 - DORMER_CHEEK / 2)
+            fx, fy = mx + dx * off, my + dy * off           # the cheek's foot on the wall's centre line
+
+            def strip_of(deep):
+                run = CUT_HALF_DEPTH + deep / 2
+                return _rect((fx + nx * run, fy + ny * run), (nx, ny), deep / 2, DORMER_CHEEK / 2).intersection(fp)
+
+            strip = strip_of(DORMER_RUN)
             low = [(_half(strip.intersection(region), pl, top, False), pl) for region, pl in surf.regions]   # where the roof is lower than the top
-            foot = Point(mx + dx * off, my + dy * off).buffer(CUT_HALF_DEPTH + 0.3)
+            foot = Point(fx, fy).buffer(CUT_HALF_DEPTH + 0.3)
             # a cheek ends where the roof first reaches the dormer's top: past the ridge the roof is low again, and that is not this dormer
             near = [g for g in _parts(unary_union([g for g, _ in low if g is not None and not g.is_empty])) if g.intersects(foot)]
             reach = unary_union(near) if near else Polygon()
+            if not reach.is_empty:
+                far = max((x - fx) * nx + (y - fy) * ny for g in _parts(reach) for x, y in g.exterior.coords) + 0.02
+                if not top - 0.05 <= surf.z(fx + nx * far, fy + ny * far) < math.inf:
+                    reach = reach.intersection(strip_of(DORMER_DEEP))   # the roof never rises to the dormer's top behind it (it looks along the slope)
             for g, pl in low:
                 piece = g.intersection(reach) if g is not None and not g.is_empty else Polygon()
                 _add_sloped(out, "wall", piece, _lower(pl, surf.gap), top, storey, f"{storey}:dormer{k}:cheek_{side}")
