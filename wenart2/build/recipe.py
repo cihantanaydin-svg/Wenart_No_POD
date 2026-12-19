@@ -238,12 +238,17 @@ def _build(brief: dict) -> Model:
                 if o.get("drawn") is False:
                     m.notes.append(f"opening under the roof that no elevation draws, not built: {name}:{o['id']}")
                     continue                    # the plan has it, the fitted elevation of its wall does not: no dormer, no hole in the roof
-                if fp.exterior.distance(Point(rec["mid"])) > INNER_FROM_EDGE:
+                if _between_rooms(rec, fp):
                     ps, rec["inner"] = [], True  # a door between rooms under the low part of the roof: its wall is cut, no leaf stands through the roof, no dormer
-            if not _cuts_wall(c, rec, walls):   # the outlines touch here: no wall, so no glass or frame in the air
+                elif "out" in rec["rooms"] and fp.contains(Point(rec["mid"])) and not _cuts_wall(c, rec, walls):
+                    rec["slope"] = True          # a window the plan draws in the roof slope, inside the outline: its dormer front stands on its own line
+            if rec.get("slope"):
+                cuts.append({**c, "rect": Polygon()})   # no wall of the storey here; the dormer's front gets the hole
+            elif not _cuts_wall(c, rec, walls):   # the outlines touch here: no wall, so no glass or frame in the air
                 m.notes.append(f"opening without a wall: {name}:{o['id']}")
                 c, ps = {**c, "rect": Polygon(), "span": False}, []
-            cuts.append(c)
+            if not rec.get("slope"):
+                cuts.append(c)
             src.append((c, rec))
             out.extend(ps)
             if sur and ps and rec["kind"] == "window":
@@ -281,10 +286,11 @@ def _build(brief: dict) -> Model:
                 _add(out, "roof", exposed, zt, zt + SLAB, name, f"{name}:terrace")
         dormers = _dormers(surf, src, fp, zt, walls) if inroof else []
         _walls(out, walls, cuts + carry, level, zt, name,
-               {"regions": surf.under_regions, "near": surf.under_near, "flats": surf.flats, "dormers": dormers,
+               {"regions": surf.under_regions, "near": surf.under_near, "flats": surf.flats,
+                "dormers": [dm for dm in dormers if not dm["slope"]],
                 "gap": 1e-3 if surf.form == "mansard" else IN_ROOF_GAP} if inroof else None)   # a mansard's gable end: no slit
         if dormers:
-            openings_up += _dormer_parts(out, dormers, walls, surf, fp, name)
+            openings_up += _dormer_parts(out, dormers, walls, surf, fp, name, level)
             _dissolve(out, lambda q: q["storey"] == name and ":dormer" in q["id"])
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
@@ -830,8 +836,19 @@ def _front(surf, rec, walls):
     return min(min(ts), -half), max(max(ts), half)
 
 
+def _between_rooms(rec, fp):
+    """Is the opening between two rooms? Its `rooms` say so; an opening without both sides named: one further than
+    INNER_FROM_EDGE inside the footprint's edge."""
+    if "out" in rec["rooms"]:
+        return False
+    if len(rec["rooms"]) == 2:
+        return True
+    return fp.exterior.distance(Point(rec["mid"])) > INNER_FROM_EDGE
+
+
 def _dormers(surf, src, fp, zt, walls=None):
-    """A dormer for each opening (cut, record) of a storey in the roof whose head is above the roof's underside at its place."""
+    """A dormer for each opening (cut, record) of a storey in the roof whose head is above the roof's underside at its place.
+    A window drawn in the roof slope (`slope`) has its front on its own line, and the roof rises behind it."""
     res = []
     for c, rec in src:
         if c["rect"].is_empty or rec["span"] or rec.get("inner"):
@@ -839,14 +856,34 @@ def _dormers(surf, src, fp, zt, walls=None):
         (mx, my), (dx, dy), w = rec["mid"], rec["dir"], rec["width"]
         if not _through_roof(surf, c, rec):
             continue   # the roof's underside is above the head all along the opening: the wall just ends under it
+        slope = bool(rec.get("slope"))
         n = (-dy, dx)  # into the building: the side of the wall that lies inside the footprint
-        if fp.contains(Point(mx - 0.6 * n[0], my - 0.6 * n[1])) and not fp.contains(Point(mx + 0.6 * n[0], my + 0.6 * n[1])):
+        ahead, back = (Point(mx + k * 0.6 * n[0], my + k * 0.6 * n[1]) for k in (1, -1))
+        if slope:      # both sides are inside: into the building is the side further from the footprint's edge
+            if fp.exterior.distance(back) > fp.exterior.distance(ahead):
+                n = (dy, -dx)
+        elif fp.contains(back) and not fp.contains(ahead):
             n = (dy, -dx)
-        t0, t1 = _front(surf, rec, walls)
+        t0, t1 = _front(surf, rec, None if slope else walls)
         mid = (mx + dx * (t0 + t1) / 2, my + dy * (t0 + t1) / 2)
         res.append({"k": len(res), "mid": mid, "d": rec["dir"], "n": n, "w": t1 - t0, "top": min(c["z1"] + DORMER_HEAD, zt),
-                    "ext": _rect(mid, rec["dir"], (t1 - t0) / 2, CUT_HALF_DEPTH)})
+                    "ext": _rect(mid, rec["dir"], (t1 - t0) / 2, CUT_HALF_DEPTH), "slope": slope, "cut": c})
     return res
+
+
+def _slope_front(out, dm, surf, level, storey):
+    """The front of a dormer in the roof slope: on the opening's line, from the roof's underside (never below the floor) up
+    to the dormer's top, with the opening cut in it."""
+    c, top, fid = dm["cut"], dm["top"], f"{storey}:dormer{dm['k']}:front"
+    for region, pl in surf.under_regions:
+        strip = dm["ext"].intersection(region)
+        if strip.is_empty:
+            continue
+        for g, z1 in ((strip.difference(c["rect"]), top), (strip.intersection(c["rect"]), c["z0"])):   # beside it; under its sill
+            _add(out, "wall", _half(g, pl, level, False), level, z1, storey, fid)
+            _add_sloped(out, "wall", _half(_half(g, pl, level, True), pl, z1, False), pl, z1, storey, fid)
+        for g, zb, zu in c["fill"]:   # what an arched opening leaves standing over its curve
+            _add_sloped(out, "wall", strip.intersection(g), zb, zu, storey, fid)
 
 
 def _dissolve(out, pick):
@@ -870,14 +907,16 @@ def _dissolve(out, pick):
         kept.append(q)
 
 
-def _dormer_parts(out, dormers, walls, surf, fp, storey):
+def _dormer_parts(out, dormers, walls, surf, fp, storey, level):
     """The two cheeks (up from the roof's underside to the dormer's top, back until the roof reaches it) and the flat roof
-    slab over front and cheeks. The front is built with the walls (`_under_roof`). -> each dormer's plan (front and cheeks),
-    where a roof of planes is left open."""
+    slab over front and cheeks. The front is built with the walls (`_under_roof`), or on the roof slope (`_slope_front`).
+    -> each dormer's plan (front and cheeks), where the roof is left open."""
     res = []
     for dm in dormers:
         (mx, my), (dx, dy), (nx, ny), top, k = dm["mid"], dm["d"], dm["n"], dm["top"], dm["k"]
-        plan = [walls.intersection(dm["ext"])]
+        if dm["slope"]:
+            _slope_front(out, dm, surf, level, storey)
+        plan = [dm["ext"] if dm["slope"] else walls.intersection(dm["ext"])]
         for sgn, side in ((-1, "l"), (1, "r")):
             off = sgn * (dm["w"] / 2 - DORMER_CHEEK / 2)
             fx, fy = mx + dx * off, my + dy * off           # the cheek's foot on the wall's centre line

@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import math
 import json
 from collections import Counter
@@ -1022,6 +1023,62 @@ def test_a_window_in_a_gable_end_needs_no_dormer(brief):
     assert any(o["id"] == "W9" for o in m.openings) and "opening without a wall: 1. KAT:W9" not in m.notes
     assert not [p for p in m.prisms if ":dormer" in p["id"]]
     assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W9" for p in m.prisms)
+
+
+def in_slope(b, rooms=None):
+    """W2 drawn 0.8 m inside the outline (its wall line is y = 12.5, the outline y = 0), in the roof slope, high in the room."""
+    w2 = next(o for o in b["storeys"][1]["openings"] if o["id"] == "W2")
+    w2.update(at=[[350, 80], [470, 80]], sill=1.9, height=0.8, **({"rooms": rooms} if rooms else {}))
+    validate(b)
+    return b
+
+
+@pytest.mark.parametrize("planes", [False, True])
+def test_a_window_drawn_in_the_roof_slope_gets_a_dormer_where_it_is_drawn(brief, planes):
+    b = attic(brief, "gable")
+    b = in_slope(with_planes(b, gable_planes(low=4.0, high=6.6)) if planes else b)
+    m = recipe.build(b)
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    assert w2["slope"] and w2["mid"][1] == pytest.approx(-3.2) and "opening without a wall: 1. KAT:W2" not in m.notes
+    ids = {p["id"] for p in m.prisms if ":dormer" in p["id"]}
+    assert ids == {f"1. KAT:dormer0:{k}" for k in ("front", "cheek_l", "cheek_r", "roof")}
+    front = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:front"]
+    for p in front:                                          # on the opening's own line, from the roof's underside up to its head
+        y0, y1 = p["polygon"].bounds[1::2]
+        assert y0 >= -3.2 - recipe.CUT_HALF_DEPTH - 1e-6 and y1 <= -3.2 + recipe.CUT_HALF_DEPTH + 1e-6
+        assert p["z1"] <= w2["z1"] + 1e-6 and p["z0"] >= 3.0 - 1e-6
+    assert max(p["z1"] for p in front) == pytest.approx(w2["z1"])
+    x, zmid = w2["mid"][0], (w2["z0"] + w2["z1"]) / 2
+    assert not solid_at(m, "wall", (x, -3.2), zmid) and solid_at(m, "wall", (x + 0.75, -3.2), zmid)   # the hole, and wall beside it
+    assert solid_at(m, "wall", (x, -3.2), w2["z0"] - 0.02)                                          # under the sill, above the roof
+    assert any(p["cls"] == "glass" and p["id"] == "1. KAT:W2" for p in m.prisms)
+    for k in ("cheek_l", "cheek_r"):                         # the cheeks run back into the slope, away from the eaves
+        c = [p for p in m.prisms if p["id"] == f"1. KAT:dormer0:{k}"]
+        assert c and all(p["polygon"].bounds[1] >= -3.2 - 1e-6 and p["polygon"].bounds[3] < 0.0 for p in c)
+    (slab,) = [p for p in m.prisms if p["id"] == "1. KAT:dormer0:roof"]
+    assert (slab["z0"], slab["z1"]) == pytest.approx((w2["z1"], w2["z1"] + recipe.DORMER_ROOF))
+    main = [p for p in m.prisms if p["cls"] == "roof" and p["id"].startswith("roof:")]
+    over = lambda pt: any(p["polygon"].contains(Point(pt)) for p in main)   # noqa: E731
+    assert over((x, -3.75)) and over((x, -4.2))              # the slope stays between the dormer and the eaves
+    assert not over((x, -3.2)) and not over((x, -2.6))       # and is open over the dormer
+
+
+def test_a_window_between_two_rooms_inside_the_outline_gets_no_dormer(brief):
+    m = recipe.build(in_slope(attic(brief, "gable"), rooms=["yatak", "banyo"]))
+    assert not [p for p in m.prisms if ":dormer" in p["id"]] and not [p for p in m.prisms if p["id"] == "1. KAT:W2"]
+    assert next(o for o in m.openings if o["id"] == "W2")["inner"]
+
+
+def test_windows_at_the_footprints_edge_build_as_before(brief):
+    """Digests of the attic builds made before windows in the roof slope got dormers (the code at the parent commit)."""
+    cases = {"gable": attic(brief, "gable"), "hip": attic(brief, "hip"),
+             "mansard": attic(brief, "mansard", **{"break": 5.6, "break_in": 0.8, "top": 7.0}),
+             "planes": with_planes(attic(brief, "gable"), gable_planes(low=4.0, high=6.6))}
+    want = {"gable": "7c594f2684995f5c", "hip": "46c2f0e30c151d36", "mansard": "a203d265abbc977e", "planes": "72a97970021e9fec"}
+    for k, b in cases.items():
+        sigs = json.loads(json.dumps([sig(p) for p in recipe.build(b).prisms], ensure_ascii=False))
+        got = hashlib.sha256(json.dumps(sigs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+        assert got == want[k], k
 
 
 def test_eaves_at_the_ceiling_leave_the_build_as_it_was(brief):
