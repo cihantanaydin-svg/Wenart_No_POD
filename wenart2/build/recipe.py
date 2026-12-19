@@ -691,7 +691,7 @@ def _roof(out, roof, fp, zb, storey, below=None, surf=None):
 
 
 def _extra(m, x, P):
-    """One extra of the brief ("extras": box, gable or lean_to, plan points in the frame the build maps with no
+    """One extra of the brief ("extras": box, gable, lean_to or hip, plan points in the frame the build maps with no
     shift) as prisms of storey "extras". A bad one is left out and a line goes to m.notes."""
     id_, kind, z0, z1 = x["id"], x["kind"], x["z0"], x["z1"]
     pts = [P(q) for q in x["outline"]]
@@ -707,8 +707,8 @@ def _extra(m, x, P):
     under = lambda px, py: z0   # the underside at a plan point, for the posts
     if kind == "box":
         _add(m.prisms, cls, poly, z0, z1, "extras", pid)
-    elif kind == "gable":
-        verts, faces = _gable(poly, ax, z0, z1)
+    elif kind in ("gable", "hip"):
+        verts, faces = (_gable if kind == "gable" else _hip)(poly, ax, z0, z1)
         m.prisms.append({"cls": cls, "polygon": None, "z0": z0, "z1": z1, "storey": "extras", "id": pid,
                          "inferred": False, "mesh": {"verts": verts, "faces": _outward(verts, faces)}})
     else:
@@ -840,6 +840,55 @@ def _gable(poly, ax, z0, z1):
     r0, r1 = mid(p[0], p[3]), mid(p[1], p[2])
     verts = [[a[0], a[1], z0] for a in p] + [[r0[0], r0[1], z1], [r1[0], r1[1], z1]]
     return verts, [[0, 1, 2, 3], [0, 1, 5, 4], [3, 2, 5, 4], [0, 3, 4], [1, 2, 5]]
+
+
+def _hip(poly, ax, z0, z1):
+    """Hip roof over the minimum rotated rectangle of `poly`, a closed mesh: eaves at z0, top at z1. `ax` points out of the
+    building; the side against it stays upright, the other three slope, each r = min(W/2, D) wide (W across the axis, D along
+    it). No axis: the short side is the axis direction and all four sides slope, r = short side / 2. The height at a plan
+    point is z0 + (z1 - z0) * min(1, distance to the sloping edges / r)."""
+    c = list(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    if len(c) < 4:
+        c = list(poly.envelope.exterior.coords)[:4]
+    e = [(c[(i + 1) % 4][0] - c[i][0], c[(i + 1) % 4][1] - c[i][1]) for i in range(2)]
+    n = [math.hypot(*d) for d in e]
+    if ax:
+        k = max((0, 1), key=lambda i: abs(e[i][0] * ax[0] + e[i][1] * ax[1]) / n[i])
+        sign = 1.0 if e[k][0] * ax[0] + e[k][1] * ax[1] >= 0 else -1.0
+    else:
+        k, sign = min((0, 1), key=lambda i: n[i]), 1.0
+    u = (sign * e[k][0] / n[k], sign * e[k][1] / n[k])
+    v = (-u[1], u[0])
+    at = lambda s, t: (c[0][0] + u[0] * s + v[0] * t, c[0][1] + u[1] * s + v[1] * t)  # noqa: E731
+    pr = [((x - c[0][0]) * u[0] + (y - c[0][1]) * u[1], (x - c[0][0]) * v[0] + (y - c[0][1]) * v[1]) for x, y in c]
+    s0, s1 = min(p[0] for p in pr), max(p[0] for p in pr)
+    t0, t1 = min(p[1] for p in pr), max(p[1] for p in pr)
+    D, W = s1 - s0, t1 - t0
+    sm, tm = (s0 + s1) / 2, (t0 + t1) / 2
+    corners = [(s0, t0), (s1, t0), (s1, t1), (s0, t1)]    # A B C Dd
+    if not ax:                                            # all four sides slope; u is the short side, so the ridge runs along t
+        r = D / 2
+        ridge = [(sm, t0 + r), (sm, t1 - r)]
+        faces = [[0, 1, 2, 3], [0, 1, 4], [2, 3, 5], [1, 2, 5, 4], [3, 0, 4, 5]]
+    else:
+        r = min(W / 2, D)
+        if W / 2 <= D:                                    # ridge from the wall outwards, a hipped end at the front
+            ridge = [(s0, tm), (s1 - r, tm)]
+            faces = [[0, 1, 2, 3], [0, 1, 5, 4], [3, 2, 5, 4], [1, 2, 5], [0, 3, 4]]
+        else:                                             # ridge along the wall, a sloped triangle at each end
+            ridge = [(s0, t0 + r), (s0, t1 - r)]
+            faces = [[0, 1, 2, 3], [1, 2, 5, 4], [0, 1, 4], [3, 2, 5], [0, 3, 5, 4]]
+    verts = [[*at(s, t), z0] for s, t in corners] + [[*at(s, t), z1] for s, t in ridge]
+    dup = {5: 4} if math.dist(ridge[0], ridge[1]) < 1e-6 else {}          # the two ridge ends are one point: a pyramid
+    cut = []
+    for f in faces:
+        f = [dup.get(i, i) for i in f]
+        f = [i for j, i in enumerate(f) if i != f[j - 1]]
+        if len(f) >= 3:
+            cut.append(f)
+    if dup:
+        verts.pop()
+    return verts, cut
 
 
 def _slab_mesh(poly, top):

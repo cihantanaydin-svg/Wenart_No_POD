@@ -52,6 +52,19 @@ def test_porch_lean_to_stands_out_with_posts_at_the_front(tmp_path):
     assert sorted(round(p[0]) for p in e["posts"]) == [OX + 410, OX + 490]
 
 
+def test_a_hip_is_placed_like_a_lean_to_and_the_schema_takes_it(tmp_path):
+    import jsonschema
+    from wenart2.check.merge import SCHEMA
+    (h,), notes = one(tmp_path, kind="hip", out=2.0, posts=2, levels=[2.4, 3.0])
+    (l,), _ = one(tmp_path, kind="lean_to", out=2.0, posts=2, levels=[2.4, 3.0])
+    assert notes == [] and {k: v for k, v in h.items() if k != "kind"} == {k: v for k, v in l.items() if k != "kind"}
+    assert h["kind"] == "hip" and h["cls"] == "roof" and h["axis"] == [0.0, -1.0]
+    assert one(tmp_path, kind="hip")[0][0]["outline"] == one(tmp_path, kind="lean_to")[0][0]["outline"]   # the same default `back`
+    sub = {"$defs": SCHEMA["$defs"], "$ref": "#/$defs/extra"}
+    assert list(jsonschema.Draft202012Validator(sub).iter_errors(h)) == []
+    assert list(jsonschema.Draft202012Validator(sub).iter_errors({**h, "kind": "dome"}))
+
+
 def test_one_post_is_the_corner_far_from_the_middle(tmp_path):
     (e,), _ = one(tmp_path, kind="lean_to", out=2.0, posts=1, x=[sx(1), sx(3)])    # building middle is at along 5 m
     assert [round(p[0]) for p in e["posts"]] == [OX + 110]

@@ -46,6 +46,11 @@ def run(ingest_dir, read_dir, out_dir):
             notes["extras"] = extra_notes
         if found:
             brief["extras"] = found
+        fixed, fix_notes = struct.apply_extras(brief, read_dir)     # the inspector's fixes to those extras
+        structure.update(fixed)
+        if fix_notes:
+            notes["structure"] = notes.get("structure", []) + fix_notes
+        if found:
             errors += [f"extras: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
         pieces, furn_notes = furn.convert(brief, read_dir)
         if furn_notes:

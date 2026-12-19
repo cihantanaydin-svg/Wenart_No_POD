@@ -74,10 +74,29 @@ def _without(brief, fix_id, before, others):
         del b["roof"]                                           # the fix made the roof: without it there is none
     if "storey" in before and before["storey"] not in others["storey"]:
         next(s for s in b["storeys"] if s["name"] == before["storey"])["height"] = before["height"]
+    if "extra" in before:
+        x = next((e for e in b.get("extras") or [] if e["id"] == before["extra"]), None)
+        for k, v in before["values"].items():
+            if x is not None and not any(o["extra"] == before["extra"] and k in o["values"] for o in others.get("extra", [])):
+                x[k] = v
     return b
 
 
+def _state(brief, fixes, before, removed):
+    """The brief with the fixes of `removed` (ids) taken back, last applied first; a field a fix that stays also sets is kept."""
+    live = [before[x["id"]] for x in fixes if x["id"] not in removed]
+    others = {"roof": [b["roof"] for b in live if "roof" in b], "storey": [b["storey"] for b in live if "storey" in b],
+              "extra": [b for b in live if "extra" in b]}
+    for x in reversed(fixes):
+        if x["id"] in removed:
+            brief = _without(brief, x["id"], before[x["id"]], others)
+    return brief
+
+
 def gate(check_dir, ingest_dir, read_dir) -> dict:
+    """Backward elimination: every fix not kept by the judges is measured against the model with the fixes still in; if some are
+    dropped, only the one that loses most goes, and the rest are measured again without it, until none is dropped. A fix's verdict
+    is the one of the last round it was measured in."""
     from wenart2.build import recipe          # looked up per call
     brief, check = _load(Path(check_dir) / "brief.json"), _load(Path(check_dir) / "check.json")
     read = Path(read_dir)
@@ -86,21 +105,24 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
     before = check.get("structure") or {}
     fixes = [x for x in data.get("fixes", []) if x.get("id") in before and not x.get("dropped")]
     sides = Sides(brief, check, ingest_dir)
-    with_all = None
-    res = {}
+    res = {x["id"]: {"verdict": "kept", "why": "by the judges"} for x in fixes if x.get("judged") == "kept"}   # two blind judges: their word stands over the outline measure
+    removed = set()
+    while True:
+        todo = [x["id"] for x in fixes if x.get("judged") != "kept" and x["id"] not in removed]
+        if not todo:
+            break
+        with_all = sides.scores(recipe.build(_state(brief, fixes, before, removed)))
+        worst = None
+        for fid in todo:
+            res[fid] = row = compare(with_all, sides.scores(recipe.build(_state(brief, fixes, before, removed | {fid}))))
+            if row["verdict"] == "dropped" and (worst is None or row["iou_without"] - row["iou_with"] > worst[0]):
+                worst = (row["iou_without"] - row["iou_with"], fid)
+        if worst is None:
+            break
+        removed.add(worst[1])
     for x in fixes:
-        fid = x["id"]
-        if x.get("judged") == "kept":              # two blind judges took the model with this fix: their word stands over the outline measure
-            res[fid] = {"verdict": "kept", "why": "by the judges"}
-            print(f"{fid} ({x.get('what')}): kept (by the judges)")
-            continue
-        rest = [before[y["id"]] for y in fixes if y is not x]
-        others = {"roof": [b["roof"] for b in rest if "roof" in b], "storey": [b["storey"] for b in rest if "storey" in b]}
-        if with_all is None:
-            with_all = sides.scores(recipe.build(brief))
-        row = compare(with_all, sides.scores(recipe.build(_without(brief, fid, before[fid], others))))
-        res[fid] = row
-        print(f"{fid} ({x.get('what')}): {row['verdict']}"
+        row = res[x["id"]]
+        print(f"{x['id']} ({x.get('what')}): {row['verdict']}"
               + (f", iou {row['iou_with']} with, {row['iou_without']} without" if "iou_with" in row else "")
               + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
     for it in data.get("fixes", []):

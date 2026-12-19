@@ -6,7 +6,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 from shapely import wkt
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from wenart2.build import recipe
@@ -624,6 +624,80 @@ def test_a_gable_without_an_axis_runs_along_the_longer_side_and_an_axis_can_turn
     assert sorted(q[0] for q in turned["verts"] if q[2] == 6.0) == pytest.approx([-1.0, -1.0])
     assert sorted(q[1] for q in turned["verts"] if q[2] == 6.0) == pytest.approx([-2.0, 0.0])
     assert_closed_solid(turned)
+
+
+def hip_height(mesh, x, y):
+    """the roof's height at a plan point: the highest face looking up that covers it"""
+    best = None
+    for f in mesh["faces"]:
+        p = [mesh["verts"][i] for i in f]
+        n = [0.0, 0.0, 0.0]
+        for i in range(len(p)):
+            q, r = p[i], p[(i + 1) % len(p)]
+            n[0] += (q[1] - r[1]) * (q[2] + r[2])
+            n[1] += (q[2] - r[2]) * (q[0] + r[0])
+            n[2] += (q[0] - r[0]) * (q[1] + r[1])
+        if n[2] <= 1e-9:                     # only faces that look up
+            continue
+        z = p[0][2] - (n[0] * (x - p[0][0]) + n[1] * (y - p[0][1])) / n[2]
+        if Polygon([(q[0], q[1]) for q in p]).buffer(1e-9).covers(Point(x, y)):
+            best = z if best is None else max(best, z)
+    return best
+
+
+def test_a_hip_with_a_long_depth_runs_its_ridge_from_the_wall_and_stops_short_of_the_front(brief):
+    m = recipe.build(with_extras(brief, {"id": "h", "kind": "hip", "axis": [1, 0]}))   # 4 m out along x, 2 m across: W/2 = 1 <= D
+    (p,) = extra_prisms(m, "h")
+    v = p["mesh"]["verts"]
+    assert (p["cls"], p["storey"], p["z0"], p["z1"]) == ("roof", "extras", 4.0, 6.0)
+    assert sorted(q[2] for q in v) == [4.0] * 4 + [6.0] * 2
+    assert sorted((q[0], q[1]) for q in v if q[2] == 6.0) == pytest.approx([(-3.0, -1.0), (0.0, -1.0)])   # ends 1 m = W/2 short of the front at x = 1
+    mesh = p["mesh"]
+    assert_closed_solid(mesh)
+    assert hip_height(mesh, 1.0, -1.0) == pytest.approx(4.0)                                # the front edge is at the eaves
+    assert hip_height(mesh, -1.0, -2.0) == pytest.approx(4.0) and hip_height(mesh, -1.0, 0.0) == pytest.approx(4.0)   # both ends
+    assert hip_height(mesh, -2.0, -1.0) == pytest.approx(6.0)                               # on the ridge
+    assert hip_height(mesh, 0.5, -1.0) == pytest.approx(5.0)                                # half way up the hipped front
+    assert hip_height(mesh, -3.0, -1.5) == pytest.approx(5.0)                               # the upright back still rises
+    assert max(q[2] for q in v if q[0] == -3.0) == 6.0 and all(q[2] == 4.0 for q in v if q[0] == 1.0)   # back face upright, front low
+
+
+def test_a_hip_with_a_short_depth_has_its_ridge_along_the_wall_and_a_triangle_at_each_end(brief):
+    b = with_extras(brief, {"id": "h", "kind": "hip", "axis": [0, 1], "outline": rect(200, 200, 600, 300)})   # 1 m out along y, 4 m across: r = D = 1
+    (p,) = extra_prisms(recipe.build(b), "h")
+    v, mesh = p["mesh"]["verts"], p["mesh"]
+    assert sorted(q[2] for q in v) == [4.0] * 4 + [6.0] * 2
+    assert sorted((q[0], q[1]) for q in v if q[2] == 6.0) == pytest.approx([(-2.0, -2.0), (0.0, -2.0)])   # the wall is y = 200 cm; length W - 2D = 2 m
+    assert_closed_solid(mesh)
+    assert hip_height(mesh, -1.0, -1.0) == pytest.approx(4.0)                              # front edge
+    assert hip_height(mesh, -3.0, -1.5) == pytest.approx(4.0) and hip_height(mesh, 1.0, -1.5) == pytest.approx(4.0)   # both ends
+    assert hip_height(mesh, -1.0, -1.5) == pytest.approx(5.0)                              # half way up the front slope
+    assert hip_height(mesh, -2.5, -2.0) == pytest.approx(5.0)                              # on the back edge, half way up an end
+
+
+def test_a_hip_with_W_over_2_equal_D_is_a_half_pyramid_and_without_an_axis_all_four_sides_slope(brief):
+    (p,) = extra_prisms(recipe.build(with_extras(brief, {"id": "h", "kind": "hip", "axis": [0, 1]})), "h")   # 4 m across, 2 m out: W/2 = D
+    assert len(p["mesh"]["verts"]) == 5 and sorted(q[2] for q in p["mesh"]["verts"]).count(6.0) == 1
+    assert [q for q in p["mesh"]["verts"] if q[2] == 6.0][0][:2] == pytest.approx([-1.0, -2.0])   # the top is on the wall, in the middle
+    assert_closed_solid(p["mesh"])
+    (n,) = extra_prisms(recipe.build(with_extras(brief, {"id": "h", "kind": "hip"})), "h")        # 4 m by 2 m, no axis
+    v, mesh = n["mesh"]["verts"], n["mesh"]
+    assert sorted((q[0], q[1]) for q in v if q[2] == 6.0) == pytest.approx([(-2.0, -1.0), (0.0, -1.0)])   # ridge along the long side, r = 1
+    assert_closed_solid(mesh)
+    for x, y in ((-3.0, -1.0), (1.0, -1.0), (-1.0, -2.0), (-1.0, 0.0)):
+        assert hip_height(mesh, x, y) == pytest.approx(4.0)                                # all four edges at the eaves
+    assert hip_height(mesh, -1.0, -1.0) == pytest.approx(6.0)
+    (sqn,) = extra_prisms(recipe.build(with_extras(brief, {"id": "h", "kind": "hip", "outline": rect(200, 200, 400, 400)})), "h")
+    assert len(sqn["mesh"]["verts"]) == 5 and max(q[2] for q in sqn["mesh"]["verts"]) == 6.0   # a square: a pyramid
+    assert_closed_solid(sqn["mesh"])
+
+
+def test_a_hip_takes_posts_and_follows_a_turned_axis(brief):
+    b = with_extras(brief, {"id": "h", "kind": "hip", "axis": [-1, 0], "posts": [[250, 300]]})   # points to -x: the wall is at x = 600 cm
+    (p,) = extra_prisms(recipe.build(b), "h")
+    assert sorted((q[0], q[1]) for q in p["mesh"]["verts"] if q[2] == 6.0) == pytest.approx([(-2.0, -1.0), (1.0, -1.0)])
+    (post,) = (q for q in recipe.build(b).prisms if q["id"] == "extra:h:post0")
+    assert post["z1"] == 4.0
 
 
 def test_a_lean_to_falls_along_its_axis(brief):
