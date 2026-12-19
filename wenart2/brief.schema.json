@@ -47,6 +47,12 @@
       "items": {
         "$ref": "#/$defs/extra"
       }
+    },
+    "furniture": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/furniture"
+      }
     }
   },
   "$defs": {
@@ -821,6 +827,80 @@
         "sheet": {
           "type": "string",
           "description": "the elevation sheet it was read from"
+        },
+        "ev": {
+          "$ref": "#/$defs/ev"
+        },
+        "conf": {
+          "type": "number"
+        },
+        "by": {
+          "type": "string"
+        }
+      }
+    },
+    "furniture": {
+      "type": "object",
+      "description": "one piece of furniture the plan draws in a room: its footprint is a drawn entity of the plan sheet (code), what it is comes from the reader (read/furniture.json). The build makes a plain solid of it so that the painter keeps its place and size",
+      "required": [
+        "id",
+        "storey",
+        "room",
+        "kind",
+        "outline"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "storey": {
+          "type": "string",
+          "description": "the storey's name"
+        },
+        "room": {
+          "type": "string",
+          "description": "the room's id in that storey"
+        },
+        "kind": {
+          "enum": [
+            "sofa",
+            "armchair",
+            "chair",
+            "stool",
+            "table",
+            "coffee_table",
+            "bed",
+            "wardrobe",
+            "cabinet",
+            "tv_unit",
+            "counter",
+            "plant",
+            "rug",
+            "other"
+          ]
+        },
+        "outline": {
+          "$ref": "#/$defs/ring",
+          "description": "its footprint in the plan sheet's drawing units, the frame of its room's outline"
+        },
+        "round": {
+          "type": "boolean",
+          "description": "a round piece (a round table, a pot): the build makes the circle inside the outline"
+        },
+        "back": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "a unit vector in the plan frame from the piece's middle to its back: a sofa's or a chair's backrest, a bed's head, the wall side of a cabinet"
+        },
+        "seats": {
+          "type": "integer"
+        },
+        "what": {
+          "type": "string"
         },
         "ev": {
           "$ref": "#/$defs/ev"
