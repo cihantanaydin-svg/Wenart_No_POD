@@ -5,7 +5,11 @@ Per exterior view: drawn.png and lines_drawn.png (the elevations' own lines in p
 python -m wenart2.inspect job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <extras.json>]
 The inspector's job file (what the elevations show beyond the model; answer: extras.json).
 python -m wenart2.inspect gate <check dir> <ingest dir> <read dir>
-Keep an extra only when the model built with it is closer to the drawing on its sheet; writes extras_gate.json."""
+Keep an extra only when the model built with it is closer to the drawing on its sheet; writes extras_gate.json.
+python -m wenart2.inspect pick-job <build dir> <check dir> <ingest dir> --rooms DIR --kind exterior|interior --tag TAG --out <job.md> --answer <pick.json>
+The inspector's job: which painted seed of each view to keep (paint.views --keep-seeds writes them).
+python -m wenart2.inspect pick-apply <build dir> <answer.json> --tag TAG
+Copy each picked seed over views/<id>/render_<tag>.png and note the pick in render_<tag>.json."""
 import argparse
 import sys
 
@@ -32,7 +36,29 @@ def main(argv=None):
     g = sub.add_parser("gate", help="drop the extras that do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         g.add_argument(n)
+    pj = sub.add_parser("pick-job", help="the inspector's job: which painted seed of each view to keep")
+    for n in ("build_dir", "check_dir", "ingest_dir"):
+        pj.add_argument(n)
+    pj.add_argument("--rooms", required=True, help="the room cards folder (read/rooms: <view id>.png)")
+    pj.add_argument("--kind", required=True, choices=("exterior", "interior"))
+    pj.add_argument("--tag", default="")
+    pj.add_argument("--out", required=True)
+    pj.add_argument("--answer", required=True)
+    pa = sub.add_parser("pick-apply", help="copy the picked seeds over render_<tag>.png")
+    pa.add_argument("build_dir")
+    pa.add_argument("answer")
+    pa.add_argument("--tag", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "pick-job":
+        from wenart2.inspect import pick
+        out = pick.write_job(a.build_dir, a.check_dir, a.ingest_dir, a.rooms, a.kind, a.out, a.answer, a.tag)
+        print(f"wrote {out.resolve()}" if out else "no view has two candidates: no job")
+        return 0
+    if a.cmd == "pick-apply":
+        from wenart2.inspect import pick
+        for note in pick.apply(a.build_dir, a.answer, a.tag):
+            print(note)
+        return 0
     if a.cmd == "job":
         from pathlib import Path
         from wenart2.inspect import extras
