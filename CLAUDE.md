@@ -245,7 +245,7 @@ it; the dormer takes the window's form, as wide as it, a gable over a pointed wi
 the apex), a flat lid without overhang over a level head; an opening's `rooms` say whether it is between rooms, the distance from
 the edge only when they do not. A roof tower stands for a box an elevation gave, never for a part a floor plan gave: columns
 under a lift core stay. A void the plans keep and a section or elevation draws roofed is kept (the plans win), marked `denied_by`
-by the gate, asked as a need and noted on the scoreboard. The floor over a stair that rises to the next storey is open over its outline (the stairwell), inside the outer walls, whether or not that plan draws a room there; the plan cut draws a line at every step and the storey's own flight above the cut light. Rule for the orchestrator: on an unseen set never add a hint to a job;
+by the gate, asked as a need and noted on the scoreboard. The floor over a stair that rises to the next storey is open over its outline (the stairwell), inside the outer walls, whether or not that plan draws a room there; the plan cut draws a line at every step and the storey's own flight above the cut light. A stair's outline and the stairwell over a stair from below are open space, never wall fill, and a stair a plan draws where it arrives (it climbs from the floor below to this one, over that storey's stair) is built once, below. Rule for the orchestrator: on an unseen set never add a hint to a job;
 a place where a person had to step in is a fault of the system to fix for every set.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
