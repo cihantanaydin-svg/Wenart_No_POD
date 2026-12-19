@@ -28,6 +28,8 @@ for some kinds `name`, and `set` with only the fields that change:
 - `"what": "storey"`, `name` as the job file gives it: `level` (the floor's top, metres against 0.00), `height` (from
   that level to the next floor's top; for the top storey to the top of its walls).
 - `"what": "roof"` (a roof of one form): `eaves`, `top`, `pitch` (degrees), `overhang`, `parapet`, `form`, `ridge`.
+  A mansard (a steep lower slope that turns into a shallow upper one) also has `break` (the level of the line where
+  the slope turns) and `break_in` (how far that line lies inside the eaves edge, measured level, in metres).
 - `"what": "plane"`, `name` the plane's id: `low` (the level of its lowest edge, at the top of the roof's surface),
   `high` (its highest edge), `pitch` (degrees). A section cuts a plane along or across its fall: say in `ev` which.
 - `"what": "flat"`, `name` its id: `level` (a tower's or flat roof's top; a terrace's floor).

@@ -25,6 +25,8 @@ Write a fix only where the drawing clearly differs from the model by 0.15 m or m
     long slope, the left and right sheets show the ends), `y` when it is the other way round;
   - `overhang`: how far the eaves reach past the wall face, in metres, as the elevations draw it;
   - `parapet`: the height of the parapet of a flat or terrace roof above its deck.
+  - `break` and `break_in`, for a `mansard`: the level of the line where the steep lower slope turns into the shallow
+    upper one, and how far that line lies inside the eaves edge (measured level, in metres).
 - `"what": "storey"` with the storey's `name` as the job file gives it and `set: {"height": metres}`: only for the
   top storey (or a penthouse), when its walls end higher or lower than the model's. The height runs from the storey's
   level to the top of its walls.
