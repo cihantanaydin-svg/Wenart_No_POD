@@ -235,8 +235,10 @@ def interior_cameras(model: Model, spec: str, res=None) -> list[dict]:
 
     corners = list(g.exterior.coords)[:-1]
     scored = []
-    steps = [Polygon(q["ext"]).buffer(STAIR_CLEAR) for q in getattr(model, "prisms", [])   # no camera on or in a flight of stairs
-             if q.get("cls") == "stair" and q.get("ext") and q["z1"] > room["z"] and q["z0"] < room["z"] + room["height"]]
+    steps = [(q["polygon"] if q.get("polygon") is not None else Polygon(q["ext"])).buffer(STAIR_CLEAR)   # no camera on or in a flight of stairs
+             for q in getattr(model, "prisms", [])                      # (a model's prisms carry `polygon`; prisms.json carries `ext`)
+             if q.get("cls") == "stair" and (q.get("polygon") is not None or q.get("ext"))
+             and q["z1"] > room["z"] and q["z0"] < room["z"] + room["height"]]
     spots = [c for c in _candidates(g) if not any(st.contains(Point(c)) for st in steps)]
     pieces = [f for f in getattr(model, "furniture", []) if f["storey"] == room["storey"] and f["top"] - room["z"] > FURN_FLAT]
     spots = [c for c in spots if not any(f["polygon"].buffer(FURN_CLEAR).contains(Point(c)) for f in pieces)] or spots

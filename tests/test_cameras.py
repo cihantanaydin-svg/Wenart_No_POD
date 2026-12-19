@@ -282,6 +282,9 @@ def test_no_interior_camera_stands_on_a_stair(model):
     steps = box(x - 0.6, y - 0.6, x + 0.6, y + 0.6)
     cams = cameras.interior_cameras(m, "salon")
     assert cams and all(not steps.contains(Point(c["position"][:2])) for c in cams)
+    built = copy.copy(model)                                   # a built model's prisms carry `polygon`, not `ext`
+    built.prisms = list(model.prisms) + [{"cls": "stair", "z0": r["z"], "z1": r["z"] + 1.0, "polygon": steps}]
+    assert all(not steps.contains(Point(c["position"][:2])) for c in cameras.interior_cameras(built, "salon"))
     above = copy.copy(model)                                   # a stair of another storey does not matter
     above.prisms = list(model.prisms) + [{**m.prisms[-1], "z0": r["z"] + r["height"] + 0.5, "z1": r["z"] + r["height"] + 1.5}]
     assert cameras.interior_cameras(above, "salon")[0]["position"] == first["position"]
