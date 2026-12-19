@@ -387,3 +387,20 @@ def test_lines_on_a_roof_like_extra_stay(tmp_path, built):
     root2, _ = setup(tmp_path / "b", (built[0], built[1], added), cam, lines, boxes=boxes)
     b = run(root2)["views"]["ext_a"]
     assert b["drawn"] > a["drawn"] + 10 and b["sheets"]["e1"]["dropped"]["roof"] < a["sheets"]["e1"]["dropped"]["roof"]
+
+
+def test_hatch_on_the_slope_of_an_extra_goes_like_hatch_on_the_roof(tmp_path, built):
+    """A wing's own roof is an extra with slopes: the tiles drawn on a slope are hatch there too, only upright faces keep their lines."""
+    cam = camera(SOUTH_EAST)
+    x0, y0, _, x1, y1, _ = box_of(built[2])
+    boxes = [(x0, y0, 0.0, x1, y1, 5.5)]
+    lines = np.vstack([drawn_segments(), hatch(2.0, 8.0, 3.7, 4.4, 0.35)])
+    verts = [[x0, y0, 3.5], [x1, y0, 3.5], [x1, y1, 3.5], [x0, y1, 3.5], [(x0 + x1) / 2, (y0 + y1) / 2, 5.5]]   # a pyramid: slopes to all sides
+    hip = {"cls": "roof", "z0": 3.5, "z1": 5.5, "storey": "K", "id": "roof:test", "inferred": False,
+           "mesh": {"verts": verts, "faces": [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [3, 2, 1, 0]]}}
+    root, _ = setup(tmp_path, (built[0], built[1], built[2] + [hip]), cam, lines, boxes=boxes)
+    a = run(root)["views"]["ext_a"]
+    root2, _ = setup(tmp_path / "b", (built[0], built[1], built[2] + [dict(hip, id="extra:x1")]), cam, lines, boxes=boxes)
+    b = run(root2)["views"]["ext_a"]
+    assert a["sheets"]["e1"]["dropped"]["roof"] > 0
+    assert b["sheets"]["e1"]["dropped"]["roof"] == a["sheets"]["e1"]["dropped"]["roof"] and b["drawn"] == a["drawn"]

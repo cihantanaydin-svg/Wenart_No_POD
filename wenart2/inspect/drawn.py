@@ -39,6 +39,7 @@ HIDE_M, HIDE_REL = 0.25, 0.005   # hidden when this much (plus a share of the de
 NEAR_M = 0.3          # nearer than this to the lens: behind the camera
 STROKE_PX = 2
 EAVES_TOL_M = 0.04    # a piece must be this much above the eaves line to count as roof
+SLOPE = (0.1, 12.0)   # a face is a slope when its depth changes this much with height (metres a metre); more is a step between faces
 CELL_PX, INK_MAX = 32, 0.6    # a cell of the drawn layer with more ink than this share is thinned
 RAIL_GAP_M = 0.3      # gaps this wide between a railing's bars are closed in the square-on depth
 RICH = 0.2            # a cell where the drawing has this share of ink is drawn in detail (balusters, glazing bars): there the
@@ -82,11 +83,16 @@ class Side:
         r = el.render_model(prisms, m, fr)
         self.zbuf, self.cls = close_railings(r["depth"], r["cls"], r["classes"])
         self.roof = r["classes"].index("roof") if "roof" in r["classes"] else -1
-        # an extra (a cross gable, a porch roof, a chimney) is there because the elevation draws it: its faces keep the
-        # drawing's lines even when they are roof-like, so for the hatch rule they count as wall
+        # an extra (a cross gable, a porch roof, a chimney) is there because the elevation draws it: its upright faces keep
+        # the drawing's lines even when they are roof-like, so for the hatch rule they count as wall. Its slopes stay roof:
+        # the tiles drawn on a wing's roof are hatch like the tiles on the main roof (painted, they came out as fins)
         extra = [i for i, q in enumerate(prisms) if str(q.get("id", "")).startswith("extra:")]
         if extra and "wall" in r["classes"]:
-            self.cls = np.where(np.isin(r["ids"], extra) & (self.cls == self.roof), r["classes"].index("wall"), self.cls)
+            d = self.zbuf.astype(float)
+            with np.errstate(invalid="ignore"):
+                up, down = np.abs(np.diff(d, axis=0, prepend=d[:1])) * PPM, np.abs(np.diff(d, axis=0, append=d[-1:])) * PPM
+                slope = ((up > SLOPE[0]) & (up < SLOPE[1])) | ((down > SLOPE[0]) & (down < SLOPE[1]))
+            self.cls = np.where(np.isin(r["ids"], extra) & (self.cls == self.roof) & ~slope, r["classes"].index("wall"), self.cls)
         self.panes = [r["classes"].index(c) for c in ("glass", "door") if c in r["classes"]]
         self.eaves_row = self._eaves(self.cls)
         mask = r["mask"] & np.isfinite(self.zbuf)
