@@ -14,7 +14,7 @@ texts and the user's truth files. A blank cell means there is nothing to count y
 | real26 | 48 of 51 | 49 of 51 (+2 where the text disagrees with the drawing's dimensions) | 4 of 6 | 26 of 30 |  | 95%; 98%, 4%, 0.18 m (2 of 2 sides) | 87% (2 of 2 sections); floors 12 of 12 | 3 of 4 | 3.88 | 93 |
 | real17 | 55 of 55 | 55 of 55 | 6 of 6 | 58 of 59 | 0 of 0 (9 untestable) | 97%; 100%, 2%, 0.23 m (3 of 3 sides) | 98% (2 of 2 sections); floors 12 of 12 | 3 of 4 | 2.65 | 59 |
 | real15 | 28 of 30 | 28 of 30 (+1 where the text disagrees with the drawing's dimensions) | 2 of 2 | 41 of 44 | 2 of 3 (2 untestable) | 92%; 97%, 6%, 0.62 m (4 of 4 sides) | 92% (4 of 4 sections); floors 8 of 8 | 2 of 4 | 4.30 | 106 |
-| real07 | 12 of 17 | 12 of 17 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 22 of 22 | 4 of 6 (12 untestable) | 85%; 87%, 3%, 0.4 m (4 of 4 sides) | 87% (2 of 2 sections) | 1 of 4 | 3.57 | 84 |
+| real07 | 12 of 17 | 12 of 17 (+4 where the text disagrees with the drawing's dimensions) | no level marks | 22 of 22 | 4 of 6 (12 untestable) | 85%; 87%, 3%, 0.4 m (4 of 4 sides) | 88% (2 of 2 sections) | 1 of 4 | 3.57 | 84 |
 
 real13: v1 corrections failed none; untestable C0072, C0074, C0077, C0082.
 

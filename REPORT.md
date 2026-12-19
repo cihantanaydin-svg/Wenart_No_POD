@@ -28,7 +28,7 @@ makes the model worse is dropped. Every project with sections had two looks, som
 | real15 | 92 % (4) | 92 % | 8 of 8 | 92 % | 16 (1) |
 | real13 | 84 % (2 of 4 usable) | 92 % (4 of 4) | 28 of 32 | 95 % | 4 (1) |
 | real26 | 87 % (2) | 87 % | 12 of 12 | 95 % | 11 (4) |
-| real07 | 87 % (2) | 87 % | no marks | 85 % | 8 (9) |
+| real07 | 87 % (2) | 88 % | no marks | 85 % | 8 (9) |
 
 Read the table with care. The outline number only sees the silhouette of each cut. Most of what changed lies inside
 the silhouette, so the number moves little while the cut itself comes much closer to the drawing: look at the sheets.
@@ -55,7 +55,8 @@ What the cuts showed, and what the build does now:
 - Window and door heights read off the sections: 22 fixes in six projects (a fix on a typical floor's plan covers every
   storey that uses that plan).
 - Two solids in one place render black in clay: solids of one kind are now joined before rendering, and the ground is
-  cut under a terrace slab.
+  cut under a terrace slab. A roof part that starts just above its storey's walls (real07's wing roof) no longer floats
+  over a dark slot: the walls rise to it.
 
 What is still not the drawing (from the inspectors' notes, the most visible first):
 
@@ -73,7 +74,7 @@ What is still not the drawing (from the inspectors' notes, the most visible firs
   boxes, cornices and beams under slabs are not built; outer walls are one layer, so the drawn outer face is often 0.1
   to 0.3 m outside the model's; dormers are flat-topped where the drawings draw small gables.
 
-The checks I ran: 662 tests pass. Every change to the build was measured on all eight projects before it was kept; none
+The checks I ran: 665 tests pass. Every change to the build was measured on all eight projects before it was kept; none
 made a project's summed outline match worse by more than 0.002.
 
 ## Where it stands
