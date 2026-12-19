@@ -16,14 +16,21 @@ Where to look, in this order:
    and the level marks beside it.
 3. The elevations (GÖRÜNÜŞ): the ground line under each front, with its level marks. A front whose ground line runs
    lower at one end is a slope along that front.
-When sources disagree, the site plan wins over the sections, the sections over the elevations. Say so in `ev`.
+4. The plans of the lowest storeys, when nothing above gives a side's ground: a storey whose rooms open to the outside
+   through doors or floor-to-ceiling glazing, with a garden, paving, a pool or trees drawn outside them, has the ground
+   on that side at its own floor level. So a basement with a glazed living room onto a garden is a full storey on that
+   side, and the entrance door's storey gives the ground on the entrance side. Give such points with `conf` at most
+   0.5 and say "inferred from the plan" in `ev.text`, with what is drawn outside.
+When sources disagree, the site plan wins over the sections, the sections over the elevations, all of them over the
+plans. Say so in `ev`.
 
 Give each point on the plan sheet the job file names (`sheet`), in that sheet's drawing units (`at`), just outside the
 outer wall (about half a metre). Find the place on that plan: the corner of the outer wall the site plan's spot level
 stands at, or the side of the building a section's or an elevation's ground line belongs to. A slope along a front
 from a section or an elevation: one point at each end of that front.
 
-A flat site is a good answer: one point, or four equal ones at the corners. Do not make a slope up.
+A flat site is a good answer: one point, or four equal ones at the corners. Do not make a slope up: a side with no
+drawn ground and no room opening onto it gets no point.
 
 Answer, one JSON object:
 
