@@ -15,6 +15,7 @@ from wenart2.build.recipe import plane_levels as _levels
 FLAT_KINDS = ("tower", "flat_roof", "terrace")
 COVER_MIN = 0.5        # the planes and flats cover at least this share of the storey's footprint, else they are not over the building
 REPLACE_MIN = 0.6      # an extra this much inside the planes (or a tower) is the same part drawn twice: the extra goes
+DORMER_ALONG = 0.7     # a gable or hip part whose ridge runs this much along the fall of the plane under it (cosine) is a dormer on it
 UNLEVELLED_OVER = 0.5  # a plane with neither low nor high is kept only when this share of it lies over the storey's footprint
 LEVEL_PAD = 0.5        # m: how far a plane's level range is grown when it is compared with an extra's
 
@@ -190,6 +191,17 @@ def convert(brief, read_dir) -> list[str]:
     return notes + [f"roof planes: {len(planes)} planes and {len(flats)} flats on storey {storey} ({cover:.0%} of its footprint)"]
 
 
+def _dormer(x, poly, falls) -> bool:
+    """Is this gable or hip part a dormer standing on a plane? Its ridge (`axis`) then runs along that plane's fall; a part the
+    planes stand for (a cross gable read again as two planes) has its planes falling to both sides, across its ridge."""
+    ax = x.get("axis")
+    if x["kind"] not in ("gable", "hip") or not ax or math.hypot(*ax) < 1e-9 or not falls:
+        return False
+    g, f = max(falls, key=lambda gf: gf[0].intersection(poly).area)
+    n = math.hypot(*f)
+    return n > 1e-9 and g.intersection(poly).area > 0 and abs(ax[0] * f[0] + ax[1] * f[1]) / (math.hypot(*ax) * n) >= DORMER_ALONG
+
+
 def replace_extras(brief) -> tuple[list[dict], list[str]]:
     """Takes out of brief["extras"] every extra the roof's planes or towers now stand for; returns (the extras taken, notes).
     A roof-class extra goes when REPLACE_MIN of its footprint lies in the planes whose level range (LEVEL_PAD grown) meets its
@@ -203,6 +215,7 @@ def replace_extras(brief) -> tuple[list[dict], list[str]]:
     moved = lambda ring: Polygon([(q[0] + dx, q[1] + dy) for q in ring]).buffer(0)   # noqa: E731
     ceil, u = ceiling(brief), float(brief["unit_m"])
     planes = [(moved(p["outline"]), *plane_levels(p, roof, ceil, u)[:2]) for p in roof.get("planes") or []]
+    falls = [(moved(p["outline"]), p["fall"]) for p in roof.get("planes") or []]
     towers = [(moved(t["outline"]), t["level"]) for t in roof.get("flats") or [] if t["kind"] == "tower"]
     gone, keep, notes = [], [], []
     for x in extras:
@@ -213,7 +226,10 @@ def replace_extras(brief) -> tuple[list[dict], list[str]]:
         else:
             over = [g for g, lv in towers if x["kind"] == "box" and lv >= x["z1"] - LEVEL_PAD]
         share = unary_union(over).intersection(poly).area / poly.area if over and poly.area > 0 else 0.0
-        if share >= REPLACE_MIN:
+        if share >= REPLACE_MIN and _dormer(x, poly, falls):
+            keep.append(x)
+            notes.append(f"extra {x['id']}: its ridge runs along the fall of the plane under it: a dormer on the roof, kept")
+        elif share >= REPLACE_MIN:
             gone.append(x)
             notes.append(f"extra {x['id']}: replaced by the roof plan's planes")
         else:

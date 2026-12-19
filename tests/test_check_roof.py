@@ -142,7 +142,7 @@ def extra(xid, kind, outline, z0, z1, **k):
 
 def test_extras_the_planes_draw_again_are_replaced_and_others_stay(tmp_path, brief):
     tower = {"id": "t1", "kind": "tower", "outline": [[100, 100], [300, 100], [300, 300], [100, 300]], "level": 9.2, "ev": EV}
-    brief["extras"] = [extra("x1", "gable", [[100, -40], [300, -40], [300, 0], [100, 0]], 5.8, 6.6, axis=[0, 1]),  # porch roof in the plane
+    brief["extras"] = [extra("x1", "gable", [[100, -40], [300, -40], [300, 0], [100, 0]], 5.8, 6.6, axis=[1, 0]),  # a roof in the plane, ridge across its fall
                        extra("x2", "box", [[600, 500], [650, 500], [650, 550], [600, 550]], 6.5, 9.0),          # a chimney
                        extra("x3", "lean_to", [[100, -45], [300, -45], [300, -5], [100, -5]], 2.8, 3.4, axis=[0, -1]),  # far lower
                        extra("x4", "box", [[110, 110], [290, 110], [290, 290], [110, 290]], 6.0, 9.0,
@@ -156,7 +156,7 @@ def test_extras_the_planes_draw_again_are_replaced_and_others_stay(tmp_path, bri
 
 
 def test_extras_stay_when_no_plane_covers_them_and_a_fix_to_a_replaced_one_is_skipped(tmp_path, brief):
-    brief["extras"] = [extra("x1", "gable", [[100, -40], [300, -40], [300, 0], [100, 0]], 5.8, 6.6, axis=[0, 1])]
+    brief["extras"] = [extra("x1", "gable", [[100, -40], [300, -40], [300, 0], [100, 0]], 5.8, 6.6, axis=[1, 0])]
     assert roof.replace_extras(brief) == ([], [])                               # no planes yet
     roof.convert(brief, answer(tmp_path, gable()))
     gone, _ = roof.replace_extras(brief)
@@ -165,3 +165,12 @@ def test_extras_stay_when_no_plane_covers_them_and_a_fix_to_a_replaced_one_is_sk
         {"id": "s1", "what": "extra", "name": "x1", "set": {"z1": 7.0}, "ev": EV, "conf": 0.7}]}))
     before, notes = struct.apply_late(brief, tmp_path / "read", ["x1"])
     assert before == {} and notes == ["s1: the extra 'x1' is replaced by the roof plan's planes; not applied"]
+
+
+def test_a_gable_part_whose_ridge_runs_along_the_planes_fall_is_a_dormer_and_stays(tmp_path, brief):
+    brief["extras"] = [extra("d1", "gable", [[400, 100], [520, 100], [520, 300], [400, 300]], 6.6, 7.4, axis=[0, 1]),   # on the south plane, ridge along its fall
+                       extra("g1", "gable", [[400, 100], [520, 100], [520, 300], [400, 300]], 6.6, 7.4, axis=[1, 0])]   # the same place, ridge across it
+    roof.convert(brief, answer(tmp_path, gable()))
+    gone, notes = roof.replace_extras(brief)
+    assert [x["id"] for x in gone] == ["g1"] and [x["id"] for x in brief["extras"]] == ["d1"]
+    assert notes[0].startswith("extra d1: its ridge runs along the fall of the plane under it")
