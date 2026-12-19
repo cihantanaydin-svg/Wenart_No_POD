@@ -204,7 +204,19 @@ extras. What the plan looks showed: walls and openings sit on the plans almost e
 as one building (open: the user decides). Strays (titles and a section outside every sheet) are listed in the set job;
 real02 was read again with them (three storeys, a two-pitch roof). The runner redraws plan overlays older than the brief.
 On a slope a terrace above the ground gets its guard; a roof of one form is a slab over the top storey's terraces.
-Open: light wells and sunk yards as pits, ramps, U-shaped and winding stairs, stairwell voids, window surrounds.
+The user then: "understand the drawings fully and apply it to the clay ... all sections of the drawing". An audit of each
+set's sheets by role showed what no stage read: the detail sheets (role "other"). Reader pass 11 (prompt_details.md, stage
+`details`) reads them into typed facts (slab, sill, head, door head, guard, parapet, eaves, roof slab, window surround,
+plinth, garden wall, stair, pool, chimney); the check keeps the surest fact of each kind (`brief.details`) and gives the
+build the sizes it has no value for; a size a detail writes beats the first reader's estimate and an inspector's typed fix
+beats both. The build makes window surrounds from them. Many "other" sheets are not details at all (plumbing, sewer, lift,
+tables, strips of a plan's dimension chains): the reader says so and gives no fact. A stair is built in its drawn form
+(`form` straight, u, l; `first`: the half the first flight takes), flights and landings as slabs, open underneath. A plan
+look's reading faults go back to the reader of that sheet, who corrects the plan file (a recessed porch is a step in the
+outline) and lists the changes in `read/planfix.json`; the corrected plan then passes the second look again.
+Open: light wells and sunk yards as pits, ramps, winding stairs, one gabled dormer per door group (the build makes a flat
+one per opening), the facts the build does not use yet (parapet, plinth, garden wall, pool, chimney, boxed eaves' fascia),
+the planfix loop as a runner stage, a roof plan the set reader calls "other" (real06).
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are

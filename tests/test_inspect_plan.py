@@ -229,7 +229,7 @@ def test_the_gates_measure_counts_the_plan_sheets(house, tmp_path):
     st = brief["storeys"][0]
     fr = pl.frame_of(brief, st, prisms, pm)
     slow = pl.cut_numbers(pl.top_view(prisms, st["level"] + pl.CUT_M, fr), pl.drawn_distance(pl.sheet_lines(ingest, brief, "S1", pm), fr), fr)
-    assert abs(fast["S1"]["iou"] - slow["cut_wall_on_line"]) < 0.01                       # the fast cut is the plan picture's cut
+    assert fast["S1"]["iou"] > slow["cut_wall_on_line"] - 0.01                            # the gate counts wall faces: never under the picture's area share
     b = copy.deepcopy(brief)                                                              # a block of wall where the plan draws nothing
     b["extras"] = [{"id": "x1", "kind": "box", "cls": "wall", "outline": [[1100, 300], [1400, 300], [1400, 600], [1100, 600]],
                     "z0": 0.0, "z1": 3.0, "sheet": "S1", "conf": 0.5, "by": "model"}]

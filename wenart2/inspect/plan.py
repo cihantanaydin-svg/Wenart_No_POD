@@ -257,13 +257,17 @@ def gate_frames(brief, ingest_dir, prisms, origin) -> dict:
 
 
 def wall_shares(frames, prisms, levels) -> dict:
-    """{plan sheet: {"iou": the share of the storey's cut wall area on a drawn line, "usable"}} for a model's prisms and its
-    storey levels ({name: level}). The share stands where a side has its outline's IoU in a gate's sum."""
+    """{plan sheet: {"iou": the share of the faces of the storey's cut walls that lie on a drawn line, "usable"}} for a
+    model's prisms and its storey levels ({name: level}). The share stands where a side has its outline's IoU in a gate's sum."""
     out = {}
     for sheet, (name, fr, dist) in frames.items():
         wall = wall_cut(prisms, levels[name] + CUT_M, fr) if name in levels else np.zeros((1, 1), bool)
         ok = bool(wall.any())
-        out[sheet] = {"iou": round(float((wall & (dist <= WALL_TOL_M)).sum()) / float(wall.sum()), 4) if ok else 0.0, "usable": ok}
+        if ok:      # the faces of the cut walls, not their area: a thick solid the plan draws (a column) has its core far from every line
+            face = wall & (cv2.erode(wall.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0)
+            out[sheet] = {"iou": round(float((face & (dist <= WALL_TOL_M)).sum()) / float(face.sum()), 4), "usable": True}
+        else:
+            out[sheet] = {"iou": 0.0, "usable": False}
     return out
 
 
