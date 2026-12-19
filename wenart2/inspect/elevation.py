@@ -228,15 +228,28 @@ def tag_pieces(f, unit_m) -> np.ndarray:
     return tag
 
 
-def sheet_segments(ingest_dir, brief, m: SideMap, tags: bool = True):
+def dimension_pieces(f):
+    """Which of the sheet's segments are the lines of a dimension (the DWG's own entity kind: never a part of the building)."""
+    z = np.load(f.segments)
+    if "seg_ent" not in z.files or "ent_handle" not in z.files or not f.json.is_file():
+        return np.zeros(len(z["seg"]), bool)
+    dims = {str(d.get("handle")) for d in f.data().get("dimensions") or [] if isinstance(d, dict)}
+    return np.array([str(h) in dims for h in z["ent_handle"]], bool)[z["seg_ent"]] if dims else np.zeros(len(z["seg"]), bool)
+
+
+def sheet_segments(ingest_dir, brief, m: SideMap, tags: bool = True, dims: bool = True):
     """The sheet's segments (n,4) as (X0, H0, X1, H1) in metres on the elevation axis, kept to the sheet's region.
-    tags=False leaves out the sheet's tags (`tag_pieces`)."""
+    tags=False leaves out the sheet's tags (`tag_pieces`), dims=False the lines of its dimensions (`dimension_pieces`)."""
     f = sheet_files(ingest_dir, m.sheet, m.region)
     if f is None or not f.segments.is_file():
         return np.zeros((0, 4))
     seg = np.load(f.segments)["seg"]
+    keep = np.ones(len(seg), bool)
     if not tags:
-        seg = seg[~tag_pieces(f, m.unit_m)]
+        keep &= ~tag_pieces(f, m.unit_m)
+    if not dims:
+        keep &= ~dimension_pieces(f)
+    seg = seg[keep]
     if m.region:
         x0, y0, x1, y1 = m.region
         g = 0.01 * max(x1 - x0, y1 - y0)
@@ -258,10 +271,11 @@ def draw_lines(img, segs, fr: Frame, colour, aa=True):
     cv2.polylines(img, list(pts), False, colour, 1, cv2.LINE_AA if aa else cv2.LINE_8, 4)
 
 
-def drawing_silhouette(segs, fr: Frame, row_ground):
+def drawing_silhouette(segs, fr: Frame, row_ground, box_check=True):
     """The drawing's building as a mask on the frame, above the ground line, plus an honest note.
     Raster the linework, close gaps of CLOSE_PX, fill from the outside (4-connected, the ground line closes the bottom),
-    keep the pieces that are at least a tenth of the biggest. -> (mask, info)."""
+    keep the pieces that are at least a tenth of the biggest. -> (mask, info). box_check=False: the silhouette's box is not
+    held against the linework's (a section's ground lines and axis lines run far past the building)."""
     H, W = fr.h, fr.w
     img = np.zeros((H, W, 3), np.uint8)
     draw_lines(img, segs, fr, (255, 255, 255), aa=False)
@@ -302,7 +316,7 @@ def drawing_silhouette(segs, fr: Frame, row_ground):
         y1 = max(ls[i, cv2.CC_STAT_TOP] + ls[i, cv2.CC_STAT_HEIGHT] for i in lk)
         share = float((box[2] - box[0]) * (box[3] - box[1])) / max((x1 - x0) * (y1 - y0), 1)
         info["box_share_of_linework"] = round(share, 3)
-        if share < MIN_BOX_SHARE:
+        if box_check and share < MIN_BOX_SHARE:
             info.update(usable=False, note=f"the fill leaked: the silhouette's box is {share:.0%} of the linework's box")
     if fill < MIN_FILL:
         info.update(usable=False, note=(info["note"] + "; " if info["note"] else "") + f"the fill leaked: the silhouette fills {fill:.0%} of its box")
@@ -376,7 +390,8 @@ def side_masks(prisms, m: SideMap, segs):
     else:
         rX0, rX1, rH1 = (segs[:, [0, 2]].min(), segs[:, [0, 2]].max(), segs[:, [1, 3]].max()) if len(segs) else (mx0, mx1, mtop)
     f1 = Frame(rX0, rX1, m.ground - BELOW_M, max(rH1, m.ground + 1.0))
-    sil1, info1 = drawing_silhouette(segs, f1, f1.row(m.ground))
+    box_check = getattr(m, "box_check", True)
+    sil1, info1 = drawing_silhouette(segs, f1, f1.row(m.ground), box_check)
     if info1["usable"]:
         bx0, by0, bx1, by1 = info1["box_m"]
         dX0, dX1, dtop = f1.x0 + bx0, f1.x0 + bx1, f1.h0 + by1
@@ -384,7 +399,7 @@ def side_masks(prisms, m: SideMap, segs):
         dX0, dX1, dtop = rX0, rX1, rH1
     fr = Frame(min(dX0, mx0) - PAD_M, max(dX1, mx1) + PAD_M, m.ground - BELOW_M, max(dtop, mtop) + PAD_M)
     r = render_model(prisms, m, fr)
-    sil, info = drawing_silhouette(segs, fr, r["row_ground"])
+    sil, info = drawing_silhouette(segs, fr, r["row_ground"], box_check)
     return {"fr": fr, "r": r, "sil": sil, "info": info, "info1": info1, "mtop": mtop, "dtop": dtop if info1["usable"] else None}
 
 

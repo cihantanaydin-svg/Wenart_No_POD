@@ -153,6 +153,7 @@ def _build(brief: dict) -> Model:
     surf, in_roof, openings_up, base = None, [], [], None   # eaves below the top storey's ceiling: the top storey is an attic inside the roof; openings_up: the dormers' plans
     alive = [(s, f) for s, f in ((s, footprint_of(s)[0]) for s in storeys) if f is not None]
     planes_P = Pof(byname[rf["planes_storey"]]) if rf.get("planes") and rf.get("planes_storey") in byname else None
+    flats_P = Pof(byname[rf["planes_storey"]]) if rf.get("flats") and not rf.get("planes") and rf.get("planes_storey") in byname else None
     if rf.get("planes") and planes_P is None:
         m.notes.append(f"roof planes left out: no storey named {rf.get('planes_storey')!r}")
     ceil = alive[-1][0]["level"] + alive[-1][0]["height"] if alive else None
@@ -256,6 +257,9 @@ def _build(brief: dict) -> Model:
     if planes_P is not None:
         _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, holes)
     else:
+        if flats_P is not None:   # a roof of one form with the roof plan's flats: open over each terrace or deck cut into it
+            cut = _cut_in(rf, flats_P, m.top_z, ("terrace", "flat_roof"))
+            holes = cut if holes is None else holes.union(cut)
         built = _roof(out, brief.get("roof"), base or top["footprint"], m.top_z, top["name"], below, surf, holes)
         if built is not None:
             _gables(m, built, in_roof)   # gable ends and knee walls up to the slabs' underside
@@ -841,6 +845,14 @@ def roof_flats(roof, P, ceil):
     return res
 
 
+def _cut_in(roof, P, ceil, kinds=("terrace",)):
+    """The plan of the roof plan's flats (of these kinds) that lie TERRACE_CUT or more below the top storey's ceiling: cut
+    into the roof, open to the sky."""
+    cut = [_biggest(Polygon([P(q) for q in f["outline"]]).buffer(0)) for f in roof.get("flats") or []
+           if f["kind"] in kinds and f.get("level") is not None and f["level"] < ceil - TERRACE_CUT]
+    return unary_union(cut) if cut else Polygon()
+
+
 def _planes_surface(roof, fp, ceil, P):
     planes, flats = roof_planes(roof, P, ceil), roof_flats(roof, P, ceil)
     regions, taken = [], Polygon()
@@ -853,9 +865,7 @@ def _planes_surface(roof, fp, ceil, P):
     lows = [low for _, g, _, low, _ in planes if g.intersection(fp).area > 0.01]
     covers = unary_union([g for _, g, _, _, _ in planes] + [g for _, _, g, _, _ in flats])
     # a terrace cut into the roof is open (no ceiling); its walls end under the slope beside them, the nearest first
-    cut_in = [_biggest(Polygon([P(q) for q in f["outline"]]).buffer(0)) for f in roof.get("flats") or []
-              if f["kind"] == "terrace" and f.get("level") is not None and f["level"] < ceil - TERRACE_CUT]
-    cut_in = unary_union(cut_in).difference(covers) if cut_in else Polygon()
+    cut_in = _cut_in(roof, P, ceil).difference(covers)
     near, left = [], cut_in
     for step in (1, 2, 3):
         for r, pl in regions:

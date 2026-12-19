@@ -96,7 +96,7 @@ class Sides:
         m.ground = min(p["z0"] for p in solid)              # as `inspect sections`: the frame stands on the model's foot
         key = "section " + sec["sheet"]
         if key not in self.cache:
-            self.cache[key] = el.sheet_segments(self.ingest_dir, self.brief, m)
+            self.cache[key] = el.sheet_segments(self.ingest_dir, self.brief, m, dims=False)   # as `inspect sections` measures
         return el.score(cut, m, self.cache[key])
 
 

@@ -40,6 +40,7 @@ class SectionError(ValueError):
 
 class SectionMap(SideMap):
     """Sheet (x, y), side (along, height) and world (x, y, z) of one section; the same methods as SideMap."""
+    box_check = False        # a section's ground and axis lines run far past the building: `elevation.drawing_silhouette`
 
     def __init__(self, brief, section, origin=None):            # noqa: super().__init__ is the elevation's: not called
         self.sheet, self.name = section["sheet"], section.get("name", section["sheet"])
@@ -303,7 +304,8 @@ def process_section(brief, prisms, ingest_dir, section, out_dir, origin=None):
         raise SectionError("the cut leaves nothing of the model on the `looks` side")
     m.ground = min(p["z0"] for p in solid)                     # the frame and the silhouettes stand on the model's foot
     segs = el.sheet_segments(ingest_dir, brief, m)
-    s = el.side_masks(cut, m, segs)
+    # the silhouette without the dimensions' lines: a chain across the axis lines above the roof closes a box the fill takes for building
+    s = el.side_masks(cut, m, el.sheet_segments(ingest_dir, brief, m, dims=False))
     fr, r, sil = s["fr"], s["r"], s["sil"]
     oncut = r["mask"] & (np.abs(r["depth"] - m.cut_depth) < CUT_TOL_M)
     edges = r["edges"].copy()

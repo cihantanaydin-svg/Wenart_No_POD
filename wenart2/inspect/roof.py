@@ -40,7 +40,7 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
     roof = brief.get("roof") or {}
     n = {"planes": len(roof.get("planes") or []), "flats": len(roof.get("flats") or []),
          "replaced": (check.get("roof") or {}).get("replaced") or []}
-    if not roof.get("planes"):
+    if not roof.get("planes") and not roof.get("flats"):
         out = {"verdict": "none", "why": "the brief has no roof planes"}
     elif data.get("judged") == "kept":           # two blind judges took the model with the planes: their word stands
         out = {"verdict": "kept", "why": "by the judges"}

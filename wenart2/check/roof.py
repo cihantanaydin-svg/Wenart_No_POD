@@ -180,7 +180,7 @@ def convert(brief, read_dir) -> list[str]:
     if not planes and not flats:
         return notes + ["roof planes: no valid plane or flat; nothing changed"]
     cover = unary_union([Polygon(x["outline"]).buffer(0) for x in planes + flats]).intersection(fp).area / fp.area
-    if cover < COVER_MIN:
+    if planes and cover < COVER_MIN:           # flats alone are parts cut out of a roof of one form: they need not cover it
         return notes + [f"roof planes: they cover {cover:.0%} of storey {storey}'s footprint, under {COVER_MIN:.0%}: "
                         "not over the building; left out"]
     if not brief.get("roof"):
