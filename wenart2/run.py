@@ -218,7 +218,8 @@ def s_second_look(p: Project) -> None:
 
 
 def s_whole_plan(p: Project) -> None:
-    if not (p.overlay / "overlays.json").is_file():
+    drawn = p.overlay / "overlays.json"
+    if not drawn.is_file() or drawn.stat().st_mtime < p.brief_file.stat().st_mtime:   # the brief changed: its picture is stale
         ok(call("check", ["overlay", p.ingest, p.check, "--out", p.overlay]), "wenart2.check overlay")
     write_jobs(p, "--overlays", p.overlay)
     jobs = jobs_of(p, "complete")

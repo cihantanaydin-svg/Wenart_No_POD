@@ -81,6 +81,8 @@ class Model:
         return self.ground.at(x, y) if self.ground is not None else self.ground_z
 
 
+EAVES_BOX = 0.6       # a roof of one form is boxed down to the eaves this far past the walls (or its overhang, if more); beyond, it is a slab
+ON_GROUND = 0.5       # on a sloped site a terrace whose floor is at most this far above the ground under it needs no guard
 GUARD = 1.0           # balcony and terrace guard height above the floor
 
 
@@ -266,7 +268,9 @@ def _build(brief: dict) -> Model:
         balconies = [ring(b["outline"], s) for b in p.get("balconies") or []]
         for k, b in enumerate(p.get("balconies") or []):
             on = gnd.at(*balconies[k].representative_point().coords[0]) if not balconies[k].is_empty else gl
-            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None, ground=i == low_at(on))
+            # on a slope a terrace is on the ground where the ground is at most ON_GROUND under its floor; a flat site: the lowest storey's
+            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None,
+                     ground=i == low_at(on) if gnd.flat else level - on <= ON_GROUND)
         if i == 0 and level > gnd.low_under(fp) + 0.05:   # the lowest floor is above the ground: carry it down on a solid base
             _add(out, "wall", fp, gnd.low_under(fp), level - SLAB, name, f"{name}:plinth", True)
             rest = unary_union(balconies).difference(fp) if balconies else None
@@ -287,7 +291,10 @@ def _build(brief: dict) -> Model:
         if flats_P is not None:   # a roof of one form with the roof plan's flats: open over each terrace or deck cut into it
             cut = _cut_in(rf, flats_P, m.top_z, ("terrace", "flat_roof"))
             holes = cut if holes is None else holes.union(cut)
-        built = _roof(out, brief.get("roof"), base or top["footprint"], m.top_z, top["name"], below, surf, holes)
+        over = [ring(q["outline"], storeys[-1]) for q in plan_of(storeys[-1]).get("balconies") or []
+                if q.get("kind") == "terrace"]   # the top storey's terraces: where the roof reaches over one it is a slab, not a boxed eaves
+        built = _roof(out, brief.get("roof"), base or top["footprint"], m.top_z, top["name"], below, surf, holes,
+                      unary_union(over) if over else None)
         if built is not None:
             _gables(m, built, in_roof)   # gable ends and knee walls up to the slabs' underside
             if built.note:
@@ -1165,7 +1172,7 @@ def _mansard_why(roof, zb, la, wb):
     return None
 
 
-def _roof(out, roof, fp, zb, storey, below=None, surf=None, holes=None):
+def _roof(out, roof, fp, zb, storey, below=None, surf=None, holes=None, slab_over=None):
     """A flat or terrace roof: a deck and a parapet (-> None). A pitched roof: over `fp` each slope region of its surface
     is a slab ROOF_SLAB thick under its top (`roof:<form>`), open over the dormers (`holes`); past `fp` the overhang is
     closed down to the eaves, as the drawings box their eaves (-> the surface)."""
@@ -1179,12 +1186,19 @@ def _roof(out, roof, fp, zb, storey, below=None, surf=None, holes=None):
             _add(out, "wall", fp.difference(fp.buffer(-0.2, join_style=2)), zb + 0.10, zb + par, storey, "roof:parapet")
         return None
     rid = f"roof:{surf.form}"
+    eaves = fp.buffer(max(roof.get("overhang") or 0.0, EAVES_BOX) + 0.1, join_style=2)   # only a real overhang is boxed
     for g, top in surf.regions:
         g, low = g.difference(holes) if holes is not None else g, _lower(top, ROOF_SLAB)
-        inside = g.intersection(fp)   # over the rooms: a slab that never hangs below the eaves (a mansard's steep slope has no fascia)
+        boxed = g.difference(fp)
+        far = boxed.difference(eaves)   # where the roof flies far past the walls (over a terrace of the storey below): a slab too
+        if slab_over is not None:       # and over the top storey's own terraces
+            far = far.union(boxed.intersection(slab_over))
+        inside = g.intersection(fp)     # over the rooms: a slab
+        if far.area > 1e-6:
+            inside, boxed = inside.union(far), boxed.difference(far)
         _add_sloped(out, "roof", _half(inside, low, surf.zb, True), low, top, storey, rid, surf.inferred)
-        _add_sloped(out, "roof", _half(inside, low, surf.zb, False), surf.zb, top, storey, rid, surf.inferred)
-        _add_sloped(out, "roof", g.difference(fp), surf.zb, top, storey, rid, surf.inferred)   # the overhang: boxed down to the eaves
+        _add_sloped(out, "roof", _half(inside, low, surf.zb, False), surf.zb, top, storey, rid, surf.inferred)   # never below the eaves
+        _add_sloped(out, "roof", boxed, surf.zb, top, storey, rid, surf.inferred)   # the overhang: boxed down to the eaves
     return surf
 
 
