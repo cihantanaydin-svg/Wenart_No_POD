@@ -15,9 +15,9 @@ ITEM_KEYS = ("ev", "conf", "by")
 # per pass: top-level key -> schema def of its items (list) or of itself (dict); None: not checked deeper
 PASSES = {
     "set": {"project": None, "unit_m": None, "sheets": ["sheet"], "storeys": ["storey"], "anchor_axes": None,
-            "site": "site", "buildings": ["building"], "unread": None},
+            "site": "site", "buildings": ["building"], "needs": ["need"], "unread": None},
     "plan": {"storey": None, "sheet": None, "anchor": "anchor", "outline": "ring", "rooms": ["room"], "openings": ["opening"],
-             "stairs": ["stair"], "balconies": ["balcony"], "unread": None},
+             "stairs": ["stair"], "balconies": ["balcony"], "needs": ["need"], "unread": None},
     "vertical": {"storeys": ["storey"], "roof": "roof", "facade": "facade", "site": "site", "unread": None},
 }
 STOREY_KEYS = {"set": {"name", "level", "height", "sheet", "like", "anchor", *ITEM_KEYS}, "vertical": {"name", "level", "height", *ITEM_KEYS}}
@@ -162,6 +162,8 @@ def outputs(read: Path, packets: Path | None = None) -> list[dict]:
 
 def _count(kind: str, d: dict) -> str:
     n = lambda v: len(v) if isinstance(v, list) else 0
+    if kind in ("set", "plan") and n(d.get("needs")):
+        return _count(kind, {k: v for k, v in d.items() if k != "needs"}) + f", needs {n(d['needs'])}"
     if kind == "set":
         return f"sheets {n(d.get('sheets'))}, storeys {n(d.get('storeys'))}, anchor_axes {'yes' if d.get('anchor_axes') else 'no'}"
     if kind == "complete":

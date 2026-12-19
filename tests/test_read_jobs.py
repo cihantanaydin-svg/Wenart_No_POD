@@ -217,3 +217,26 @@ def test_the_set_job_of_one_building_names_it(ingest, read, tmp_path):
     t = (read / "jobs" / "01_set.md").read_text()
     assert "This job reads one building of the set: B BLOK, parcel 3406, drawn on sheets s02, x 400 to 450, y 0 to 100." in t
     assert "do not list `buildings` again" in t
+
+
+NEED = {"what": "storey count", "ask": "How many floors does the building have, and is there a basement?",
+        "assumed": "one storey, 3.0 m high", "why": "the set has one typical floor plan, no section and no elevation"}
+
+
+def test_needs_in_the_set_and_a_plan_are_accepted_and_bad_ones_refused(ingest, read):
+    read.mkdir()
+    (read / "set.json").write_text(json.dumps({**SET, "needs": [NEED]}))
+    p = plan("s01", "ZEMIN KAT", needs=[{"what": "windows", "ask": "Where are the windows?", "assumed": "one per room, inferred"}])
+    (read / "plan_s01.json").write_text(json.dumps(p))
+    assert check.lint_file(read / "set.json", "set") == []
+    assert check.lint_file(read / "plan_s01.json", "plan", SET) == []
+    assert check.status(read)[0].endswith("needs 1") and check.status(read)[1].endswith("balconies 0, needs 1")
+    bad = [{"what": "storey count", "ask": "How many floors?"},                     # no `assumed`
+           {**NEED, "what": ""},                                                   # an empty fact
+           {**NEED, "answer": "three"}]                                            # a key a need does not have
+    (read / "set.json").write_text(json.dumps({**SET, "needs": bad}))
+    probs = check.lint_file(read / "set.json", "set")
+    assert any(".needs[0]" in x and "assumed" in x for x in probs)
+    assert any(".needs[1].what" in x for x in probs) and any(".needs[2]" in x and "answer" in x for x in probs)
+    (read / "set.json").write_text(json.dumps({**SET, "needs": "how many floors?"}))
+    assert check.lint_file(read / "set.json", "set") == [".needs is not a list"]

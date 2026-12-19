@@ -12,6 +12,7 @@ Write this JSON:
      "openings":  [ {"id", "kind", "at", "rooms", "width", "height", "sill", "tag", "ev", "conf", "by"} ],
      "stairs":    [ {"outline", "form", "up", "first", "base", "top", "ev", "conf", "by"} ],
      "balconies": [ {"kind", "outline", "flat", "railing", "area_text", "ev", "conf", "by"} ],
+     "needs":     [ {"what", "ask", "assumed", "why"} ],
      "unread":    [ "..." ]}
 
 - `rooms`: every room with a label, and every closed space with a door even when it has no label (`by`:
@@ -35,5 +36,10 @@ Write this JSON:
   drawing units: the x of the up axis and the y of the across axis (from the axis bubbles' texts in `<id>.json`).
   It is the same point of the building on every plan; leave it out when this sheet does not draw both axes.
 - `outline`: the outer face of the storey's outer walls, without balconies.
+- `needs`: what the 3D model of this storey depends on and the sheet does not give, as questions for the client. For
+  example a plan that draws no windows: `{"what": "windows", "ask": "Where are the windows, and how wide and high?",
+  "assumed": "one window per room on an outer wall, inferred", "why": "the plan draws walls and doors but no windows"}`;
+  then write the assumed openings with `by` "inferred". What you could not read stays in `unread`. When a client note
+  answers a need, use the note and do not list the need again. Leave `needs` out when the sheet gives everything.
 - Before you answer, check each rectangular room: width times depth from your corners (times `unit_m` squared)
   against its `area_text`. When they differ by more than 5 %, look at that room again.

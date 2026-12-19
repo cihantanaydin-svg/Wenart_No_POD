@@ -860,3 +860,52 @@ def test_a_set_with_another_building_makes_a_sibling_that_runs_the_same_stages(t
     assert run.main(["status", "p1", "--root", str(tmp_path)]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert [ln.split()[0] for ln in lines] == ["p1"] * len(run.STAGES) + ["p1+2"] * len(run.STAGES)
+
+
+# ---------------------------------------------------------------- what the drawing does not say
+
+NEEDS = [{"from": "set", "what": "storey count", "ask": "How many floors does the building have, and is there a basement?",
+          "assumed": "one storey, 3.0 m high", "why": "the set has one typical floor plan, no section and no elevation"},
+         {"from": "S1", "what": "windows", "ask": "Where are the windows?", "assumed": "one window per room on an outer wall, inferred."}]
+
+
+def test_needs_writes_the_questions_for_the_client_and_removes_them_when_none_are_left(tmp_path, make, capsys):
+    make("p1")
+    p = run.Project(tmp_path, "p1")
+    assert run.main(["needs", "p1", "--root", str(tmp_path)]) == 0 and not (p.results / "needs.md").exists()     # before the check
+    put(p.check / "needs.json", json.dumps(NEEDS))
+    assert run.main(["needs", "p1", "--root", str(tmp_path)]) == 0
+    assert "p1: 2 needs" in capsys.readouterr().out
+    text = (p.results / "needs.md").read_text()
+    assert "1. How many floors does the building have, and is there a basement?" in text and "Assumed: one storey, 3.0 m high." in text
+    assert "Why: the set has one typical floor plan" in text and "2. Where are the windows?" in text
+    assert "Assumed: one window per room on an outer wall, inferred." in text and ".." not in text
+    assert str(p.golden / "client_notes.md") in text
+    put(p.check / "needs.json", "[]")                                     # the client's notes answered them
+    assert run.main(["needs", "p1", "--root", str(tmp_path)]) == 0 and not (p.results / "needs.md").exists()
+
+
+def test_status_shows_the_open_needs_on_the_check_line(tmp_path, make, capsys):
+    make("p1")
+    p = run.Project(tmp_path, "p1")
+    run.main(["status", "p1", "--root", str(tmp_path)])
+    assert "needs" not in capsys.readouterr().out                         # no check yet: no count
+    put(p.check / "needs.json", json.dumps(NEEDS))
+    run.main(["status", "p1", "--root", str(tmp_path)])
+    lines = capsys.readouterr().out.splitlines()
+    assert [ln.split()[1] for ln in lines] == run.STAGES
+    assert lines[run.STAGES.index("check")].endswith("needs 2 open") and sum("needs" in ln for ln in lines) == 1
+
+
+def test_the_sheets_stage_puts_the_needs_beside_the_model(tmp_path, make):
+    make("p1")
+    p = run.Project(tmp_path, "p1")
+    put(p.brief_file, json.dumps(brief(False)))
+    put(p.build / "model.blend", "blend")
+    put(p.check / "needs.json", json.dumps(NEEDS[:1]))
+    put(p.results / "needs.md", "old")
+    run.s_sheets(p)
+    assert (p.results / "p1.blend").is_file() and "storey count; from set" in (p.results / "needs.md").read_text()
+    put(p.check / "needs.json", "[]")
+    run.s_sheets(p)
+    assert not (p.results / "needs.md").exists()

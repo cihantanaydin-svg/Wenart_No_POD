@@ -1,6 +1,7 @@
 """python -m wenart2.check <ingest dir> <read dir> --out <dir>
 Merges the reader's pass files into brief.json, anchors every storey, matches the plans' openings with the elevations', snaps it to the
-DWG's lines, compares it with the drawing's own numbers. Writes brief.json, check.json, mismatches.json (the open ones) and notes.json.
+DWG's lines, compares it with the drawing's own numbers. Writes brief.json, check.json, mismatches.json (the open ones), notes.json
+and needs.json (the readers' questions for the client: what the model depends on and no sheet gives, with what it assumed).
 `packets <ingest dir> <check dir> --out <dir>` writes the evidence packets for the reader's second look;
 `apply <read dir> <answers dir>` writes the reader's corrections back into the read files (see second.py);
 `overlay <ingest dir> <check dir> --out <dir>` draws the checked brief over every plan sheet for the reader's look at the whole plan;
@@ -21,6 +22,7 @@ from wenart2.check import facade as fac
 from wenart2.check import furniture as furn
 from wenart2.check import ground as gnd
 from wenart2.check import merge as mrg
+from wenart2.check import needs as nds
 from wenart2.check import roof as rf
 from wenart2.check import sections as sec
 from wenart2.check import snap as snp
@@ -31,6 +33,9 @@ def run(ingest_dir, read_dir, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     brief, notes = mrg.merge(read_dir)
+    needs = nds.collect(read_dir)                                 # what the drawing does not say: questions for the client
+    if brief and needs:
+        brief["needs"] = needs
     det_notes = det.convert(brief, read_dir) if brief else []    # the detail sheets' facts and the build sizes they give; before the fixes, so a fix wins
     if det_notes:
         notes["details"] = det_notes
@@ -89,11 +94,12 @@ def run(ingest_dir, read_dir, out_dir):
               "opening_ends_snapped": sum(sum(o["ends_snapped"]) for o in snapped["openings"]),
               **fac.totals(fac_report), "mismatches": dict(Counter(m["kind"] for m in mism + settled)),
               "open_mismatches": len(mism), "kept_by_reader": sum(m["verdict"] == "kept" for m in settled),
-              "drawing_disagrees": sum(m["verdict"] == "drawing_disagrees" for m in settled), "valid": not errors}
+              "drawing_disagrees": sum(m["verdict"] == "drawing_disagrees" for m in settled), "needs": len(needs), "valid": not errors}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
     dump("brief.json", brief)
     dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "structure": structure, "roof": roof_report, "totals": totals, "rooms": rooms, "settled": settled, "moved_to_elevation": moved, "unsnapped": snapped["unsnapped"]})
     dump("mismatches.json", mism)
+    dump("needs.json", needs)
     dump("notes.json", notes)
     return totals, errors
 
@@ -114,7 +120,8 @@ def main(argv=None):
     t, errors = run(a.ingest, a.read, a.out)
     print(f"{'valid' if t['valid'] else 'INVALID'} brief, {t['storeys']} storeys, {t['rooms']} rooms, "
           f"area within 5 % {t['area_within_5pct']}/{t['rooms_with_area_text']}, edges snapped {t['edges_snapped']}/{t['edges']}, "
-          f"opening ends snapped {t['opening_ends_snapped']}/{2 * t['openings']}, open mismatches {t['open_mismatches']} of {sum(t['mismatches'].values())} -> {a.out}")
+          f"opening ends snapped {t['opening_ends_snapped']}/{2 * t['openings']}, open mismatches {t['open_mismatches']} of {sum(t['mismatches'].values())}, "
+          f"needs {t['needs']} -> {a.out}")
     for e in errors[:5]:
         print("  schema:", e, file=sys.stderr)
     return 0 if t["valid"] else 2

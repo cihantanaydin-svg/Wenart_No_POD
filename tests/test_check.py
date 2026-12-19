@@ -302,3 +302,33 @@ def test_room_overlaps_are_counted_in_the_totals(tmp_path):
     b = [(4.0, 0.2), (8.8, 0.2), (8.8, 4.8), (4.0, 4.8)]               # read 1 m into A, nothing to snap onto
     totals, _ = two_rooms(tmp_path, a, b)
     assert totals["room_overlaps"] == 1
+
+
+def test_the_needs_of_the_set_and_the_plans_go_into_the_brief_and_needs_json(tmp_path):
+    write_ingest(tmp_path / "ingest")
+    reader_files(tmp_path / "read")
+    s = json.loads((tmp_path / "read" / "set.json").read_text())
+    s["needs"] = [{"what": "Storey count", "ask": "How many floors?", "assumed": "two storeys sharing the plan", "why": "one typical plan"},
+                  {"what": "roof", "ask": "What roof does it have?", "assumed": "a flat roof"},
+                  {"what": "", "ask": "?", "assumed": "x"}]                           # not a need: left out
+    (tmp_path / "read" / "set.json").write_text(json.dumps(s))
+    p = json.loads((tmp_path / "read" / "plan_s01.json").read_text())
+    p["needs"] = [{"what": "windows", "ask": "Where are the windows?", "assumed": "one per room, inferred"},
+                  {"what": "storey  count", "ask": "How many floors stand on this plan?", "assumed": "two"}]
+    (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(p))
+    totals, errors = check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
+    assert not errors and totals["needs"] == 3
+    needs = json.loads((tmp_path / "out" / "needs.json").read_text())
+    assert [(n["from"], n["what"]) for n in needs] == [("set, s01", "Storey count"), ("set", "roof"), ("s01", "windows")]
+    assert needs[0]["ask"] == "How many floors?" and needs[0]["why"] == "one typical plan"
+    brief = json.loads((tmp_path / "out" / "brief.json").read_text())
+    assert brief["needs"] == needs
+    notes = json.loads((tmp_path / "out" / "notes.json").read_text())
+    assert "needs" not in json.dumps(notes.get("dropped", {})) and "needs" not in json.dumps(notes.get("extra", {}))
+    s.pop("needs")
+    p.pop("needs")
+    (tmp_path / "read" / "set.json").write_text(json.dumps(s))
+    (tmp_path / "read" / "plan_s01.json").write_text(json.dumps(p))
+    check_main.run(tmp_path / "ingest", tmp_path / "read", tmp_path / "out")
+    assert json.loads((tmp_path / "out" / "needs.json").read_text()) == []
+    assert "needs" not in json.loads((tmp_path / "out" / "brief.json").read_text())
