@@ -164,3 +164,74 @@ def test_unusable_depth_falls_back_to_out_and_back_with_a_note(tmp_path):
     for b, e2, sheet in ((brief2(), E2, "nope"), (brief2("north"), {"plan_side": "up", "direction": 1, "offset_m": 3.0}, "e2")):
         out, notes = deep(tmp_path, b, e2, kind="lean_to", out=2.0, depth={"sheet": sheet, "x": ex2(-2.0, 1.0)})
         assert out == plain and len(notes) == 1 and sheet in notes[0]
+
+
+# ---- `"plan": true`: a part the plan look found, placed by its outline on a plan sheet (the fixture house, 10 x 8 m, 1 cm units)
+def house():
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / "fixtures" / "house.json").read_text(encoding="utf-8"))
+
+
+def plan_item(**k):
+    return {"id": "p1", "kind": "box", "cls": "wall", "sheet": "S1", "outline": [[-40, -40], [-10, -40], [-10, -10], [-40, -10]],
+            "z0": 0.0, "z1": 3.0, "what": "a column at the corner", "conf": 0.8, "plan": True, **k}
+
+
+def world_box(brief, x):
+    """(x0, y0, x1, y1) in world metres of the extra's prism as the build makes it"""
+    import numpy as np
+
+    from wenart2.build import recipe
+    (p,) = [p for p in recipe.to_json(recipe.build({**brief, "extras": [x]}).prisms) if p["id"] == f"extra:{x['id']}"]
+    v = np.array(p["ext"], float)
+    return [round(float(a), 3) for a in (*v.min(axis=0), *v.max(axis=0))]
+
+
+def test_a_plan_part_lands_where_its_plan_draws_it(tmp_path):
+    import numpy as np
+
+    from wenart2.inspect.plan import PlanMap
+    b = house()
+    (e,), notes = ex.convert(b, {"sides": {}}, read_dir(tmp_path, plan_item()))
+    assert notes == [] and e["outline"] == plan_item()["outline"] and (e["z0"], e["z1"], e["cls"], e["kind"]) == (0.0, 3.0, "wall", "box")
+    assert e["plan"] is True and e["sheet"] == "S1" and e["what"] == "a column at the corner" and e["by"] == "model"
+    q = PlanMap(b, b["storeys"][0]).plan_to_world(plan_item()["outline"])
+    assert world_box(b, e) == [round(float(a), 3) for a in (*q.min(axis=0), *q.max(axis=0))]
+    assert np.allclose(world_box(b, e), [-5.4, -4.4, -5.1, -4.1])          # the house's middle is the world's origin
+
+
+def test_a_plan_part_on_a_storey_whose_plan_is_shifted_against_the_base(tmp_path):
+    import copy
+
+    from wenart2.inspect.plan import PlanMap
+    b = house()
+    b["sheets"].append({**copy.deepcopy(b["sheets"][0]), "id": "S2", "title": "1. KAT PLANI"})
+    s0, s1 = b["storeys"]
+    s0["anchor"] = {"name": "A", "at": [0.0, 0.0], "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}
+    s1.update(sheet="S2", anchor={**s0["anchor"], "at": [50.0, 30.0]})
+    drawn = [[q[0] + 50, q[1] + 30] for q in plan_item()["outline"]]           # the same corner, drawn on S2
+    (e,), notes = ex.convert(b, {"sides": {}}, read_dir(tmp_path, plan_item(sheet="S2", outline=drawn, z0=3.0, z1=6.0)))
+    assert notes == [] and e["outline"] == plan_item()["outline"]              # into the frame the set is stacked on
+    q = PlanMap(b, s1).plan_to_world(drawn)
+    assert world_box(b, e) == [round(float(a), 3) for a in (*q.min(axis=0), *q.max(axis=0))]
+
+
+def test_bad_plan_parts_are_left_out_with_a_note_and_elevation_items_stay(tmp_path):
+    bad = [plan_item(id="a", sheet="S9"), plan_item(id="b", outline=[[0, 0], [10, 0]]), plan_item(id="c", z0=3.0, z1=3.0),
+           plan_item(id="d", kind="gable"), plan_item(id="e", cls="car"), plan_item(id="f", dropped=True)]
+    out, notes = ex.convert(house(), {"sides": {}}, read_dir(tmp_path, *bad, plan_item(id="ok", cls="stair", z1=0.5)))
+    assert [e["id"] for e in out] == ["ok"] and out[0]["cls"] == "stair" and len(notes) == 5
+    assert all(n.startswith(i + ":") for n, i in zip(notes, "abcde")) and "S9" in notes[0]
+    b = make_brief()                                                           # beside an elevation item, both are placed
+    out, notes = ex.convert(b, REPORT, read_dir(tmp_path, it(), plan_item(sheet="p", outline=[[OX, OY], [OX + 30, OY], [OX + 30, OY + 30]])))
+    assert notes == [] and [e["id"] for e in out] == ["x1", "p1"] and out[0] == one(tmp_path)[0][0]
+
+
+def test_the_check_puts_a_plan_part_into_the_brief_and_the_schema_takes_it(tmp_path):
+    from test_check import OX as X
+    from test_check import OY as Y
+    run_check(tmp_path)
+    ring = [[X - 2, Y - 2], [X, Y - 2], [X, Y], [X - 2, Y]]
+    (tmp_path / "read" / "extras.json").write_text(json.dumps({"extras": [plan_item(sheet="s01", outline=ring, cls="balcony", z1=0.3)]}))
+    _, errors, load = run_check(tmp_path)
+    assert errors == [] and load("brief.json")["extras"][0]["outline"] == ring and load("brief.json")["extras"][0]["cls"] == "balcony"

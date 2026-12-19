@@ -357,8 +357,37 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
             f"- texts, dimensions: {f.json.resolve()}",
             f"- share of the model's cut wall area on a drawn line: {r['cut_wall_on_line']}; "
             f"share of the model's outer outline on a drawn line: {r['outline_on_line']}"]))
-    body = "\n\n".join(blocks) if blocks else "No plan sheet has a cut picture: answer `{\"differences\": [], \"agrees\": []}`."
+    body = "\n\n".join(blocks) if blocks else "No plan sheet has a cut picture: answer `{\"differences\": [], \"parts\": [], \"agrees\": []}`."
+    storeys = "\n".join(f"- {s['name']}: level {s['level']}, height {s['height']}"
+                         + (f", plan sheet {_plan_of(brief, s).get('sheet')}" if _plan_of(brief, s).get("sheet") else "")
+                         for s in sorted(brief["storeys"], key=lambda s: s["level"]))
     return (f"# Job plans: the model cut through each storey, against the plan sheets, project {Path(ingest_dir).resolve().parent.name}\n\n"
             "Do this one job, then stop. Do not read other files than the ones named here.\n\n"
-            f"## Read first\n1. {PROMPT}\n\n## Plan sheets\n\n{body}\n\n"
-            f"## Answer\nYour whole answer is one JSON object and nothing else, as the prompt says. The caller saves it as {Path(answer).resolve()}.\n")
+            f"## Read first\n1. {PROMPT}\n\n## Storeys (name, level, height in metres)\n\n{storeys}\n\n## Plan sheets\n\n{body}\n\n"
+            "## Answer\nYour whole answer is one JSON object with the keys `differences`, `parts` and `agrees` and nothing else, as the "
+            f"prompt says. The caller saves it as {Path(answer).resolve()}.\n")
+
+
+# ---------------------------------------------------------------- the inspector's parts into read/extras.json
+
+def merge_parts(read_dir) -> str:
+    """The `parts` of read/plan_look.json go into read/extras.json as items with `"plan": true` (check/extras.py places them
+    by their outline). Earlier plan items are replaced; every other item stays with its flags. A part whose id an other item
+    already has gets the id `plan_<id>`. Returns one line."""
+    read = Path(read_dir)
+    look, f = read / "plan_look.json", read / "extras.json"
+    if not look.is_file():
+        return "plans-merge: no plan_look.json, nothing merged"
+    parts = [x for x in json.loads(look.read_text(encoding="utf-8")).get("parts") or [] if isinstance(x, dict)]
+    data = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {"extras": []}
+    others = [i for i in data.get("extras") or [] if not i.get("plan")]
+    if not parts and len(others) == len(data.get("extras") or []):
+        return f"plans-merge: no parts in plan_look.json, extras.json unchanged ({len(others)} other items)"
+    taken, items = {i.get("id") for i in others}, []
+    for x in parts:
+        id_ = str(x.get("id") or f"p{len(items) + 1}")
+        items.append({**x, "id": id_ if id_ not in taken else f"plan_{id_}", "plan": True})
+        taken.add(items[-1]["id"])
+    data["extras"] = others + items
+    f.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    return f"plans-merge: {len(items)} parts from plan_look.json into extras.json ({len(others)} other items kept)"

@@ -913,9 +913,11 @@
         "cls": {
           "enum": [
             "wall",
-            "roof"
+            "roof",
+            "balcony",
+            "stair"
           ],
-          "description": "what it is made of in the model: wall-like (a chimney, a pier) or roof-like; default roof for gable and lean_to, wall for box"
+          "description": "what it is made of in the model: wall-like (a chimney, a pier) or roof-like; balcony (a landing, a low slab) and stair (a block of steps) come from the plans; default roof for gable and lean_to, wall for box"
         },
         "outline": {
           "$ref": "#/$defs/ring",
@@ -951,7 +953,11 @@
         },
         "sheet": {
           "type": "string",
-          "description": "the elevation sheet it was read from"
+          "description": "the elevation sheet it was read from, or the plan sheet of a part placed by its plan outline"
+        },
+        "plan": {
+          "type": "boolean",
+          "description": "placed by its outline on a plan sheet (the plan look), not by an elevation"
         },
         "ev": {
           "$ref": "#/$defs/ev"

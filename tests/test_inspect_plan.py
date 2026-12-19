@@ -173,6 +173,48 @@ def test_the_job_names_every_plan_sheet_with_its_pictures_and_shares(house, tmp_
     assert "### S1  (storey ZEMİN KAT, cut at level 1.2; the storeys 1. KAT share this plan)" in text
     assert "S1_plan_overlay.png" in text and "prompt_plans.md" in text and str(tmp_path / "read" / "plan_look.json") in text
     assert "share of the model's cut wall area on a drawn line: 0." in text
+    assert "## Storeys (name, level, height in metres)\n\n- ZEMİN KAT: level 0.0, height 3.0, plan sheet S1\n- 1. KAT: level 3.0, height 3.0" in text
+    assert "`differences`, `parts` and `agrees`" in text
+
+
+def test_the_prompt_asks_for_typed_parts_beside_the_differences():
+    text = pl.PROMPT.read_text(encoding="utf-8")
+    for key in ('"differences"', '"parts"', '"agrees"', '"outline"', '"z0"', '"z1"', '"cls"', '"kind": "box"', '"sheet"', '"what"', '"conf"'):
+        assert key in text, key
+    for words in ('"wall"', '"roof"', '"balcony"', '"stair"', "8 points", "0.15 thick", "except columns", "furniture", 'cause "build"'):
+        assert words in text, words
+    assert "A strong blue mark in a wall" in text                          # the present text stays
+
+
+def test_plans_merge_puts_the_parts_into_extras_once_and_keeps_the_other_items(tmp_path, capsys):
+    read = tmp_path / "read"
+    read.mkdir()
+    assert cli.main(["plans-merge", str(read)]) == 0 and "no plan_look.json" in capsys.readouterr().out
+    look = {"differences": [], "agrees": [], "parts": [{"id": "p1", "kind": "box", "cls": "wall", "sheet": "S1", "outline": [[0, 0], [1, 0], [1, 1]],
+                                                       "z0": 0.0, "z1": 3.0, "what": "post", "conf": 0.7},
+                                                      {"id": "p2", "kind": "box", "cls": "roof", "sheet": "S1", "outline": [[0, 0], [2, 0], [2, 2]],
+                                                       "z0": 2.85, "z1": 3.0, "what": "canopy", "conf": 0.6}]}
+    (read / "plan_look.json").write_text(json.dumps(look), encoding="utf-8")
+    assert cli.main(["plans-merge", str(read)]) == 0                       # no extras.json yet
+    got = json.loads((read / "extras.json").read_text(encoding="utf-8"))
+    assert [(i["id"], i["plan"], i["what"]) for i in got["extras"]] == [("p1", True, "post"), ("p2", True, "canopy")]
+    others = [{"id": "x1", "kind": "box", "sheet": "e1", "x": [0, 1], "levels": [0, 1], "dropped": True, "dropped_why": "w"},
+              {"id": "p2", "kind": "gable", "sheet": "e1", "x": [0, 1], "levels": [0, 1], "judged": "kept"}]
+    old_plan = {"id": "p9", "plan": True, "kind": "box", "sheet": "S1", "outline": [[0, 0], [1, 0], [1, 1]], "z0": 0, "z1": 1, "dropped": True}
+    (read / "extras.json").write_text(json.dumps({"extras": others + [old_plan], "unread": ["u"]}), encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["plans-merge", str(read)]) == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and "2 parts" in out[0] and "2 other items kept" in out[0]
+    once = (read / "extras.json").read_text(encoding="utf-8")
+    got = json.loads(once)
+    assert got["extras"][:2] == others and got["unread"] == ["u"]                # the elevation items keep their flags
+    assert [(i["id"], i.get("plan")) for i in got["extras"][2:]] == [("p1", True), ("plan_p2", True)]   # p9 replaced; p2 taken: renamed
+    assert cli.main(["plans-merge", str(read)]) == 0
+    assert (read / "extras.json").read_text(encoding="utf-8") == once            # idempotent
+    (read / "plan_look.json").write_text(json.dumps({"differences": [], "parts": [], "agrees": []}), encoding="utf-8")
+    assert cli.main(["plans-merge", str(read)]) == 0
+    assert json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"] == others
 
 
 def test_the_gates_measure_counts_the_plan_sheets(house, tmp_path):

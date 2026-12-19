@@ -18,6 +18,10 @@ python -m wenart2.inspect sections-job <check dir> <ingest dir> <inspect dir> --
 The inspector's job file for the model cut along the sections (prompt_sections.md; answer: read/section_fixes.json, the job's folder's parent).
 python -m wenart2.inspect sections-gate <check dir> <ingest dir> <read dir>
 Keep a fix from the sections only when the model built with it matches the elevations and sections better; writes section_fixes_gate.json.
+python -m wenart2.inspect plans-job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <plan_look.json>]
+The inspector's job file for the model cut through each storey (prompt_plans.md; answer: read/plan_look.json, the job's folder's parent).
+python -m wenart2.inspect plans-merge <read dir>
+Put the `parts` of read/plan_look.json into read/extras.json as items placed by their plan outline (`"plan": true`).
 python -m wenart2.inspect roof-gate <check dir> <ingest dir> <read dir>
 Keep the roof plan's planes only when the model built with them matches the elevations better; writes roof_gate.json.
 python -m wenart2.inspect pick-job <build dir> <check dir> <ingest dir> --rooms DIR --kind exterior|interior --tag TAG --out <job.md> --answer <pick.json>
@@ -79,6 +83,8 @@ def main(argv=None):
         lj.add_argument(n)
     lj.add_argument("--out", required=True)
     lj.add_argument("--answer", help="where the answer goes (default: plan_look.json beside the job's folder)")
+    lm = sub.add_parser("plans-merge", help="the plan look's parts into read/extras.json")
+    lm.add_argument("read_dir")
     rg = sub.add_parser("roof-gate", help="drop the roof plan's planes when they do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         rg.add_argument(n)
@@ -137,6 +143,10 @@ def main(argv=None):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(plan.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent.parent / "plan_look.json"), encoding="utf-8")
         print(f"wrote {out.resolve()}")
+        return 0
+    if a.cmd == "plans-merge":
+        from wenart2.inspect import plan
+        print(plan.merge_parts(a.read_dir))
         return 0
     if a.cmd == "sections-gate":
         from wenart2.inspect import section_fixes
