@@ -185,6 +185,25 @@ a ground-level fix can be right on two sides and wrong on two. Floors sit on the
 Open: stairs are solid under the flight and have no landings; no stairwell void in a slab; boxed eaves and cornices; walls
 are one layer (the drawn outer face is often 0.1 to 0.3 m out); a hip with a second, lower hip end; the scoreboard's
 outline measure counts enclosed air (balcony bays) as building on the drawing's side.
+Found in Step 9 (the user: "floor sections seems not counted ... real04 is nothing like the floor drawings ... ground slopes
+gradients not taken into consideration"): the models stood on one flat ground, so a hillside villa's basement, a full glazed
+storey on its garden side, was buried. A reader reads the ground round the building (pass 10, prompt_ground.md: site plan
+spot levels, then the ground lines of sections and elevations, then what a plan draws outside a storey's doors) as points
+(`site.ground`); the build lays triangles through them, level past the last points, cuts the ground under what stands in it,
+and the cameras stand on it (a street camera rises just enough to see the building's foot over a step; a sloped site gets
+`ext_high_2` from the far corner). An elevation's ground is the ground at its nearest front, and its silhouettes end at that
+profile; a level line that runs past both ends of the building is left out (drawn ground and level-mark lines made sheets
+unmeasurable). Every floor plan is counted: `inspect plans` cuts the model level 1.2 m above each storey's floor and lays the
+cut over that storey's plan sheet; the share of cut walls on a drawn line joins every gate's sum beside the outline match
+of sides and sections (a part an elevation suggested and no plan draws is now dropped), and the scoreboard has the column.
+An inspector looks at the cuts floor by floor (stage `plans`, prompt_plans.md) and writes `parts`: solids the plans draw
+and the model lacks (columns, piers, canopies, low walls, steps), placed by their plan outline and gated like the other
+extras. What the plan looks showed: walls and openings sit on the plans almost everywhere; a window above the cut plane
+(a bathroom's, a landing's) is not missing and is marked; real19's set holds two blocks and the client's note stacks them
+as one building (open: the user decides). Strays (titles and a section outside every sheet) are listed in the set job;
+real02 was read again with them (three storeys, a two-pitch roof). The runner redraws plan overlays older than the brief.
+On a slope a terrace above the ground gets its guard; a roof of one form is a slab over the top storey's terraces.
+Open: light wells and sunk yards as pits, ramps, U-shaped and winding stairs, stairwell voids, window surrounds.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are
