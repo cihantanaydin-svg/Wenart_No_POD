@@ -240,7 +240,9 @@ def _build(brief: dict) -> Model:
     if planes_P is not None:
         _plane_roof(m, rf, planes_P, m.top_z, top["name"], in_roof, unary_union(openings_up) if openings_up else None)
     else:
-        _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below, surf)
+        built = _roof(out, brief.get("roof"), top["footprint"], m.top_z, top["name"], below, surf)
+        if built is not None and built.note:
+            m.notes.append(built.note)
     if in_roof:
         m.notes.append("in the roof: " + ", ".join(in_roof))
     if (brief.get("roof") or {}).get("eaves") is not None and brief["roof"]["eaves"] > m.top_z + 0.05 and brief["roof"].get("form") not in (None, "flat", "terrace"):
@@ -673,6 +675,7 @@ class RoofSurface:
     flats: list | None = None
     covers: object = None
     gap: float = IN_ROOF_GAP   # the underside, where the walls of a storey in the roof end: this far under the top
+    note: str | None = None    # a line for the model's notes (a mansard whose break cannot be used, built as a hip)
 
     @property
     def under_regions(self):
@@ -846,8 +849,6 @@ def roof_surface(roof, fp, zb, below=None, P=None):
     if form in ("flat", "terrace"):
         return None
     inferred = roof.get("pitch") is None
-    if form == "mansard":
-        form = "hip"
     mrr = fp.minimum_rotated_rectangle
     cs = list(mrr.exterior.coords)[:4]
     e1 = (cs[1][0] - cs[0][0], cs[1][1] - cs[0][1])
@@ -867,7 +868,7 @@ def roof_surface(roof, fp, zb, below=None, P=None):
     la0 = max(abs((q[0] - c.x) * a[0] + (q[1] - c.y) * a[1]) for q in cs)
     wb0 = max(abs((q[0] - c.x) * b[0] + (q[1] - c.y) * b[1]) for q in cs)
     # gable, shed and barrel: the overhang is the eaves (across the ridge); the ridge ends project a little
-    la = la0 + (ov if form == "hip" else min(ov, END_OVERHANG))
+    la = la0 + (ov if form in ("hip", "mansard") else min(ov, END_OVERHANG))
     wb = wb0 + ov
     if below is not None:  # never past the storey below, grown by ROOF_REACH
         ext = []
@@ -878,7 +879,16 @@ def roof_surface(roof, fp, zb, below=None, P=None):
     t = math.tan(math.radians(pitch))
     f = 0.2  # fascia height
     top = roof.get("top")
-    if top is not None:  # the roof never rises above `top`: lower the pitch (or the arc) so that its highest point sits there
+    note = None
+    if form == "mansard":
+        why = _mansard_why(roof, zb, la, wb)
+        if why is not None:   # built as a hip; a word in the notes when the break was given but cannot be used
+            if roof.get("break") is not None or roof.get("break_in") is not None:
+                note = f"mansard built as a hip: {why}"
+            form = "hip"
+        elif top is not None:
+            inferred = False
+    if top is not None and form != "mansard":  # the roof never rises above `top`: lower the pitch (or the arc) so that its highest point sits there
         avail = max(top - zb - f, 0.05)
         run = {"gable": wb, "shed": 2 * wb, "hip": min(wb, la)}.get(form)
         if run:
@@ -909,20 +919,37 @@ def roof_surface(roof, fp, zb, below=None, P=None):
         verts = [V(s, pb, zb + pz) for s in (-la, la) for pb, pz in prof]
         faces = [list(range(k)), list(range(k, 2 * k))]
         faces += [[i, (i + 1) % k, k + (i + 1) % k, k + i] for i in range(k)]
-    else:  # hip
-        ra = max(la - wb, 0.0)
+    else:  # hip: a fascia ring, then the hip; mansard: the steep lower slopes up to the break ring, then the hip on that ring
+        bi, zr = (roof["break_in"], roof["break"]) if form == "mansard" else (0.0, zb + f)
+        A, B = la - bi, wb - bi                       # the ring the hip stands on, half sizes along and across the ridge
+        ra = max(A - B, 0.0)
+        zh = top if form == "mansard" and top is not None else zr + min(A, B) * t   # the ridge
         verts = [V(sa, sb, zb) for sa, sb in ((-la, -wb), (la, -wb), (la, wb), (-la, wb))]
-        verts += [V(sa, sb, zb + f) for sa, sb in ((-la, -wb), (la, -wb), (la, wb), (-la, wb))]
-        h = f + min(wb, la) * t
+        verts += [V(sa, sb, zr) for sa, sb in ((-A, -B), (A, -B), (A, B), (-A, B))]
         faces = [[0, 1, 2, 3]] + [[i, (i + 1) % 4, 4 + (i + 1) % 4, 4 + i] for i in range(4)]
         if ra > 0:
-            verts += [V(-ra, 0, zb + h), V(ra, 0, zb + h)]
+            verts += [V(-ra, 0, zh), V(ra, 0, zh)]
             faces += [[4, 5, 9, 8], [6, 7, 8, 9], [5, 6, 9], [7, 4, 8]]
         else:
-            verts += [V(0, 0, zb + h)]
+            verts += [V(0, 0, zh)]
             faces += [[4, 5, 8], [5, 6, 8], [6, 7, 8], [7, 4, 8]]
     faces = _outward(verts, faces)
-    return RoofSurface(form, zb, verts, faces, inferred, _regions(verts, faces))
+    return RoofSurface(form, zb, verts, faces, inferred, _regions(verts, faces), note=note)
+
+
+def _mansard_why(roof, zb, la, wb):
+    """Why the mansard cannot be built from its break (level `break`, `break_in` inside the eaves edge), or None. `zb`: the
+    eaves; la, wb: the half sizes of the roof's rectangle."""
+    k, bi, top = roof.get("break"), roof.get("break_in"), roof.get("top")
+    if k is None or bi is None:
+        return "no break" if k is None else "no break_in"
+    if k <= zb + 1e-6:
+        return f"break {k} is not above the eaves {round(zb, 2)}"
+    if top is not None and k >= top - 1e-6:
+        return f"break {k} is not below the top {top}"
+    if bi <= 1e-6 or bi >= min(la, wb) - 1e-3:
+        return f"break_in {bi} leaves no ring inside the eaves (half width {round(min(la, wb), 2)})"
+    return None
 
 
 def _roof(out, roof, fp, zb, storey, below=None, surf=None):
@@ -934,9 +961,10 @@ def _roof(out, roof, fp, zb, storey, below=None, surf=None):
         _add(out, "roof", fp, zb, zb + 0.10, storey, "roof:deck", roof.get("parapet") is None)
         if par > 0.10:
             _add(out, "wall", fp.difference(fp.buffer(-0.2, join_style=2)), zb + 0.10, zb + par, storey, "roof:parapet")
-        return
+        return None
     out.append({"cls": "roof", "polygon": None, "z0": surf.zb, "z1": max(v[2] for v in surf.verts), "storey": storey,
                 "id": f"roof:{surf.form}", "inferred": surf.inferred, "mesh": {"verts": surf.verts, "faces": surf.faces}})
+    return surf
 
 
 def _extra(m, x, P):

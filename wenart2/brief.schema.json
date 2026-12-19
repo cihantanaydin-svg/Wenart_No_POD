@@ -614,6 +614,20 @@
           ],
           "description": "level in m of the eaves line, where the roof starts; null when not marked"
         },
+        "break": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "mansard roofs: level in m of the break line, where the steep lower slopes meet the shallow upper ones"
+        },
+        "break_in": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "mansard roofs: m, how far the break line lies inside the eaves edge, measured level"
+        },
         "planes": {
           "type": "array",
           "items": {
