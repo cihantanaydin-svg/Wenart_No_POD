@@ -356,6 +356,9 @@ def _fit(make, fp, c, d, need, P, res, lens_range, max_shift_y=None, fill=FILL):
     raise RuntimeError("no camera frames the building")
 
 
+SEE_OVER = 0.3   # a street camera sees the building's foot this far over the ground on its way
+
+
 def _street_camera(cid, fp, c, d, pts, eye, h, res=None):
     """Level camera at eye height (`eye(x, y)`: the ground there plus EXTERIOR_EYE) on direction d from the plan centre c. It stands back (the largest of 1.5 x the
     building's height, 1.2 x its width across the view and STREET_MIN_M from the nearest corner) and the lens, 24 to
@@ -420,9 +423,19 @@ def exterior_cameras(model: Model, res=None, streets=None) -> list[dict]:
 
     bp = _building_points(model)
 
-    def eye(x, y):   # a camera stands on the ground of its own place
-        at = getattr(model, "ground_at", None)
-        return (at(x, y) if at else model.ground_z) + EXTERIOR_EYE
+    def eye(x, y):   # a camera stands on the ground of its own place. Where the ground on its way hides the building's foot (a
+        at = getattr(model, "ground_at", None)   # retaining step on a slope), it stands just high enough to see that foot over it
+        if not at:
+            return model.ground_z + EXTERIOR_EYE
+        way = []
+        for k in range(41):
+            px, py = x + (c.x - x) * k / 40, y + (c.y - y) * k / 40
+            if fp.contains(Point(px, py)):
+                break
+            way.append((k, at(px, py)))
+        (n, foot), z = way[-1], at(x, y) + EXTERIOR_EYE
+        over = [(g - foot * k / n) / (1 - k / n) for k, g in way[:-1]] if n else []   # the eye height whose line to the foot clears each point
+        return max([z] + [v + SEE_OVER for v in over if v + SEE_OVER > z])
     cams = [_street_camera("ext_street_l", fp, c, norm((s[0] + 0.9 * t[0], s[1] + 0.9 * t[1])), bp, eye, h, res),
             _street_camera("ext_street_r", fp, c, norm((s[0] - 0.9 * t[0], s[1] - 0.9 * t[1])), bp, eye, h, res),
             high("ext_high", norm((s[0] + 0.5 * t[0], s[1] + 0.5 * t[1])))]

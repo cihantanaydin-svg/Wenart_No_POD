@@ -188,6 +188,19 @@ def test_an_exterior_camera_stands_on_the_ground_of_its_place():
     assert h1[1] * h2[1] < 0 and h1[0] * h2[0] < 0                      # the opposite corner
 
 
+def test_a_street_camera_sees_the_foot_of_the_building_over_a_step_in_the_ground():
+    b = sloped(south=0.0, north=0.0)                                    # flat at 0.00 round the house, a bank down to a yard 3 m lower on the east
+    b["site"]["ground"] += [{"at": [1300, y], "storey": "ZEMİN KAT", "level": -3.0, **EV} for y in (-50, 850)]
+    b["site"]["street_side"] = "right"
+    m = recipe.build(b)
+    cams = {c["id"]: c for c in cameras.exterior_cameras(m)}
+    x, y, z = cams["ext_street_l"]["position"]                          # it stands on the bank: the flat ground before the house is above its eye
+    assert m.ground_at(x, y) + cameras.EXTERIOR_EYE < 0.0
+    assert z == pytest.approx(0.0 + cameras.SEE_OVER, abs=0.05)         # raised just over that ground, no further
+    x, y, z = cams["ext_front"]["position"]                             # square-on from the yard the bank hides nothing: eye height stays
+    assert z == pytest.approx(m.ground_at(x, y) + cameras.EXTERIOR_EYE)
+
+
 # ---------------------------------------------------------------- the elevation's row
 
 def test_an_elevation_stands_on_the_lowest_ground_along_its_fronts():
