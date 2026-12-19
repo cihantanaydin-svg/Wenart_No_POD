@@ -665,9 +665,10 @@ def _furniture(m, f, P, level, items):
     h2, w2 = eb / 2, ew / 2
     if kind in ("sofa", "armchair"):
         part("seat", -h2, h2, -w2, w2, 0.0, SEAT_TOP)
-        part("back", h2 - min(0.18, eb), h2, -w2, w2, SEAT_TOP, SEAT_BACK_TOP)
+        back = h2 - min(0.18, eb)
+        part("back", back, h2, -w2, w2, SEAT_TOP, SEAT_BACK_TOP)
         for name, t0, t1 in (("arm_l", -w2, -w2 + min(0.14, ew / 2)), ("arm_r", w2 - min(0.14, ew / 2), w2)):
-            part(name, -h2, h2, t0, t1, SEAT_TOP, 0.62)
+            part(name, -h2, back, t0, t1, SEAT_TOP, 0.62)       # up to the backrest, not into it: two solids in one place render black
     elif kind in ("chair", "stool"):
         part("seat", -h2, h2, -w2, w2, CHAIR_SEAT[0], CHAIR_SEAT[1], ellipse(1.0) if f.get("round") else None)
         legs(0.04, 0.0, CHAIR_SEAT[0])

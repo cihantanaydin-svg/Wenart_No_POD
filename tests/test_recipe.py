@@ -743,7 +743,8 @@ def test_back_follows_the_back_vector(brief, back):
     parts = sofa_parts(m)
     cy = parts["seat"].centroid.y
     assert (parts["back"].centroid.y - cy) * back[1] > 0.25 and parts["back"].area == pytest.approx(0.18 * 2.0)
-    assert parts["arm_l"].area == pytest.approx(0.14 * 0.8)
+    assert parts["arm_l"].area == pytest.approx(0.14 * (0.8 - 0.18))                 # an arm ends at the backrest
+    assert parts["arm_l"].intersection(parts["back"]).area == pytest.approx(0.0, abs=1e-9)   # two solids in one place render black
 
 
 def test_back_across_the_short_side_when_the_vector_says_so(brief):
