@@ -1424,6 +1424,66 @@ def test_a_mansard_over_a_smaller_attic_stands_on_the_storey_below(brief):
     assert "the mansard stands on the storey below its attic" not in recipe.build(hip).notes
 
 
+def mansard_attic(brief, attic_cm):
+    """A 12 x 8 m storey (x -6..6, y -4..4) and an attic (`attic_cm`, a rect in cm from the storey's corner) in a mansard
+    with its ridge along x: eaves 4.0, break 5.6 one metre in, top 7.0. -> (brief, model, the surface the build uses)."""
+    b = block(brief, [rect(0, 0, 1200, 800), attic_cm], {"form": "mansard", "ridge": "x", "pitch": None, "overhang": 0.5,
+                                                          "eaves": 4.0, "break": 5.6, "break_in": 1.0, "top": 7.0})
+    validate(b)
+    m = recipe.build(b)
+    under, top = m.storeys[0]["footprint"], m.storeys[1]["footprint"]
+    surf = recipe.roof_surface(b["roof"], under.union(top), 6.0, under, attic=top)
+    for x, y, z in roof_top(m)["verts"]:                                            # the slabs' top is this surface
+        assert surf.z(x, y) == pytest.approx(z, abs=1e-6)
+    return b, m, surf
+
+
+def steep(surf):
+    return [pl for _, pl in surf.regions if math.hypot(pl[1], pl[2]) > 1.5]        # the lower slopes rise 1.6 m per metre
+
+
+def test_a_mansard_whose_attic_stands_on_both_end_facades_is_a_gambrel(brief):
+    """The attic stands back 1.5 m on the long sides and stands on both ends: two gable ends, the ridge from end to end."""
+    _, m, surf = mansard_attic(brief, rect(0, 150, 1200, 650))
+    assert "the mansard stands on the storey below its attic" in m.notes
+    assert len(surf.regions) == 4 and roof_top(m)["z1"] == pytest.approx(7.0)
+    for x in (-6.0, -1.5, 0.0, 1.5, 6.0):                                           # the ridge at full height to both ends
+        assert surf.z(x, 0.0) == pytest.approx(7.0)
+    assert surf.z(-5.9, 3.5) == pytest.approx(5.6) and surf.z(5.9, -4.5) == pytest.approx(4.0)   # the break and the eaves at the ends
+    assert len(steep(surf)) == 2 and all(abs(pl[1]) < 1e-9 for pl in steep(surf))  # no steep slope at the ends
+    for x in (-5.9, 5.9):
+        for y in (0.1, 2.0):                                                        # the attic's end wall up to the underside
+            assert solid_at(m, "wall", (x, y), surf.under(x, y) - 0.02)
+            assert not solid_at(m, "wall", (x, y), surf.under(x, y) + 0.02)
+        assert solid_at(m, "wall", (x, 3.2), surf.under(x, 3.2) - 0.02, "S0")    # beside it the storey below closes the gable
+
+
+def test_a_mansard_whose_attic_stands_on_one_end_has_a_gable_there_and_a_hip_at_the_other(brief):
+    _, m, surf = mansard_attic(brief, rect(150, 150, 1200, 650))
+    assert len(surf.regions) == 6 and len(steep(surf)) == 3
+    assert [pl[1] > 0 for pl in steep(surf) if abs(pl[1]) > 1e-9] == [True]       # one steep slope at the west end, none at the east
+    assert surf.z(6.0, 0.0) == pytest.approx(7.0) and surf.z(-2.0, 0.0) == pytest.approx(7.0)   # the ridge from the hip to the gable
+    assert surf.z(-5.5, 0.0) == pytest.approx(5.6) and surf.z(-3.75, 0.0) == pytest.approx(6.3)  # the west end: the break, then the hip
+    assert solid_at(m, "wall", (5.9, 0.1), surf.under(5.9, 0.1) - 0.02)
+
+
+def test_a_mansard_whose_attic_stands_back_everywhere_is_as_before(brief):
+    b, _, surf = mansard_attic(brief, rect(150, 150, 1050, 650))
+    m = recipe.build(b)
+    plain = recipe.roof_surface(b["roof"], m.storeys[0]["footprint"], 6.0, m.storeys[0]["footprint"])
+    assert [c for v in surf.verts for c in v] == pytest.approx([c for v in plain.verts for c in v])
+    assert len(surf.regions) == 8 and len(steep(surf)) == 4
+
+
+def test_a_mansard_ring_wider_than_long_keeps_a_ridge_across(brief):
+    """The ridge is read along the short side: the hip on the ring runs its ridge along the long side, not to one apex."""
+    m, surf = surface_of(mansard_box(brief, ridge="y"))
+    assert len(surf.regions) == 8 and roof_top(m)["z1"] == pytest.approx(9.0)
+    for x in (-2.0, 0.0, 2.0):
+        assert surf.z(x, 0.0) == pytest.approx(9.0)
+    assert surf.z(3.75, 0.0) == pytest.approx(8.5)                                  # the ends: 1 m up over 3.5 m from the ring
+
+
 # ---------------------------------------------------------------- a terrace cut into a roof of planes
 
 def cut_in(brief):
