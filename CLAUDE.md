@@ -56,7 +56,7 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2 run <p> [<p> ...] --pod --max-minutes 120 --max-usd 5   # golden/<p>/*.dwg to results/run/<p>/ sheets
     python3 -m wenart2 status <p>                                             # one line per stage (out/<p>/run.json)
 
-Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, roof, extras, structure, sections,
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, ground, model, roof, extras, structure, sections,
 section_fixes, furniture, views, room_words, paint, pick, sheets. A stage whose outputs are there is skipped; `--until STAGE` stops early; `--redo STAGE`
 forgets a stage and the later ones. An AI stage is answered through the Claude API when `ANTHROPIC_API_KEY` is set (`wenart2/ai.py`, not yet
 run live). Without a key the runner prints the waiting job files (role, path) and exits 3; session subagents answer
@@ -71,6 +71,7 @@ The same by hand, stage by stage:
     python3 -m wenart2.check out/<p>/ingest out/<p>/read --out out/<p>/check     # brief.json, check.json, mismatches.json
     python3 -m wenart2.check packets out/<p>/ingest out/<p>/check --out out/<p>/second   # readers answer <id>.answer.json (prompt_second_look.md)
     python3 -m wenart2.check apply out/<p>/read out/<p>/second                          # then run check again
+    python3 -m wenart2.read.ground out/<p>/check/brief.json out/<p>/ingest out/<p>/read   # job: the ground's levels (answer read/ground.json), then check again
     python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --blend   # the 3D model alone: model.blend, model.glb
     python3 -m wenart2.build out/<p>/check/brief.json --out out/<p>/build --exterior --interior "<storey>/<room id>"
     python3 scripts/pod.py up --purpose "..." --max-minutes 120 --max-usd 5 --min-vram 32 && python3 scripts/pod.py deploy

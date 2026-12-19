@@ -853,6 +853,37 @@
             "type": "string"
           },
           "description": "every side of the plan that faces a street (up, down, left, right); two sides mean a corner plot"
+        },
+        "ground": {
+          "type": "array",
+          "description": "the finished ground right outside the building (read/ground.json, wenart2/check/ground.py): points with their levels; the build lays a sloped ground through them",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/item"
+              }
+            ],
+            "required": [
+              "at",
+              "storey",
+              "level"
+            ],
+            "unevaluatedProperties": false,
+            "properties": {
+              "at": {
+                "$ref": "#/$defs/pt",
+                "description": "a plan point in the storey's own plan units (as an opening's `at`)"
+              },
+              "storey": {
+                "type": "string",
+                "description": "the storey whose plan the point is given on"
+              },
+              "level": {
+                "type": "number",
+                "description": "the ground's level in m against level 0.00"
+              }
+            }
+          }
         }
       }
     },

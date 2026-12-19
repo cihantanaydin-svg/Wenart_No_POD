@@ -5,6 +5,9 @@ A prism is {cls, polygon (shapely, holes allowed), z0, z1, storey, id, inferred}
 polygon None. A pitched roof is a slab ROOF_SLAB thick under each of its slopes; the space under it is open. All lengths are metres, the origin is the building's centre in plan,
 z is the absolute level (0 = level 0.00 of the drawings).
 
+The ground is flat at `site.ground_level`, or, with the brief's ground points (`site.ground`), triangles through them, each a
+slab GROUND_THICK thick under its sloped top (`Ground`, `Model.ground_at`).
+
 Walls of a storey = footprint minus the rooms, cut in z bands so every opening is a real hole (no booleans).
 The rooms are first clipped to the footprint shrunk by OUTER_WALL, so a wrong room outline can thin an inner wall
 but never remove the facade.
@@ -16,9 +19,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from shapely import affinity, constrained_delaunay_triangles
-from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
+from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, box
 from shapely.geometry.polygon import orient
-from shapely.ops import unary_union
+from shapely.ops import triangulate, unary_union
 
 from wenart2.build.classes import CLASSES, MASK_COLOURS, PASS_INDEX  # noqa: F401
 
@@ -26,6 +29,7 @@ SLAB = 0.25          # floor slab thickness, and the gap between a storey's wall
 SHELL = 0.25         # wall thickness of a storey that has an outline and no rooms
 OUTER_WALL = 0.20    # the outer wall is at least this thick all round, whatever the rooms say
 GROUND_RADIUS = 300.0
+GROUND_THICK = 0.3   # the ground is a slab this thick under its surface
 CUT_HALF_DEPTH = 0.25   # an opening cuts this far each side of the wall's centre line
 FRAME_W, FRAME_HALF_DEPTH, GLASS_HALF_DEPTH, LEAF_HALF_DEPTH = 0.05, 0.07, 0.01, 0.025
 DEFAULTS = {"door": (0.0, 2.10), "window": (0.90, 1.40), "glazed_door": (0.0, 2.20)}  # (sill, height)
@@ -70,6 +74,11 @@ class Model:
     storeys: list = field(default_factory=list)    # {name, level, z1, footprint}
     notes: list = field(default_factory=list)      # what the build left out, in words
     furniture: list = field(default_factory=list)  # {id, kind, storey, polygon, top}: the footprints, for the cameras
+    ground: object = None                          # the Ground (flat or sloped); None: flat at ground_z
+
+    def ground_at(self, x, y) -> float:
+        """The finished ground's level at a plan point (metres, centred plan)."""
+        return self.ground.at(x, y) if self.ground is not None else self.ground_z
 
 
 GUARD = 1.0           # balcony and terrace guard height above the floor
@@ -99,7 +108,9 @@ def build(brief: dict) -> Model:
         return _build(brief)
 
 
-def _build(brief: dict) -> Model:
+def _frame(brief: dict):
+    """How every storey's plan lands in the model: (storeys by level, by name, plan_of, Pof, origin). Pof(storey) maps a point
+    in that storey's plan units to metres, centred (each plan moved so its anchor lies on the lowest anchored storey's)."""
     u = float(brief["unit_m"])
     storeys = sorted(brief["storeys"], key=lambda s: s["level"])
     byname = {s["name"]: s for s in storeys}
@@ -130,6 +141,13 @@ def _build(brief: dict) -> Model:
         dx, dy = shift(s)
         return lambda q: ((q[0] + dx) * u - ox, (q[1] + dy) * u - oy)
 
+    return storeys, byname, plan_of, Pof, (ox, oy)
+
+
+def _build(brief: dict) -> Model:
+    storeys, byname, plan_of, Pof, (ox, oy) = _frame(brief)
+    u = float(brief["unit_m"])
+
     def ring(r, s):
         return Polygon([Pof(s)(q) for q in r]).buffer(0)
 
@@ -146,11 +164,15 @@ def _build(brief: dict) -> Model:
         return fp, ru
 
     site = brief.get("site") or {}
-    gl = site.get("ground_level") or 0.0
-    m = Model(ground_z=gl, street_side=site.get("street_side"), origin=(ox, oy))
+    notes = []
+    gnd = _ground(site, byname, Pof, notes)
+    gl = gnd.level
+    m = Model(ground_z=gl, street_side=site.get("street_side"), origin=(ox, oy), ground=gnd, notes=notes)
     out = m.prisms
     fps, carry = [], []
-    low = next((i for i, s in enumerate(storeys) if s["level"] >= gl - 0.05), 0)   # the lowest storey above the ground
+
+    def low_at(z):   # the lowest storey at or above the ground level z
+        return next((i for i, s in enumerate(storeys) if s["level"] >= z - 0.05), 0)
     zmax = storeys[-1]["level"] + storeys[-1]["height"] - SLAB   # a tall panel stops at the top storey's ceiling
     rf = brief.get("roof") or {}
     surf, in_roof, openings_up, base = None, [], [], None   # eaves below the top storey's ceiling: the top storey is an attic inside the roof; openings_up: the dormers' plans
@@ -243,11 +265,12 @@ def _build(brief: dict) -> Model:
                 _stair(out, ring(st["outline"], s), st.get("up"), level, nxt - level, name, k)
         balconies = [ring(b["outline"], s) for b in p.get("balconies") or []]
         for k, b in enumerate(p.get("balconies") or []):
-            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None, ground=i == low)
-        if i == 0 and level > gl + 0.05:   # the lowest floor is above the ground: carry it down on a solid base
-            _add(out, "wall", fp, gl, level - SLAB, name, f"{name}:plinth", True)
-            _add(out, "wall", unary_union(balconies).difference(fp) if balconies else None, gl, level - 0.15, name,
-                 f"{name}:plinth_balcony", True)
+            on = gnd.at(*balconies[k].representative_point().coords[0]) if not balconies[k].is_empty else gl
+            _balcony(out, balconies[k], fp, b, level, name, k, fps[-2][1] if len(fps) > 1 else None, ground=i == low_at(on))
+        if i == 0 and level > gnd.low_under(fp) + 0.05:   # the lowest floor is above the ground: carry it down on a solid base
+            _add(out, "wall", fp, gnd.low_under(fp), level - SLAB, name, f"{name}:plinth", True)
+            rest = unary_union(balconies).difference(fp) if balconies else None
+            _add(out, "wall", rest, gnd.low_under(rest) if rest is not None else gl, level - 0.15, name, f"{name}:plinth_balcony", True)
 
     for f in brief.get("furniture") or []:   # the plan's furniture as plain solids
         s = byname.get(f["storey"])
@@ -275,13 +298,88 @@ def _build(brief: dict) -> Model:
         _add(out, "wall", top["footprint"], m.top_z, brief["roof"]["eaves"], top["name"], "roof:eaves_wall", True)   # walls up to the eaves
     for x in brief.get("extras") or []:   # parts the elevations show beyond the plain model
         _extra(m, x, lambda q: (q[0] * u - ox, q[1] * u - oy))
-    ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
-    low = [f for lv, f in fps if lv <= gl + 0.05]
-    low += [q["polygon"] for q in out if q["cls"] == "balcony" and q["z0"] < gl + 1e-6 and q["z1"] > gl - 0.3]   # a terrace slab lying in the ground
-    if low:
-        ground = ground.difference(unary_union(low))
-    _add(out, "ground", ground, gl - 0.3, gl, "site", "ground")
+    slabs = [q for q in out if q["cls"] == "balcony" and q.get("polygon") is not None]
+    if gnd.flat:
+        ground = box(-GROUND_RADIUS, -GROUND_RADIUS, GROUND_RADIUS, GROUND_RADIUS)
+        low = [f for lv, f in fps if lv <= gl + 0.05]
+        low += [q["polygon"] for q in slabs if q["z0"] < gl + 1e-6 and q["z1"] > gl - 0.3]   # a terrace slab lying in the ground
+        if low:
+            ground = ground.difference(unary_union(low))
+        _add(out, "ground", ground, gl - GROUND_THICK, gl, "site", "ground")
+        return m
+    for tri, pl in gnd.tris:   # a sloped ground: cut where a storey's floor or a terrace slab reaches below the surface
+        cut = [_half(f, pl, lv - 0.05, True) for lv, f in fps]
+        cut += [_half(_half(q["polygon"], pl, q["z0"] - 1e-6, True), pl, q["z1"] + GROUND_THICK, False) for q in slabs]
+        _add_sloped(out, "ground", tri.difference(unary_union(cut)), _lower(pl, GROUND_THICK), pl, "site", "ground")
     return m
+
+
+@dataclass
+class Ground:
+    """The finished ground: flat at `level`, or (`tris`) triangles in plan, each with the plane (c0, cx, cy) of its surface,
+    through the brief's ground points and the ground square's four far corners. `level`: the flat level, or the lowest point's."""
+    level: float = 0.0
+    tris: list = field(default_factory=list)       # (Polygon, plane)
+    points: list = field(default_factory=list)     # (x, y, level) in the model's metres
+
+    @property
+    def flat(self) -> bool:
+        return not self.tris
+
+    def at(self, x, y) -> float:
+        if not self.tris:
+            return self.level
+        q = Point(x, y)
+        return _zv(min(self.tris, key=lambda t: t[0].distance(q))[1], x, y)
+
+    def low_under(self, geom) -> float:
+        """The lowest ground under a plan geometry (the surface is flat in each triangle: its lowest point is a corner of the
+        geometry or a ground point inside it)."""
+        if not self.tris or geom is None or geom.is_empty:
+            return self.level
+        pts = [c for g in _parts(geom) for c in g.exterior.coords]
+        pts += [(x, y) for x, y, _ in self.points if geom.covers(Point(x, y))]
+        return min(self.at(x, y) for x, y in pts) if pts else self.level
+
+
+def _ground(site, byname, Pof, notes) -> Ground:
+    """The ground of `site`: flat at `ground_level` without points, flat at the point's level with one, else sloped."""
+    pts, seen = [], set()
+    for g in site.get("ground") or []:
+        s = byname.get(g.get("storey"))
+        if s is None:
+            notes.append(f"ground point left out: no storey named {g.get('storey')!r}")
+            continue
+        x, y = Pof(s)(g["at"])
+        if (round(x, 3), round(y, 3)) in seen:
+            notes.append(f"ground point left out: a second point at {g['at']}")
+            continue
+        seen.add((round(x, 3), round(y, 3)))
+        pts.append((x, y, float(g["level"])))
+    if not pts:
+        return Ground(level=float(site.get("ground_level") or 0.0))
+    if len(pts) == 1:
+        return Ground(level=pts[0][2], points=pts)
+    r = GROUND_RADIUS
+    far = [(cx, cy, min(pts, key=lambda q: math.hypot(q[0] - cx, q[1] - cy))[2]) for cx, cy in ((-r, -r), (r, -r), (r, r), (-r, r))]
+    z = {(round(x, 6), round(y, 6)): lv for x, y, lv in pts + far}
+    tris = []
+    for t in triangulate(MultiPoint([(x, y) for x, y, _ in pts + far])):
+        (x0, y0), (x1, y1), (x2, y2) = list(t.exterior.coords)[:3]
+        z0, z1, z2 = (z[(round(a, 6), round(b, 6))] for a, b in ((x0, y0), (x1, y1), (x2, y2)))
+        det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(det) < 1e-9:
+            continue
+        cx = ((z1 - z0) * (y2 - y0) - (z2 - z0) * (y1 - y0)) / det
+        cy = ((x1 - x0) * (z2 - z0) - (x2 - x0) * (z1 - z0)) / det
+        tris.append((t, (z0 - cx * x0 - cy * y0, cx, cy)))
+    return Ground(level=min(q[2] for q in pts), tris=tris, points=pts)
+
+
+def ground_surface(brief: dict) -> Ground:
+    """The brief's ground in the model's metres, without building the model."""
+    _, byname, _, Pof, _ = _frame(brief)
+    return _ground(brief.get("site") or {}, byname, Pof, [])
 
 
 def prisms(brief: dict) -> list[dict]:
@@ -1145,8 +1243,9 @@ def _extra(m, x, P):
     for k, q in enumerate(x.get("posts") or []):
         px, py = P(q)
         top_z, spot = under(px, py), Point(px, py).buffer(POST_REACH)
-        base = max([p["z1"] for p in solid if p["z1"] <= top_z - POST_MIN and p["polygon"].intersects(spot)], default=m.ground_z)
-        _add(m.prisms, "wall", box(px - h, py - h, px + h, py + h), max(base, m.ground_z), top_z, "extras", f"{pid}:post{k}")
+        foot = m.ground_at(px, py)
+        base = max([p["z1"] for p in solid if p["z1"] <= top_z - POST_MIN and p["polygon"].intersects(spot)], default=foot)
+        _add(m.prisms, "wall", box(px - h, py - h, px + h, py + h), max(base, foot), top_z, "extras", f"{pid}:post{k}")
 
 
 # ---------------------------------------------------------------- furniture

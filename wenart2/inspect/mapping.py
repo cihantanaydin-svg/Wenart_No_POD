@@ -60,6 +60,51 @@ def wall_directions(brief, sheet_side, plan_side):
     return (square if float(square @ n) >= 0 else -square), t      # north arrow says (it leans 30 degrees on real13, 27 on real07)
 
 
+OUT_M, STEP_M = 0.5, 0.25    # the ground along a front is sampled this far outside the wall, this often
+
+
+def site_ground(brief):
+    """The brief's ground (recipe.Ground) when it has ground points, else None (flat at site.ground_level, as before)."""
+    if not (brief.get("site") or {}).get("ground"):
+        return None
+    from wenart2.build import recipe
+    return recipe.ground_surface(brief)
+
+
+def front_points(brief, origin, n) -> np.ndarray:
+    """World points (k, 2) OUT_M outside the outer walls that face n (the storeys' outlines), every STEP_M."""
+    from wenart2.check.roof import stack_shift
+    u = float(brief["unit_m"])
+    storeys = brief.get("storeys", [])
+    pts = []
+    for si in sorted(set(fac._sources(storeys))):
+        ring = storeys[si].get("outline") or []
+        if len(ring) < 3:
+            continue
+        sh = np.asarray(stack_shift(brief, storeys[si]), float)
+        for a, b, en in fac._edges(ring):
+            if float(np.dot(en, n)) < 0.3:
+                continue
+            L = float(np.hypot(*(b - a))) * u
+            for f in np.linspace(0.0, 1.0, max(2, int(L / STEP_M) + 1)):
+                pts.append(((a + (b - a) * f + sh) * u - np.asarray(origin) + en * OUT_M))
+    return np.array(pts, float).reshape(-1, 2)
+
+
+def ground_along(gnd, xy, to_x):
+    """(lowest ground, profile) along world points xy: the profile is (X, height) rows sorted by X (X = to_x(x, y)), the
+    lowest height per STEP_M of X; (gnd.level, None) when the ground is flat or there are no points."""
+    if gnd.flat or not len(xy):
+        return float(gnd.level), None
+    h = np.array([gnd.at(x, y) for x, y in xy])
+    X = np.asarray(to_x(xy[:, 0], xy[:, 1]), float)
+    rows = {}
+    for x, z in zip(np.round(X / STEP_M).astype(int), h):
+        rows[x] = min(rows.get(x, np.inf), z)
+    prof = np.array(sorted((k * STEP_M, z) for k, z in rows.items()))
+    return float(h.min()), prof
+
+
 class SideMap:
     """Sheet (x, y), side (along, height) and world (x, y, z) of one elevation sheet. All methods take numbers or arrays."""
 
@@ -80,6 +125,11 @@ class SideMap:
         self.origin = tuple(origin)
         self.anchor = world_anchor(brief, origin)
         self.n, self.t = wall_directions(brief, side, self.plan_side)
+        self.ground_profile = None          # a sloped ground: (X, height) of the ground along the fronts this side shows
+        gnd = site_ground(brief)
+        if gnd is not None:
+            xy = front_points(brief, origin, self.n)
+            self.ground, self.ground_profile = ground_along(gnd, xy, lambda x, y: self.world_to_elev(x, y, 0.0)[0])
 
     # sheet <-> side
     def sheet_to_side(self, x, y):

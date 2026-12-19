@@ -190,12 +190,27 @@ def _fill_triangle(zbuf, ids, u, v, d, owner):
     sid[upd] = owner
 
 
-def model_picture(r, fr, with_ground_line=True):
+def model_picture(r, fr, with_ground_line=True, profile=None):
     img = r["rgb"].copy()
     img[r["edges"]] = INK
     if with_ground_line and 0 <= r["row_ground"] < fr.h:
         img[r["row_ground"]] = INK
+    if profile is not None:
+        draw_ground(img, profile, fr, INK)
     return img
+
+
+def draw_ground(img, profile, fr: Frame, colour):
+    """A sloped ground in a picture: under the profile ((X, height) rows) the picture fades to EARTH, the profile in `colour`."""
+    if profile is None or len(profile) < 2:
+        return
+    u, v = fr.uv(profile[:, 0], profile[:, 1])
+    cols = np.arange(fr.w) + 0.5
+    top = np.interp(cols, u, v, left=np.nan, right=np.nan)
+    under = np.arange(fr.h)[:, None] > top[None, :]
+    img[under] = (img[under].astype(np.float32) * 0.4 + np.array(EARTH, np.float32) * 0.6).astype(np.uint8)
+    pts = np.round(np.column_stack([u, v]) * 16).astype(np.int32)
+    cv2.polylines(img, [pts], False, colour, 2, cv2.LINE_AA, 4)
 
 
 # ---------------------------------------------------------------- the drawing
@@ -454,11 +469,12 @@ def process_sheet(brief, check, prisms, ingest_dir, sheet, out_dir, origin=None)
     white = np.full((fr.h, fr.w, 3), 255, np.uint8)
     drawing = white.copy()
     draw_lines(drawing, segs, fr, GREY)
-    model = model_picture(r, fr)
+    model = model_picture(r, fr, profile=m.ground_profile)
     overlay = (r["rgb"].astype(np.float32) * 0.5 + 127.5).astype(np.uint8)
     overlay[r["edges"]] = ORANGE
     if 0 <= r["row_ground"] < fr.h:
         overlay[r["row_ground"]] = ORANGE
+    draw_ground(overlay, m.ground_profile, fr, ORANGE)
     draw_lines(overlay, segs, fr, BLUE)
     diff = diff_picture(sil, mod, segs, fr)
     for name, img in (("drawing", drawing), ("model", model), ("overlay", overlay), ("diff", diff)):
