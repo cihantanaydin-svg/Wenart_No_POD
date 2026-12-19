@@ -56,27 +56,49 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
 
 # ---------------------------------------------------------------- the gate
 
+class Sides:
+    """The fitted elevation sheets of a project: the outline score of a model on each (the sheet's lines are read once)."""
+
+    def __init__(self, brief, check, ingest_dir):
+        fits = (check.get("facade") or {}).get("sides", {})
+        self.brief, self.check, self.ingest_dir, self.cache = brief, check, ingest_dir, {}
+        self.fitted = [s["id"] for s in brief.get("sheets", [])
+                       if s.get("role") == "elevation" and s["id"] in fits and s.get("zero_y") is not None]
+
+    def scores(self, model) -> dict:
+        from wenart2.build import recipe          # looked up per call
+        out = {}
+        for sid in self.fitted:
+            m = SideMap(self.brief, self.check, sid, model.origin)
+            if sid not in self.cache:
+                self.cache[sid] = el.sheet_segments(self.ingest_dir, self.brief, m)
+            out[sid] = el.score(recipe.to_json(model.prisms), m, self.cache[sid])
+        return out
+
+
+def compare(with_, without) -> dict:
+    """The verdict row of two score sets (Sides.scores): the IoU summed over every side usable in both. Higher with = kept,
+    lower = dropped, between = unmeasured (left to the judges)."""
+    pairs = [(with_[sid], without[sid]) for sid in with_ if with_[sid]["usable"] and without[sid]["usable"]]
+    if not pairs:
+        return {"verdict": "unmeasured", "why": "no side has a usable silhouette measure"}
+    a, b = round(sum(q["iou"] for q, _ in pairs), 4), round(sum(q["iou"] for _, q in pairs), 4)
+    row = {"iou_with": a, "iou_without": b, "sides": len(pairs)}
+    if a > b + GATE_MIN:
+        row["verdict"] = "kept"
+    elif a < b - GATE_MIN:
+        row.update(verdict="dropped", why=f"{a} with against {b} without")
+    else:
+        row.update(verdict="unmeasured", why="the outline does not change: left to the judges")
+    return row
+
+
 def gate(check_dir, ingest_dir, read_dir) -> dict:
     from wenart2.build import recipe          # looked up per call
     brief, check = _load(Path(check_dir) / "brief.json"), _load(Path(check_dir) / "check.json")
-    fits = (check.get("facade") or {}).get("sides", {})
-    sheets = {s["id"]: s for s in brief.get("sheets", [])}
     extras = brief.get("extras") or []
-    base = recipe.build(brief)
-    cache = {}
-
-    def side(sid, model):
-        m = SideMap(brief, check, sid, model.origin)
-        if sid not in cache:
-            cache[sid] = el.sheet_segments(ingest_dir, brief, m)
-        return m, cache[sid]
-
-    def iou(sid, model):
-        m, segs = side(sid, model)
-        return el.score(recipe.to_json(model.prisms), m, segs)
-
-    fitted = [sid for sid, sh in sheets.items() if sh.get("role") == "elevation" and sid in fits and sh.get("zero_y") is not None]
-    with_all = {sid: iou(sid, base) for sid in fitted} if extras else {}
+    sides = Sides(brief, check, ingest_dir)
+    with_all = sides.scores(recipe.build(brief)) if extras else {}
     read = Path(read_dir)
     f = read / "extras.json"
     judged = {it.get("id") for it in _load(f).get("extras", []) if it.get("judged") == "kept"} if f.is_file() else set()
@@ -87,20 +109,7 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
             res[x["id"]] = dict(row, verdict="kept", why="by the judges")
             print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): kept (by the judges)")
             continue
-        without = recipe.build({**brief, "extras": [y for y in extras if y is not x]})
-        pairs = [(with_all[sid], iou(sid, without)) for sid in fitted]
-        pairs = [(a, b) for a, b in pairs if a["usable"] and b["usable"]]      # every side that can be measured counts
-        if not pairs:
-            row.update(verdict="unmeasured", why="no side has a usable silhouette measure")
-        else:
-            a, b = round(sum(q["iou"] for q, _ in pairs), 4), round(sum(q["iou"] for _, q in pairs), 4)
-            row.update(iou_with=a, iou_without=b, sides=len(pairs))
-            if a > b + GATE_MIN:
-                row["verdict"] = "kept"
-            elif a < b - GATE_MIN:
-                row.update(verdict="dropped", why=f"{a} with against {b} without")
-            else:
-                row.update(verdict="unmeasured", why="the outline does not change: left to the judges")
+        row.update(compare(with_all, sides.scores(recipe.build({**brief, "extras": [y for y in extras if y is not x]}))))
         res[x["id"]] = row
         print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): {row['verdict']}"
               + (f", iou {row['iou_with']} with, {row['iou_without']} without" if "iou_with" in row else "")
