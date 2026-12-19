@@ -17,7 +17,6 @@ from wenart2.inspect import structure
 
 HERE = Path(__file__).resolve().parent
 PROMPT = HERE / "prompt_sections.md"
-GUARD = 1.0                   # m: the build's balcony guard when the brief gives none (recipe._balcony)
 NONE = '{"fixes": [], "unread": ["no section could be laid over the model"]}'
 
 
@@ -68,9 +67,9 @@ def model_now(brief) -> list[str]:
     sill, h = recipe.DEFAULTS["window"]
     out += ["", "Sizes the build uses everywhere (metres):",
             f"- slab {recipe.SLAB}, window sill {sill}, window head {round(sill + h, 2)}, door head {recipe.DEFAULTS['door'][1]}, "
-            f"guard {GUARD}, roof_slab {recipe.PLANE_THICK}"]
+            f"guard {recipe.GUARD}, roof_slab {recipe.ROOF_SLAB}"]
     if brief.get("build"):
-        out.append("- fixes before set (the build does not use them yet): " + ", ".join(f"{k} {v}" for k, v in brief["build"].items()))
+        out.append("- of these the brief already sets: " + ", ".join(f"{k} {v}" for k, v in brief["build"].items()))
     return out
 
 

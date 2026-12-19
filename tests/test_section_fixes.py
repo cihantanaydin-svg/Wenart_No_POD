@@ -159,9 +159,9 @@ def test_sides_score_a_section_and_compare_counts_it(tmp_path):
     assert len(extras.Sides(b2, {}, tmp_path / "ingest").sections) == 1
 
 
-def test_sections_gate_keeps_a_good_fix_drops_a_bad_one_and_leaves_build_fixes_unmeasured(tmp_path, capsys):
+def test_sections_gate_keeps_a_good_fix_drops_a_bad_one_and_measures_a_build_fix(tmp_path, capsys):
     # drawn as the model with the storey 3.0 m high and the flat roof's own parapet. s1 raised the storey from 2.5 to 3.0 (good),
-    # s2 sets the slab (not used by the build yet), s3 raised the parapet to 1.5 m (bad): with both the model is 1 m too high, and
+    # s2 sets the slab (measured like the others: the build reads it), s3 raised the parapet to 1.5 m (bad): with both the model is 1 m too high, and
     # without s1 too it is closer; s3 goes first, then s1 is measured again and kept
     good = section_brief()
     top = extent(recipe.to_json(recipe.build(good).prisms))[1]
@@ -175,7 +175,7 @@ def test_sections_gate_keeps_a_good_fix_drops_a_bad_one_and_leaves_build_fixes_u
     write(read, section=[sfix("s1", "storey", "K", height=3.0), sfix("s2", "build", slab=0.15), sfix("s3", "roof", parapet=1.5)])
     assert cli.main(["sections-gate", str(tmp_path / "check"), str(tmp_path / "ingest"), str(read)]) == 0
     g = json.loads((read / "section_fixes_gate.json").read_text())["fixes"]
-    assert g["s2"] == {"verdict": "unmeasured", "why": "the build does not use it yet"}
+    assert g["s2"]["verdict"] in ("kept", "unmeasured", "dropped") and "iou_with" in g["s2"]      # measured, whatever it comes to
     assert g["s3"]["verdict"] == "dropped" and g["s3"]["sections"] == 1 and g["s1"]["verdict"] == "kept"
     fixes = {x["id"]: x for x in json.loads((read / "section_fixes.json").read_text())["fixes"]}
     assert fixes["s3"]["dropped"] is True and "dropped" not in fixes["s1"] and "dropped" not in fixes["s2"]

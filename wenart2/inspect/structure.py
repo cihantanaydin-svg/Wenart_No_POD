@@ -66,7 +66,7 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
 # ---------------------------------------------------------------- the gate
 
 FILES = {"structure": ("structure.json", "", "structure_gate.json"), "sections": ("section_fixes.json", "s:", "section_fixes_gate.json")}
-UNMEASURED = ("build",)       # kinds the build does not read yet: the model does not change, the fix stays unmeasured
+UNMEASURED = ()               # fix kinds the build does not read (none now): such a fix would stay unmeasured
 ONE = ("roof", "site", "build")
 
 
