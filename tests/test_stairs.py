@@ -147,3 +147,49 @@ def test_a_stair_on_the_top_storey_opens_nothing():
     m = recipe.build(b)
     assert not [p for p in m.prisms if p["cls"] == "stair"] and "stair with no storey above, not built: 1. KAT:stair0" in m.notes
     assert all(len(p["polygon"].interiors) == 0 for p in m.prisms if p["cls"] in ("floor", "ceiling"))
+
+
+def wall_at(m, storey, x, y):
+    return any(p["cls"] == "wall" and p["storey"] == storey and p["polygon"].contains(Point(x, y)) for p in m.prisms)
+
+
+def test_a_stair_and_its_stairwell_are_open_space_where_no_room_is_drawn():
+    b = json.loads((FIX / "house.json").read_text())
+    b["storeys"][0]["rooms"][0]["outline"] = rect(360, 25, 600, 775)   # no stair hall drawn: the stair's place is no room
+    b["storeys"][1]["rooms"][0]["outline"] = rect(360, 25, 975, 775)   # and none above it
+    plain = recipe.build(copy.deepcopy(b))
+    assert wall_at(plain, "ZEMİN KAT", -2.8, -0.5) and wall_at(plain, "1. KAT", -2.8, -0.5)   # with no stair: wall fill
+    b["storeys"][0]["stairs"] = [{"outline": rect(100, 100, 340, 600), "up": [0, 1], "form": "u",
+                                  "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}]
+    m = recipe.build(b)
+    for storey in ("ZEMİN KAT", "1. KAT"):                                 # the stair, and the stairwell above it
+        assert not any(wall_at(m, storey, x, y) for x in (-3.9, -2.8, -1.7) for y in (-2.9, -0.5, 1.9))
+        assert wall_at(m, storey, -4.9, -0.5)                              # the outer wall stays
+        assert wall_at(m, storey, -1.5, -0.5)                              # so does the wall left between the stair and the room
+    assert pieces(m)
+
+
+def arriving(base, top, below=True):
+    b = json.loads((FIX / "house.json").read_text())
+    st = {"outline": rect(100, 100, 340, 600), "up": [0, 1], "form": "u", "ev": {"sheet": "S1"}, "conf": 0.9, "by": "model"}
+    if below:
+        b["storeys"][0]["stairs"] = [dict(st)]
+    b["storeys"][1]["stairs"] = [{**st, "base": base, "top": top}]   # the upper plan draws the same stair, with the lower levels
+    return recipe.build(b)
+
+
+def test_a_stair_drawn_where_it_arrives_is_built_once():
+    m = arriving(0.0, 3.0)
+    assert not [p for p in m.prisms if p["cls"] == "stair" and p["storey"] == "1. KAT"]
+    assert "stair that arrives from below, not built again: 1. KAT:stair0" in m.notes
+    assert pieces(m) and max(p["z1"] for p in pieces(m)) == pytest.approx(3.0 - RISE)   # the lower one, as before
+
+
+@pytest.mark.parametrize("base, top, below", [(0.0, 3.0, False),    # no stair below on that place: build as before
+                                              (1.0, 3.0, True),     # climbs from above the floor below: not that stair
+                                              (3.0, 3.5, True)])    # rises above this storey's level: steps of its own
+def test_a_stair_with_levels_that_do_not_arrive_from_below_is_built_as_before(base, top, below):
+    m = arriving(base, top, below)
+    up = [p for p in m.prisms if p["cls"] == "stair" and p["storey"] == "1. KAT"]
+    assert up and min(p["z0"] for p in up) == base and max(p["z1"] for p in up) == pytest.approx(top)
+    assert not any("arrives from below" in n for n in m.notes)

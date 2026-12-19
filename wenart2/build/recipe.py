@@ -185,6 +185,21 @@ def _build(brief: dict) -> Model:
         g = [ring(st["outline"], storeys[j]) for st in plan_of(storeys[j]).get("stairs") or [] if not _partial(st)]
         return unary_union(g).intersection(fp.buffer(-OUTER_WALL, join_style=2)) if g else None
 
+    def stair_space(i, fp):   # open space, never wall fill: storey i's own stairs and the stairwell of a stair rising from below
+        g = [ring(st["outline"], storeys[i]) for st in plan_of(storeys[i]).get("stairs") or []]
+        g = unary_union(g).intersection(fp.buffer(-OUTER_WALL, join_style=2)) if g else None
+        well = stairwell(i - 1, fp) if i > 0 else None
+        return well if g is None else g if well is None else g.union(well)
+
+    def arrives(i, st):   # drawn where it arrives: it climbs from the floor below to this one, over a stair of the storey below
+        if i == 0 or st.get("base") is None or st.get("top") is None:
+            return False
+        if st["top"] > storeys[i]["level"] + 0.05 or st["base"] > storeys[i - 1]["level"] + 0.05:
+            return False
+        g = ring(st["outline"], storeys[i])
+        return any(g.intersection(h).area >= 0.5 * min(g.area, h.area) for h in
+                   (ring(q["outline"], storeys[i - 1]) for q in plan_of(storeys[i - 1]).get("stairs") or [] if not _partial(q)))
+
     def sky_over(i):   # what the plan looks open to the sky over storey i (void extras): no ceiling, no terrace roof, no roof
         g = [g for k, g in skies if k <= i]
         return unary_union(g) if g else None
@@ -227,6 +242,9 @@ def _build(brief: dict) -> Model:
             continue
         name = s["name"]
         walls = fp.difference(room_union) if room_union is not None else fp.difference(fp.buffer(-SHELL, join_style=2))
+        open_ = stair_space(i, fp)
+        if open_ is not None:
+            walls = walls.difference(open_)
         fps.append((level, fp))
         m.storeys.append({"name": name, "level": level, "z1": zt, "footprint": fp, "height": s["height"]})
         for r in p.get("rooms") or []:
@@ -300,7 +318,9 @@ def _build(brief: dict) -> Model:
             _dissolve(out, lambda q: q["storey"] == name and ":dormer" in q["id"])
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
-            if _partial(st):
+            if arrives(i, st):   # the stair of the storey below, seen from above: built there once
+                m.notes.append(f"stair that arrives from below, not built again: {name}:stair{k}")
+            elif _partial(st):
                 _stair(out, ring(st["outline"], s), st, st["base"], st["top"] - st["base"], name, k, m.notes, closed=True)
             elif nxt is None:   # the top storey's plan draws where the flight from below arrives: a flight up from here would stand through the roof
                 m.notes.append(f"stair with no storey above, not built: {name}:stair{k}")
