@@ -227,17 +227,101 @@ def test_a_second_plan_look_adds_to_the_earlier_parts(tmp_path):
     earlier = [dict(col("p1", 0), plan=True, judged="kept"), dict(col("p2", 100), plan=True, dropped=True, dropped_why="w"),
                dict(col("plan_p4", 200), plan=True), {"id": "e1", "kind": "gable", "sheet": "E1", "x": [0, 1], "levels": [0, 1]}]
     (read / "extras.json").write_text(json.dumps({"extras": earlier}), encoding="utf-8")
-    void = {"id": "p1", "kind": "void", "sheet": "S1", "outline": [[0, 500], [300, 500], [300, 800], [0, 800]], "what": "terrace"}
+    void = {"id": "p3", "kind": "void", "sheet": "S1", "outline": [[0, 500], [300, 500], [300, 800], [0, 800]], "what": "terrace"}
     look = {"parts": [dict(col("p7", 100), what="the same column again"), void, dict(col("e1", 400)), dict(col("e1", 500))]}
     (read / "plan_look.json").write_text(json.dumps(look), encoding="utf-8")
     line = pl.merge_parts(read)
     assert "3 parts added" in line and "1 already there" in line and "3 other items kept" in line
     got = json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"]
     assert got[:4] == earlier                                                    # the earlier parts stay with their flags
-    assert [(i["id"], i["kind"], i["plan"]) for i in got[4:]] == [("p5", "void", True), ("plan_e1", "box", True), ("plan_e1_2", "box", True)]
+    assert [(i["id"], i["kind"], i["plan"]) for i in got[4:]] == [("p3", "void", True), ("plan_e1", "box", True), ("plan_e1_2", "box", True)]
     assert sum(i.get("outline") == col("p", 100)["outline"] for i in got) == 1   # the same column is not doubled
     assert "0 parts added" in pl.merge_parts(read)                               # merged again: nothing changes
     assert json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"] == got
+
+
+def _posts():
+    col = lambda i, x: {"id": i, "kind": "box", "cls": "wall", "sheet": "S1", "outline": [[x, 0], [x + 30, 0], [x + 30, 30], [x, 30]],   # noqa: E731
+                        "z0": 0.0, "z1": 3.0, "what": "a square post at the entrance"}
+    return col, [dict(col("p1", 0), plan=True, judged="kept"), dict(col("p2", 100), plan=True, dropped=True, dropped_why="w"),
+                 dict(col("p3", 200), plan=True), {"id": "e1", "kind": "gable", "sheet": "E1", "x": [0, 1], "levels": [0, 1]}]
+
+
+def test_a_later_look_replaces_a_plan_part_by_its_id_and_clears_its_flags(tmp_path):
+    read = tmp_path / "read"
+    read.mkdir()
+    col, earlier = _posts()
+    (read / "extras.json").write_text(json.dumps({"extras": earlier}), encoding="utf-8")
+    moved = dict(col("p1", 15), z1=2.8, what="the post, 15 units east")
+    look = {"parts": [moved, dict(col("p2", 120)), dict(col("e1", 400))]}         # e1 is no plan item: a new part with a free id
+    (read / "plan_look.json").write_text(json.dumps(look), encoding="utf-8")
+    line = pl.merge_parts(read)
+    assert "1 parts added" in line and "2 replaced" in line and "0 dropped" in line and "0 already there" in line and "2 other items kept" in line
+    got = json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"]
+    assert got[0] == {**moved, "plan": True}                                         # its place and id kept, judged gone
+    assert got[1]["id"] == "p2" and got[1]["outline"][0] == [120, 0] and "dropped" not in got[1] and "dropped_why" not in got[1]
+    assert got[2:4] == earlier[2:4] and [(i["id"], i["plan"]) for i in got[4:]] == [("plan_e1", True)]
+    once = (read / "extras.json").read_text(encoding="utf-8")
+    line = pl.merge_parts(read)                                                       # merged again: nothing changes
+    assert (read / "extras.json").read_text(encoding="utf-8") == once
+    assert "0 parts added" in line and "0 replaced" in line and "3 already there" in line
+
+
+def test_a_later_look_drops_a_plan_part_by_its_id_and_only_a_plan_part(tmp_path):
+    read = tmp_path / "read"
+    read.mkdir()
+    _, earlier = _posts()
+    (read / "extras.json").write_text(json.dumps({"extras": earlier}), encoding="utf-8")
+    look = {"parts": [{"id": "p3", "drop": True, "why": "the plan draws no post here"}, {"id": "e1", "drop": True, "why": "x"},
+                      {"id": "p8", "drop": True}]}
+    (read / "plan_look.json").write_text(json.dumps(look), encoding="utf-8")
+    line = pl.merge_parts(read)
+    assert "0 parts added" in line and "1 dropped" in line and "3 other items kept" in line and "e1, p8: ignored" in line
+    got = json.loads((read / "extras.json").read_text(encoding="utf-8"))["extras"]
+    assert got[2] == {**earlier[2], "dropped": True, "dropped_why": "the plan look: the plan draws no post here"}
+    assert got[:2] == earlier[:2] and got[3] == earlier[3]                           # the elevation's item is not dropped this way
+    once = (read / "extras.json").read_text(encoding="utf-8")
+    assert "0 dropped" in pl.merge_parts(read) and (read / "extras.json").read_text(encoding="utf-8") == once
+
+
+def test_the_job_lists_the_parts_the_model_has_from_plans(house, tmp_path):
+    brief, model, prisms = house
+    pm = pl.PlanMap(brief, brief["storeys"][0], model.origin)
+    ingest = write_ingest(tmp_path, wall_lines(prisms, pm))
+    Image.new("RGB", (8, 8)).save(ingest / "S1.png")
+    (ingest / "S1_tiles").mkdir()
+    (ingest / "S1.json").write_text("{}", encoding="utf-8")
+    for d in ("check", "build", "read"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "check" / "brief.json").write_text(json.dumps(brief), encoding="utf-8")
+    (tmp_path / "build" / "prisms.json").write_text(json.dumps(prisms), encoding="utf-8")
+    pl.run(tmp_path / "build", tmp_path / "check", ingest, tmp_path / "ins")
+    answer = tmp_path / "read" / "plan_look.json"
+    text = pl.job_text(tmp_path / "check", ingest, tmp_path / "ins", answer)
+    assert "already has from earlier plan looks" not in text                         # no parts yet: no list
+    _, earlier = _posts()
+    void = {"id": "p4", "kind": "void", "sheet": "S1", "outline": [[0, 500], [300, 500], [300, 800]], "what": "TERAS open", "plan": True}
+    (tmp_path / "read" / "extras.json").write_text(json.dumps({"extras": earlier + [void]}), encoding="utf-8")
+    text = pl.job_text(tmp_path / "check", ingest, tmp_path / "ins", answer)
+    assert "## Parts the model already has from earlier plan looks (sheet units)" in text
+    assert "- p1: box wall, sheet S1, z0 0.0, z1 3.0, outline within x 0 - 30, y 0 - 30: a square post at the entrance" in text
+    assert "- p4: void, sheet S1, outline within x 0 - 300, y 500 - 800: TERAS open" in text
+    assert "- p3: box wall" in text and "- p2:" not in text and "- e1:" not in text   # dropped and non-plan items are not listed
+
+
+def test_the_prompt_tells_how_to_correct_or_drop_a_listed_part():
+    text = pl.PROMPT.read_text(encoding="utf-8")
+    for words in ("under its own id", "replaces the old one", '"drop": true', "an id that is not in the list"):
+        assert words in text, words
+
+
+def test_the_plan_cut_counts_the_faces_of_a_thick_column_on_its_drawn_outline():
+    fr = el.Frame(-1.0, 3.0, -1.0, 3.0)
+    col = {"cls": "wall", "storey": "K", "id": "c", "z0": 0.0, "z1": 3.0, "ext": [[0, 0], [1, 0], [1, 1], [0, 1]], "holes": []}
+    segs = np.array([[0, 0, 1, 0], [1, 0, 1, 1], [1, 1, 0, 1], [0, 1, 0, 0]], float)   # the column drawn as its outline
+    view = pl.top_view([col], 1.2, fr)
+    r = pl.cut_numbers(view, pl.drawn_distance(segs, fr), fr)
+    assert r["cut_face_on_line"] > 0.95 and r["cut_wall_on_line"] < 0.5                 # its core is far from every line, its faces are not
 
 
 def test_the_plan_cut_counts_a_sloped_roof_only_when_asked():

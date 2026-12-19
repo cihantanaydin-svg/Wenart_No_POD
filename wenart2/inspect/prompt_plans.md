@@ -49,7 +49,8 @@ each part as a box from its outline and its two levels, so a part needs:
   A low wall: from the floor it stands on to its drawn or written height.
 - `what`: what it is, in a few words, and `conf`: 0.0 to 1.0.
 Never a part for something inside the outer walls, except columns. Never a part for furniture, cars, trees, planting,
-dimension lines or axis lines. A part the model has, but in the wrong shape, is a difference with cause "build", not a part.
+dimension lines or axis lines. A part the model has, but in the wrong shape, is a difference with cause "build", not a part (a part the job lists
+from an earlier plan look is corrected by its id, as below).
 
 A part can also be the opposite, a void: a place the plan draws open to the sky (a TERAS on the top storey, an open
 courtyard, an AYDINLIK) where the model's cut shows it roofed over (no yellow tint on it). Code opens the roof, a flat roof's
@@ -59,6 +60,13 @@ the plan itself shows the place open: its name, a floor drain or fall lines, a p
 roof edge drawn over it. Never a void for a balcony or a terrace under the storey above, and never where the tint is
 already there.
 When the plan draws no such part, `parts` is an empty list.
+
+The job may list the parts the model already has from earlier plan looks, each with its id. Look at each on the overlay:
+- one that stands in the wrong place or has the wrong size: write it again in `parts` under its own id with the right values
+  (all its keys, as for a new part); it replaces the old one.
+- one the plans do not draw at all: write `{"id": "<id>", "drop": true, "why": "..."}` in `parts`.
+- one that is right: leave it out.
+A new part gets an id that is not in the list.
 
 Your whole answer is one JSON object with the keys `differences`, `parts` and `agrees`, and nothing else:
 

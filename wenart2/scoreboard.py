@@ -228,11 +228,13 @@ def sections_column(inspect_dir):
 
 def plans_column(inspect_dir):
     """The built model cut level 1.2 m above each storey's floor and laid over that storey's plan sheet (`python -m
-    wenart2.inspect plans`): the share of the cut walls that lie on a drawn line, the mean over the plan sheets and the lowest."""
+    wenart2.inspect plans`): the share of the faces of the cut walls that lie on a drawn line (the gates' measure; the cut wall
+    area's share for a plans.json written before the face share), the mean over the plan sheets and the lowest."""
     f = Path(inspect_dir) / "plans.json"
     if not f.exists():
         return None
-    got = {sid: r["cut_wall_on_line"] for sid, r in json.loads(f.read_text(encoding="utf-8"))["sheets"].items() if r.get("cut_wall_on_line") is not None}
+    rows = json.loads(f.read_text(encoding="utf-8"))["sheets"].items()
+    got = {sid: v for sid, r in rows if (v := r.get("cut_face_on_line", r.get("cut_wall_on_line"))) is not None}
     if not got:
         return {"plans": 0}
     low = min(got, key=got.get)
@@ -350,8 +352,9 @@ def markdown(rows, unseen=()):
           "  (n parts where a plan and a section disagree), the same for an elevation: voids a plan draws open to the sky and the sheet draws",
           "  roofed (`read/extras_gate.json` denied_by). The model follows the plan and the client is asked (needs.md).",
           "- Model cut level through each storey: the model cut 1.2 m above each storey's floor and laid over that storey's plan sheet. The share of",
-          "  the cut wall area within 0.10 m of a drawn line, the mean over the plan sheets; then the lowest sheet. A wall the plan does not draw",
-          "  lowers it; a drawn wall the model lacks does not (the plan look, an inspector, finds those).",
+          "  the faces of the cut walls within 0.10 m of a drawn line (the gates' measure: a drawn column's core is far from every line, its faces",
+          "  are not), the mean over the plan sheets; then the lowest sheet. A wall the plan does not draw lowers it; a drawn wall the model",
+          "  lacks does not (the plan look, an inspector, finds those). Plans measured before the face share show the cut wall area's share.",
           "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
           "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",

@@ -196,7 +196,8 @@ def main(argv=None):
         from wenart2.inspect import plan
         res = plan.run(a.build_dir, a.check_dir, a.ingest_dir, a.out)
         for sid, r in res["sheets"].items():
-            print(f"{sid} {r['storey']} (cut {r['cut_level_m']} m): cut walls on a drawn line {r['cut_wall_on_line']} "
+            print(f"{sid} {r['storey']} (cut {r['cut_level_m']} m): cut wall faces on a drawn line {r['cut_face_on_line']}, "
+                  f"cut walls {r['cut_wall_on_line']} "
                   f"(area {r['cut_wall_area_m2']} m2), outline on a drawn line {r['outline_on_line']} ({r['outline_length_m']} m)")
         for k in res["skipped"]:
             print(f"{k['sheet']} {k['storey']}: skipped, {k['why']}")

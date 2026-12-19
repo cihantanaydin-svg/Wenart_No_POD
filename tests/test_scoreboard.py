@@ -234,6 +234,14 @@ def test_plans_column_reads_the_mean_and_the_lowest_sheet(tmp_path):
     assert sb.plans_column(tmp_path) == {"plans": 2, "on_line": 0.75, "lowest": 0.6, "lowest_sheet": "s2"}
 
 
+def test_plans_column_shows_the_faces_share_and_falls_back_to_the_area_share(tmp_path):
+    sheets = {"s1": {"cut_wall_on_line": 0.5, "cut_face_on_line": 0.9}, "s2": {"cut_wall_on_line": 0.7},   # s2: written before faces
+              "s3": {"cut_wall_on_line": 0.4, "cut_face_on_line": None}}
+    (tmp_path / "plans.json").write_text(json.dumps({"sheets": sheets}), encoding="utf-8")
+    assert sb.plans_column(tmp_path) == {"plans": 2, "on_line": 0.8, "lowest": 0.7, "lowest_sheet": "s2"}
+    assert "the faces of the cut walls within 0.10 m of a drawn line" in sb.markdown([])
+
+
 def test_voids_a_plan_keeps_and_a_section_or_elevation_draws_closed_get_a_note(tmp_path):
     d = tmp_path / "p1"
     assert sb.denied_column(d) is None

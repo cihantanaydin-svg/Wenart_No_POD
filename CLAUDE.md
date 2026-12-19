@@ -247,6 +247,9 @@ the edge only when they do not. A roof tower stands for a box an elevation gave,
 under a lift core stay. A void the plans keep and a section or elevation draws roofed is kept (the plans win), marked `denied_by`
 by the gate, asked as a need and noted on the scoreboard. The floor over a stair that rises to the next storey is open over its outline (the stairwell), inside the outer walls, whether or not that plan draws a room there; the plan cut draws a line at every step and the storey's own flight above the cut light. A stair's outline and the stairwell over a stair from below are open space, never wall fill, and a stair a plan draws where it arrives (it climbs from the floor below to this one, over that storey's stair) is built once, below. Rule for the orchestrator: on an unseen set never add a hint to a job;
 a place where a person had to step in is a fault of the system to fix for every set.
+A later plan look sees the parts earlier looks added, listed by id in its job: it writes a misplaced one again under its id
+(it replaces the old one and is gated again) or drops one the plans do not draw. The scoreboard's plans column counts the
+faces of the cut walls on a drawn line, as the gates do, so a drawn column no longer lowers it.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 
 ## Where things are

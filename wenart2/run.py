@@ -368,7 +368,8 @@ def s_plans(p: Project) -> None:
     job, answer, notes = p.read / "jobs" / "plans.md", p.read / "plan_look.json", p.golden / "client_notes.md"
     notes = notes if notes.is_file() else None
     text = job.read_text(encoding="utf-8") if job.is_file() else ""
-    if str(answer.resolve()) not in text or (notes is not None and str(notes.resolve()) not in text):
+    # a look still to come is written afresh, so it lists the plan parts the model has now
+    if not answer.is_file() or str(answer.resolve()) not in text or (notes is not None and str(notes.resolve()) not in text):
         ok(call("inspect", ["plans-job", p.check, p.ingest, p.inspect, "--out", job, "--answer", answer] + (["--notes", notes] if notes else [])),
            "wenart2.inspect plans-job")
     need([(job, [answer], "inspector")])

@@ -8,8 +8,10 @@ Per storey that has a plan sheet (a typical floor that shares one sheet is done 
                             glass (blue), door leaves (beige), roofs of lower parts (pink), the ground (pale green); furniture left out;
                             a line at every step of a stair, and the storey's own stair above the cut light, with grey step lines
   <sheet>_plan_overlay.png  the model pale, its outlines orange, the sheet's lines blue over it
-  plans.json                per sheet: storey, cut level, frame, px per m, and two numbers
+  plans.json                per sheet: storey, cut level, frame, px per m, and three numbers
                             `cut_wall_on_line`  share of the model's cut wall area within WALL_TOL_M of a drawn line
+                            `cut_face_on_line`  share of the faces of the model's cut walls within WALL_TOL_M of a drawn line
+                                                (the gates' measure, `wall_shares`; the scoreboard shows it)
                             `outline_on_line`   share of the outer outline of the model's cut within OUTLINE_TOL_M of a drawn line
 Frame: world metres as in recipe.build (x right, y up, like the sheet), PPM pixels per metre. A storey's plan point q (drawing
 units) is at world ((q + shift) * unit_m - origin), `shift` as `check.roof.stack_shift` and `origin` as `recipe.build(brief).origin`.
@@ -266,9 +268,16 @@ def drawn_distance(segs, fr: el.Frame):
     return cv2.distanceTransform((~line).astype(np.uint8), cv2.DIST_L2, 3) / fr.ppm
 
 
+def _faces(wall):
+    """The pixels of the mask on its edge: the faces of the cut walls, not their core."""
+    return wall & (cv2.erode(wall.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0)
+
+
 def cut_numbers(view, dist, fr: el.Frame, wall_class="wall"):
-    """The two shares: cut wall area near a drawn line; outer outline of the cut near a drawn line. None where nothing is cut."""
+    """The shares near a drawn line: the cut wall area, the cut walls' faces (as `wall_shares`), the outer outline of the cut.
+    None where nothing is cut."""
     wall = view["cut"] & (view["cls"] == CLASSES.index(wall_class))
+    face = _faces(wall)
     solid = view["cut"] & (view["cls"] >= 0)
     filled = cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     h = np.pad(filled, 1)
@@ -278,6 +287,7 @@ def cut_numbers(view, dist, fr: el.Frame, wall_class="wall"):
     edge = (filled > 0) & (cv2.erode(filled, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0)
     return {"cut_wall_area_m2": round(float(wall.sum()) / fr.ppm ** 2, 2),
             "cut_wall_on_line": round(float((wall & (dist <= WALL_TOL_M)).sum()) / wall.sum(), 3) if wall.any() else None,
+            "cut_face_on_line": round(float((face & (dist <= WALL_TOL_M)).sum()) / face.sum(), 3) if face.any() else None,
             "outline_length_m": round(float(edge.sum()) / fr.ppm, 1),
             "outline_on_line": round(float((edge & (dist <= OUTLINE_TOL_M)).sum()) / edge.sum(), 3) if edge.any() else None}
 
@@ -323,7 +333,7 @@ def wall_shares(frames, prisms, levels, classes=("wall",)) -> dict:
         wall = wall_cut(prisms, levels[name] + CUT_M, fr, classes) if name in levels else np.zeros((1, 1), bool)
         ok = bool(wall.any())
         if ok:      # the faces of the cut walls, not their area: a thick solid the plan draws (a column) has its core far from every line
-            face = wall & (cv2.erode(wall.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0) == 0)
+            face = _faces(wall)
             out[sheet] = {"iou": round(float((face & (dist <= WALL_TOL_M)).sum()) / float(face.sum()), 4), "usable": True}
         else:
             out[sheet] = {"iou": 0.0, "usable": False}
@@ -413,9 +423,28 @@ def _notes_rule(notes, reader=False) -> str:
     return ((f"{NOTES_RULE} " if reader else "") + f"{NOTES_SETTLED}\n\n") if notes else ""
 
 
+def plan_parts(read_dir) -> list:
+    """The parts the model already has from earlier plan looks: the items of read/extras.json with `"plan": true` that are not
+    dropped."""
+    f = Path(read_dir) / "extras.json"
+    items = (json.loads(f.read_text(encoding="utf-8")).get("extras") or []) if f.is_file() else []
+    return [i for i in items if isinstance(i, dict) and i.get("plan") and not i.get("dropped")]
+
+
+def _part_line(x) -> str:
+    """One line of the job's list of parts: id, kind, cls, sheet, levels, the outline's box in sheet units, what."""
+    q = np.array(x.get("outline") or [], float).reshape(-1, 2)
+    box = (f"x {q[:, 0].min():g} - {q[:, 0].max():g}, y {q[:, 1].min():g} - {q[:, 1].max():g}" if len(q) else "no outline")
+    lv = f", z0 {x['z0']}, z1 {x['z1']}" if "z0" in x or "z1" in x else ""
+    what = " ".join(str(x.get("what") or "").split()[:8])
+    return (f"- {x.get('id')}: {x.get('kind')}" + (f" {x['cls']}" if x.get("cls") else "") + f", sheet {x.get('sheet')}{lv}, "
+            f"outline within {box}" + (f": {what}" if what else ""))
+
+
 def job_text(check_dir, ingest_dir, inspect_dir, answer, notes=None) -> str:
     """The job file of the plan look: per plan sheet the cut pictures (`inspect plans` wrote them), the sheet's own files and
-    the two shares. `notes`: the client's notes file, read with the prompt."""
+    the two shares; the parts the model already has from earlier plan looks (read/extras.json beside the answer), so the look
+    can correct or drop them by their ids. `notes`: the client's notes file, read with the prompt."""
     brief = json.loads((Path(check_dir) / "brief.json").read_text(encoding="utf-8"))
     ins = Path(inspect_dir).resolve()
     res = json.loads((ins / "plans.json").read_text(encoding="utf-8"))
@@ -432,12 +461,15 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer, notes=None) -> str:
             f"- share of the model's cut wall area on a drawn line: {r['cut_wall_on_line']}; "
             f"share of the model's outer outline on a drawn line: {r['outline_on_line']}"]))
     body = "\n\n".join(blocks) if blocks else "No plan sheet has a cut picture: answer `{\"differences\": [], \"parts\": [], \"agrees\": []}`."
+    have = plan_parts(Path(answer).parent)
+    parts = ("## Parts the model already has from earlier plan looks (sheet units)\n\n" + "\n".join(map(_part_line, have)) + "\n\n"
+             if have else "")
     storeys = "\n".join(f"- {s['name']}: level {s['level']}, height {s['height']}"
                          + (f", plan sheet {_plan_of(brief, s).get('sheet')}" if _plan_of(brief, s).get("sheet") else "")
                          for s in sorted(brief["storeys"], key=lambda s: s["level"]))
     return (f"# Job plans: the model cut through each storey, against the plan sheets, project {Path(ingest_dir).resolve().parent.name}\n\n"
             "Do this one job, then stop. Do not read other files than the ones named here.\n\n"
-            f"## Read first\n1. {PROMPT}\n{_notes_read(notes, 2)}\n{_notes_rule(notes)}## Storeys (name, level, height in metres)\n\n{storeys}\n\n## Plan sheets\n\n{body}\n\n"
+            f"## Read first\n1. {PROMPT}\n{_notes_read(notes, 2)}\n{_notes_rule(notes)}## Storeys (name, level, height in metres)\n\n{storeys}\n\n## Plan sheets\n\n{body}\n\n{parts}"
             "## Answer\nYour whole answer is one JSON object with the keys `differences`, `parts` and `agrees` and nothing else, as the "
             f"prompt says. The caller saves it as {Path(answer).resolve()}.\n")
 
@@ -469,9 +501,15 @@ def _free_id(id_, taken) -> str:
 
 def merge_parts(read_dir) -> str:
     """The `parts` of read/plan_look.json (boxes and voids) go into read/extras.json as items with `"plan": true`
-    (check/extras.py places them by their outline). A later look adds to the earlier ones: every item already there stays
-    with its flags, and a part that is the same as an earlier plan item (same kind, cls, sheet, outline, z0, z1) is that item,
-    so merging one look twice changes nothing. A new part whose id is taken gets a free one (`_free_id`). Returns one line."""
+    (check/extras.py places them by their outline). Every other item stays with its flags. In this order, per part:
+    - a part that is the same as an earlier plan item (same kind, cls, sheet, outline, z0, z1) is that item: nothing changes;
+    - `{"id", "drop": true, "why"}` with an earlier plan item's id marks that item dropped ("the plan look: <why>"); an id of
+      no plan item is ignored and named in the returned line;
+    - a part with an earlier plan item's id replaces that item in its place, its flags (dropped, judged) gone, so the gate
+      measures it again (the job lists those ids, `job_text`);
+    - any other part is added; if its id is taken (by an item that is not a plan item) it gets a free one (`_free_id`).
+    So merging one look twice changes nothing. A look written before the job listed the ids is already merged, and as the
+    equal-content test comes first, merging it again changes nothing either. Returns one line."""
     read = Path(read_dir)
     look, f = read / "plan_look.json", read / "extras.json"
     if not look.is_file():
@@ -479,21 +517,40 @@ def merge_parts(read_dir) -> str:
     parts = [x for x in json.loads(look.read_text(encoding="utf-8")).get("parts") or [] if isinstance(x, dict)]
     data = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {"extras": []}
     items = list(data.get("extras") or [])
-    earlier = [i for i in items if i.get("plan")]
-    taken, added, there = {i.get("id") for i in items}, [], set()
+    at = {i.get("id"): k for k, i in enumerate(items) if i.get("plan")}       # an earlier plan item's place, by its id
+    taken, added, there, replaced, dropped, unknown = {i.get("id") for i in items}, [], set(), set(), set(), []
     for x in parts:
-        old = next((i for i in earlier if _same_part(i, x)), None)
-        if old is not None:
-            there.add(id(old))
+        if x.get("drop"):
+            k = at.get(x.get("id"))
+            if k is None:
+                unknown.append(str(x.get("id")))
+                continue
+            why = f"the plan look: {x.get('why') or 'not drawn'}"
+            if items[k].get("dropped") and items[k].get("dropped_why") == why:
+                there.add(k)
+            else:
+                items[k] = {**items[k], "dropped": True, "dropped_why": why}
+                dropped.add(k)
+            continue
+        same = next((k for k, i in enumerate(items) if i.get("plan") and _same_part(i, x)), None)
+        if same is not None:
+            there.add(same)
+            continue
+        if x.get("id") in at:
+            k = at[x["id"]]
+            items[k] = {kk: v for kk, v in {**x, "plan": True}.items() if kk not in ("dropped", "dropped_why", "judged")}
+            replaced.add(k)
             continue
         new = {**x, "id": _free_id(str(x.get("id") or f"p{len(added) + 1}"), taken), "plan": True}
         added.append(new)
         taken.add(new["id"])
-    if added:
+    if added or replaced or dropped:
         data["extras"] = items + added
         f.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-    return (f"plans-merge: {len(added)} parts added from plan_look.json into extras.json, {len(there)} already there, "
-            f"{len(items) - len(there)} other items kept")
+    touched = there | replaced | dropped
+    return (f"plans-merge: {len(added)} parts added from plan_look.json into extras.json, {len(replaced)} replaced, "
+            f"{len(dropped)} dropped, {len(there)} already there, {len(items) - len(touched)} other items kept"
+            + (f"; no plan item has the id {', '.join(unknown)}: ignored" if unknown else ""))
 
 
 # ---------------------------------------------------------------- the reading faults back to the plan's reader
