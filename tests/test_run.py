@@ -7,7 +7,7 @@ from PIL import Image
 
 from wenart2 import run
 from wenart2.inspect import pick
-from wenart2.read import furniture, rooms
+from wenart2.read import furniture, roof, rooms
 
 
 def room(rid, side, type="living", flat=None):
@@ -33,8 +33,8 @@ def after(argv, flag):
 class Fake:
     """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
 
-    def __init__(self, root, sides=False, packets=(1, 0)):
-        self.root, self.sides, self.packets = Path(root), sides, list(packets)
+    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False):
+        self.root, self.sides, self.packets, self.roof_plan = Path(root), sides, list(packets), roof_plan
         self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
@@ -121,6 +121,14 @@ class Fake:
             for seed in (0, 1) if "--keep-seeds" in argv else ():
                 Image.new("RGB", (8, 8), "gray").save(Path(argv[0]) / "views" / i / f"render_{tag}_s{seed}.png")
 
+    def roof_job(self, brief_path, ingest, read):
+        self.log("roof", str(brief_path))
+        if not self.roof_plan:
+            return None
+        job = Path(read) / "jobs" / "roof.md"
+        put(job, "job")
+        return job
+
     def furniture_job(self, brief_path, ingest, read, rooms_dir, chosen):
         self.log("furniture", str(brief_path))
         put(Path(read) / "furniture_candidates.json", json.dumps({"rooms": {r: {"candidates": []} for r in chosen}}))
@@ -164,6 +172,9 @@ class Fake:
             cams = json.loads((read.parent / "build" / "cameras.json").read_text())
             put(read / "room_words.json", json.dumps({"views": {c["id"]: {"words": "x"} for c in cams if c["kind"] == "interior"}}))
             return
+        if job.name == "roof.md":
+            put(read / "roof_planes.json")
+            return
         if job.name in ("extras.md", "structure.md"):
             put(read / job.name.replace(".md", ".json"))
             return
@@ -191,6 +202,7 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(run, "POD_SCRIPT", tmp_path / "scripts" / "pod.py")        # the repository's out/pod.json is tmp_path/out/pod.json
         monkeypatch.setattr(rooms, "write_job", f.write_job)
         monkeypatch.setattr(furniture, "write_job", f.furniture_job)
+        monkeypatch.setattr(roof, "write_job", f.roof_job)
         monkeypatch.setattr(pick, "write_job", f.pick_job)
         monkeypatch.setattr(pick, "apply", f.pick_apply)
         monkeypatch.setattr(run, "AI", None)
@@ -209,7 +221,7 @@ def pod_up(root):
 
 
 def steps(f):
-    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "structure-job", "structure-gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
+    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "roof-gate", "structure-job", "structure-gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
 
 
 def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
@@ -508,3 +520,22 @@ def test_the_structure_stage_waits_for_the_inspector_then_gates_and_builds_again
     assert go(tmp_path, "p1", until="structure") == 0
     assert run.Project(tmp_path, "p1").stages["structure"]["state"] == "done"
     assert len(f.calls("inspect", "structure-gate")) == 1 and len(f.calls("build")) >= builds + 2    # built with the fixes, and again after the gate
+
+
+def test_the_roof_stage_asks_a_reader_for_the_planes_and_gates_them(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, roof_plan=True)
+    readers_only(f, monkeypatch)
+    monkeypatch.setattr(run, "AI", lambda job, role: f.ai(job, role) if Path(job).name != "roof.md" and role != "inspector" else None)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="roof") == run.EXIT_WAITING
+    assert run.Project(tmp_path, "p1").stages["roof"]["waiting_for"][0]["role"] == "reader" and not f.calls("inspect", "roof-gate")
+    put(p.read / "roof_planes.json")
+    assert go(tmp_path, "p1", until="roof") == 0
+    assert len(f.calls("inspect", "roof-gate")) == 1 and run.Project(tmp_path, "p1").stages["roof"]["state"] == "done"
+
+
+def test_a_set_without_a_roof_plan_passes_the_roof_stage(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    assert go(tmp_path, "p1", until="roof") == 0
+    assert "no roof plan" in run.Project(tmp_path, "p1").stages["roof"]["note"] and not f.calls("inspect", "roof-gate")

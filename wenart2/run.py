@@ -12,8 +12,9 @@ for each waiting job; when it is None and a Claude API key is set (wenart2/ai.py
 again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
 Painting uses the pod of the repository's out/pod.json (where scripts/pod.py keeps it, whatever --root is) when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
-Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, structure, furniture, views,
-room_words, paint, pick, sheets. structure: the inspector's fixes to the model's own roof and top storey, each kept only when the
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, roof, extras, structure, furniture, views,
+room_words, paint, pick, sheets. roof: a reader writes each slope of the roof plan as a plane; the roof is built from them when the
+model then matches the elevations at least as well. structure: the inspector's fixes to the model's own roof and top storey, each kept only when the
 model then matches the elevations better. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
 pick: every seed of a painted view is kept and an inspector says which one stays.
 """
@@ -40,7 +41,7 @@ EXT_TAG, INT_TAG = "zdrawn", "qwords"
 MODEL_FILES = ("blend", "glb")   # the 3D model a person can open: out/<p>/build/model.*, copied to results/run/<p>/<p>.*
 INT_SEEDS = 3                 # pictures of one interior view for the inspector to pick from (the edit model is slow: 80 to 120 s each)
 
-STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "extras", "structure",
+STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "roof", "extras", "structure",
           "furniture", "views", "room_words", "paint", "pick", "sheets"]
 EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
 POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
@@ -222,6 +223,22 @@ def s_whole_plan(p: Project) -> None:
 
 def s_model(p: Project) -> None:
     build_model(p)
+
+
+def s_roof(p: Project) -> None:
+    """The roof's planes from the roof plan (reader pass 8); a gate keeps them only when the model does not match the elevations worse."""
+    from wenart2.read import roof
+    job = roof.write_job(p.brief_file, p.ingest, p.read)
+    if job is None:
+        p.rec("roof")["note"] = "no plan sheet beyond the storeys' own: no roof plan"
+        return
+    need([(job, [p.read / "roof_planes.json"], "reader")])
+    run_check(p)                                                 # the check puts the planes into the brief
+    build_model(p)
+    if p.sides():
+        ok(call("inspect", ["roof-gate", p.check, p.ingest, p.read]), "wenart2.inspect roof-gate")
+        run_check(p)
+        build_model(p)
 
 
 def s_extras(p: Project) -> None:
@@ -470,9 +487,9 @@ PROOF = {
     "room_words": lambda p: bool(p.cameras()) and not words_missing(p),
     "paint": lambda p: bool(p.cameras()) and not sum(paint_todo(p), []),
     "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
-}                      # a stage without a proof (resheet, second_look, whole_plan, extras, structure, furniture, pick) is done when run.json says so
+}                      # a stage without a proof (resheet, second_look, whole_plan, roof, extras, structure, furniture, pick) is done when run.json says so
 RUN = {"ingest": s_ingest, "read_set": s_read_set, "resheet": s_resheet, "read_sheets": s_read_sheets, "check": s_check,
-       "second_look": s_second_look, "whole_plan": s_whole_plan, "model": s_model, "extras": s_extras, "structure": s_structure,
+       "second_look": s_second_look, "whole_plan": s_whole_plan, "model": s_model, "roof": s_roof, "extras": s_extras, "structure": s_structure,
        "furniture": s_furniture,
        "views": s_views,
        "room_words": s_room_words, "sheets": s_sheets}

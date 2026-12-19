@@ -24,7 +24,7 @@ def roof_sheets(brief) -> list[dict]:
 
 def top_storey(brief) -> dict | None:
     """The highest storey, with the plan it is drawn on (its own, or the one it is `like`)."""
-    storeys = sorted(brief.get("storeys", []), key=lambda s: s["level"])
+    storeys = sorted(brief.get("storeys", []), key=lambda s: s.get("level", 0.0))
     if not storeys:
         return None
     byname = {s["name"]: s for s in storeys}
@@ -45,8 +45,9 @@ def _files(ingest_dir, brief, sid) -> list[str]:
 
 
 def job_text(brief, ingest_dir, answer) -> str | None:
-    sheets, top = roof_sheets(brief), top_storey(brief)
-    if not sheets or top is None:
+    sheets = roof_sheets(brief)
+    top = top_storey(brief) if sheets else None
+    if top is None:
         return None
     roof = brief.get("roof")
     lines = [f"# Job roof: the roof's planes, project {Path(ingest_dir).resolve().parent.name}", "",
@@ -63,7 +64,7 @@ def job_text(brief, ingest_dir, answer) -> str | None:
     lines += ["## The brief now", "",
               "Roof: " + (", ".join(f"{k} {roof.get(k)}" for k in ROOF_SHOWN) if roof else "none"), "",
               "Storeys (name, level, height, in metres):"]
-    lines += [f"- {s['name']}: level {s['level']}, height {s['height']}" for s in sorted(brief.get("storeys", []), key=lambda s: s["level"])]
+    lines += [f"- {s['name']}: level {s['level']}, height {s['height']}" for s in sorted(brief.get("storeys", []), key=lambda s: s.get("level", 0.0))]
     lines += ["", f"unit_m: {brief.get('unit_m')}", "",
               "## Answer", f"Write one JSON file, as the prompt says: {Path(answer).resolve()}", ""]
     return "\n".join(lines)
