@@ -6,7 +6,8 @@ import pytest
 from PIL import Image
 
 from wenart2 import run
-from wenart2.read import rooms
+from wenart2.inspect import pick
+from wenart2.read import furniture, rooms
 
 
 def room(rid, side, type="living", flat=None):
@@ -111,6 +112,26 @@ class Fake:
         tag = argv[argv.index("--tag") + 1]
         for i in after(argv, "--only"):
             Image.new("RGB", (8, 8), "gray").save(Path(argv[0]) / "views" / i / f"render_{tag}.png")
+            for seed in (0, 1) if "--keep-seeds" in argv else ():
+                Image.new("RGB", (8, 8), "gray").save(Path(argv[0]) / "views" / i / f"render_{tag}_s{seed}.png")
+
+    def furniture_job(self, brief_path, ingest, read, rooms_dir, chosen):
+        self.log("furniture", str(brief_path))
+        put(Path(read) / "furniture_candidates.json", json.dumps({"rooms": {r: {"candidates": []} for r in chosen}}))
+        job = Path(read) / "jobs" / "furniture.md"
+        put(job, "job")
+        return job
+
+    def pick_job(self, build, check, ingest, rooms_dir, kind, out_job, answer, tag):
+        self.log("pick-job", kind)
+        if not list(Path(build).glob(f"views/*/render_{tag}_s*.png")):
+            return None
+        put(out_job, f"job, answer: {answer}")
+        return Path(out_job)
+
+    def pick_apply(self, build, answer, tag):
+        self.log("pick-apply", tag)
+        return []
 
     def pod(self, argv):
         argv = [str(a) for a in argv]
@@ -140,6 +161,13 @@ class Fake:
         if job.name == "extras.md":
             put(read / "extras.json")
             return
+        if job.name == "furniture.md":
+            rooms_ = json.loads((read / "furniture_candidates.json").read_text())["rooms"]
+            put(read / "furniture.json", json.dumps({"rooms": {r: {"items": []} for r in rooms_}}))
+            return
+        if job.name.startswith("pick_"):
+            put(read / (job.stem + ".json"), json.dumps({"views": {}}))
+            return
         for row in json.loads((read / "jobs" / "jobs.json").read_text())["jobs"]:
             if row["file"] == str(job):
                 for o in row["outputs"]:
@@ -156,6 +184,9 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(run, "pod", f.pod)
         monkeypatch.setattr(run, "POD_SCRIPT", tmp_path / "scripts" / "pod.py")        # the repository's out/pod.json is tmp_path/out/pod.json
         monkeypatch.setattr(rooms, "write_job", f.write_job)
+        monkeypatch.setattr(furniture, "write_job", f.furniture_job)
+        monkeypatch.setattr(pick, "write_job", f.pick_job)
+        monkeypatch.setattr(pick, "apply", f.pick_apply)
         monkeypatch.setattr(run, "AI", None)
         if sides:                                          # the real sheets stage needs real elevations: a stand-in writes the files
             monkeypatch.setattr(run, "s_sheets", lambda p: [put(f) for f in run._sheet_files(p)])
@@ -191,7 +222,8 @@ def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
         pos.append(at)
         at += 1
     assert pos == sorted(set(pos))
-    assert [e[:2] for e in f.events if e[0] == "AI"].count(("AI", "inspector")) == 1
+    assert [e[2] for e in f.events if e[:2] == ("AI", "inspector")] == ["extras.md", "pick_exterior.md", "pick_interior.md"]
+    assert ("AI", "reader", "furniture.md") in f.events and f.kinds("pick-apply")
     assert {e[1] for e in f.events if e[0] == "AI"} == {"reader", "inspector"}
     assert len(f.calls("check", "packets")) == 2 and len(f.calls("paint")) == 2           # two rounds (the second finds none); outdoors and indoors
     assert (tmp_path / "results/run/p1/p1_exterior.png").is_file()
@@ -241,7 +273,9 @@ def test_redo_forgets_the_stage_and_the_later_ones(tmp_path, make, monkeypatch):
     assert go(tmp_path, "p1") == 0
     f.events.clear()
     assert go(tmp_path, "p1", redo="model") == 0
-    assert f.calls("build") and f.calls("paint") and not f.calls("ingest") and not f.calls("check") and not f.kinds("AI")
+    assert f.calls("build") and f.calls("paint") and not f.calls("ingest")
+    # the reader's furniture answer still holds; the views and the pictures are new: room words and the picks are asked again
+    assert [e[1:] for e in f.kinds("AI")] == [("reader", "room_words.md"), ("inspector", "pick_exterior.md"), ("inspector", "pick_interior.md")]
     assert [e[1] for e in f.events if e[0] == "build"][0].endswith("brief.json")
     f.events.clear()
     assert go(tmp_path, "p1", redo="check") == 0

@@ -412,7 +412,7 @@ def _jobs_done(p: Project, *kinds) -> bool:
 
 
 def _checked(p: Project) -> bool:
-    reads = [f for f in p.read.glob("*.json") if f.name != "room_words.json"]
+    reads = [f for f in p.read.glob("*.json") if f.name != "room_words.json" and not f.name.startswith("pick_")]   # those two come after the brief
     return p.brief_file.is_file() and all(p.brief_file.stat().st_mtime >= f.stat().st_mtime for f in reads)
 
 

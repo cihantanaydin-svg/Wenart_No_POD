@@ -110,3 +110,21 @@ def test_write_job_without_candidates_is_none(tmp_path):
 
 def test_safe_names():
     assert fu.safe("ZEMİN KAT_r/1") == "ZEMIN_KAT_r_1"
+
+
+def test_a_long_line_drawn_in_short_pieces_does_not_join_the_pieces_it_crosses(tmp_path):
+    """Two stools of loose lines, 3 m apart, with a 5.6 m grid line through both, drawn as 1 m pieces (real06's wall sofa was
+    lost this way: it hung on an 8.7 m strip)."""
+    brief, ingest = make(tmp_path)
+    z = np.load(ingest / "p.segments.npz")
+    seg, ent, handles = list(map(tuple, z["seg"])), list(z["seg_ent"]), list(z["ent_handle"])
+    second = rect(400, 200, 440, 240)                                         # the first stool is at 100..140, 200..240
+    line = [(20 + 100 * k, 220, 20 + 100 * (k + 1), 220) for k in range(5)] + [(520, 220, 580, 220)]
+    for s in second + line:
+        handles.append(f"X{len(handles)}")
+        seg.append(s)
+        ent.append(len(handles) - 1)
+    np.savez(ingest / "p.segments.npz", seg=np.array(seg, float), seg_ent=np.array(ent, np.int32), ent_handle=np.array(handles))
+    stools = [x for x in fu.candidates(brief, ingest, "GROUND FLOOR", "r1") if x["handle"] is None]
+    assert sorted(x["size_m"] for x in stools) == [[0.4, 0.4], [0.4, 0.4]]
+    assert fu._long_runs(np.array(line, float), U).all() and not fu._long_runs(np.array(second, float), U).any()

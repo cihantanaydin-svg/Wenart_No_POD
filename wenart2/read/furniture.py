@@ -119,6 +119,34 @@ def _merge_nested(parts: list, seg: np.ndarray, unit: float) -> list:
     return parts
 
 
+def _long_runs(seg: np.ndarray, unit: float) -> np.ndarray:
+    """True for the segments of a straight run longer than a piece can be: segments on one line (within 0.5 degrees and
+    1 cm) that touch end to end. A grid line, an axis or a floor joint drawn in short pieces would join the pieces it crosses."""
+    out = np.zeros(len(seg), bool)
+    if not len(seg):
+        return out
+    d = seg[:, 2:] - seg[:, :2]
+    ang = np.mod(np.arctan2(d[:, 1], d[:, 0]), np.pi)
+    ang = np.where(ang > np.pi - np.radians(0.25), 0.0, ang)
+    n = np.column_stack([-np.sin(ang), np.cos(ang)])
+    t = np.column_stack([np.cos(ang), np.sin(ang)])
+    off = (seg[:, :2] * n).sum(axis=1)
+    key = np.column_stack([np.round(np.degrees(ang) / 0.5), np.round(off * unit / 0.01)]).astype(np.int64)
+    a0, a1 = (seg[:, :2] * t).sum(axis=1), (seg[:, 2:] * t).sum(axis=1)
+    lo, hi = np.minimum(a0, a1), np.maximum(a0, a1)
+    order = np.lexsort((lo, key[:, 1], key[:, 0]))
+    start = 0
+    for k in range(1, len(order) + 1):
+        new_line = k == len(order) or (key[order[k]] != key[order[k - 1]]).any()
+        gap = not new_line and lo[order[k]] - hi[order[start:k]].max() > TOUCH_M / unit
+        if new_line or gap:
+            run = order[start:k]
+            if (hi[run].max() - lo[run].min()) * unit > LONG_M[1]:
+                out[run] = True
+            start = k
+    return out
+
+
 def candidates(brief: dict, ingest_dir, storey_name: str, room_id: str) -> list[dict]:
     """[{"n", "outline", "handle", "block", "size_m": [long, short], "segs"}]: the pieces the plan sheet draws in the room."""
     unit = brief["unit_m"]
@@ -154,6 +182,7 @@ def candidates(brief: dict, ingest_dir, storey_name: str, room_id: str) -> list[
     length = np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1]) * unit
     in_room = contains_xy(inner, mid[:, 0], mid[:, 1]) if not inner.is_empty else np.zeros(len(seg), bool)
     loose = np.flatnonzero((count[ent] < MIN_SEGS) & in_room & (length <= LONG_M[1]))   # no axis or grid line joins pieces
+    loose = loose[~_long_runs(seg[loose], unit)]                                        # nor one drawn in short pieces
     for g in _groups(seg[loose], TOUCH_M / unit):
         if len(g) >= MIN_SEGS:
             idx = loose[g]
