@@ -1039,8 +1039,9 @@ def test_a_gable_of_two_planes_has_its_eaves_and_ridge_where_the_levels_say(brie
     assert top_of(m, (2.0, 0.0)) == pytest.approx(8.25) and top_of(m, (0.0, -2.25)) == pytest.approx(7.125)
     for p in m.prisms:
         if p["id"].startswith("roof:plane:"):
-            assert p["cls"] == "roof" and p["z0"] == pytest.approx(6.0 - recipe.PLANE_THICK) and "z1_plane" in p
+            assert p["cls"] == "roof" and p["z0"] == pytest.approx(6.0 - recipe.ROOF_SLAB) and "z1_plane" in p
             assert p["storey"] == "1. KAT"
+            assert [a - b for a, b in zip(p["z1_plane"], p["z0_plane"])] == pytest.approx([recipe.ROOF_SLAB, 0, 0])   # a slab
     assert any(p["id"] == "1. KAT:ceiling" for p in m.prisms)                     # the planes start at the ceiling: not an attic
 
 
@@ -1120,8 +1121,9 @@ def test_a_top_storey_in_a_roof_of_planes_ends_under_them(brief):
     assert walls and any("z1_plane" in p for p in walls)
     for p in walls:
         for x, y in p["polygon"].exterior.coords:
-            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.IN_ROOF_GAP + 1e-6
+            assert recipe.z_at(p, x, y)[1] <= surf.under(x, y) + 1e-6
     assert surf.z(0.0, 0.0) == pytest.approx(7.0) and surf.z(50.0, 50.0) == math.inf
+    assert surf.under(0.0, 0.0) == pytest.approx(7.0 - recipe.ROOF_SLAB)
 
 
 def test_a_part_no_plane_covers_keeps_its_ceiling_and_full_walls(brief):
@@ -1141,3 +1143,95 @@ def test_a_roof_of_planes_reaches_every_consumer_of_prisms(brief):
     assert js and all("z1_plane" in p and p["ext"] for p in js)
     tris = el.prism_triangles(js[0], (0.0, -1.0))                                    # seen from the south: the south slope faces it
     assert len(tris) and tris[..., 2].max() == pytest.approx(8.25)
+
+
+# ---------------------------------------------------------------- a roof of planes is a slab, the walls rise to it
+
+def inside_any(m, pt, z, cls=None):
+    """The prisms (of a class) that hold the point (x, y, z)."""
+    return [p for p in m.prisms if p["polygon"] is not None and (cls is None or p["cls"] == cls)
+            and p["polygon"].contains(Point(pt)) and recipe.z_at(p, *pt)[0] - 1e-9 <= z <= recipe.z_at(p, *pt)[1] + 1e-9]
+
+
+def test_a_gable_of_two_slabs_over_a_ceiling_gets_gable_walls_and_open_space(brief):
+    # eaves 5.85 at 0.5 m past the walls, slope 0.5: the underside is at the eaves walls' top (6.0) on their inner face,
+    # so they get nothing
+    b = with_planes(brief, gable_planes(low=5.85, high=8.1))
+    m = recipe.build(b)
+    surf = recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], 6.0, P=plane_P(m))
+    slabs = [p for p in m.prisms if p["id"].startswith("roof:plane:")]
+    assert len(slabs) == 2
+    for p in slabs:
+        for x, y in p["polygon"].exterior.coords:
+            zb, zt = recipe.z_at(p, x, y)
+            assert zt - zb == pytest.approx(recipe.ROOF_SLAB) and zt == pytest.approx(surf.z(x, y))
+    gables = [p for p in m.prisms if p["id"] == "1. KAT:gable"]
+    assert gables and all(p["cls"] == "wall" and p["z0"] == pytest.approx(6.0) for p in gables)
+    for x in (-4.9, 4.9):                                                  # the two gable ends: triangles up to the underside
+        assert recipe.z_at(next(p for p in gables if p["polygon"].contains(Point(x, 0.01))), x, 0.01)[1] == pytest.approx(surf.under(x, 0.01))
+        assert inside_any(m, (x, -1.0), surf.under(x, -1.0) - 0.05, "wall") and not inside_any(m, (x, -1.0), surf.under(x, -1.0) + 0.05, "wall")
+    assert all(p["polygon"].bounds[0] > 4.7 or p["polygon"].bounds[2] < -4.7 for p in gables)    # the eaves walls get nothing
+    assert not inside_any(m, (0.0, -1.0), 7.0) and not inside_any(m, (2.0, 1.5), 6.5)       # under the slopes, over the ceiling: empty
+    assert inside_any(m, (0.0, -1.0), 5.9, "ceiling")                                       # the storey keeps its ceiling
+
+
+def test_a_storey_in_a_roof_of_planes_reaches_the_underside_and_its_rooms_stay_open(brief):
+    b = with_planes(brief, gable_planes(low=4.0, high=7.0))
+    m = recipe.build(b)
+    surf = recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], 6.0, P=plane_P(m))
+    sloped = [p for p in attic_walls(m) if "z1_plane" in p]
+    assert sloped
+    for p in sloped:                                                       # the walls end at the underside, no gap
+        for x, y in p["polygon"].exterior.coords:
+            assert recipe.z_at(p, x, y)[1] == pytest.approx(surf.under(x, y))
+    for x in (-4.9, 4.9):                                                  # the gable ends go on above the storey's top to the underside
+        assert inside_any(m, (x, 0.5), surf.under(x, 0.5) - 0.05, "wall") and not inside_any(m, (x, 0.5), surf.under(x, 0.5) + 0.05, "wall")
+    assert any(p["id"] == "1. KAT:gable" and p["z0"] == pytest.approx(5.75) for p in m.prisms)
+    for pt in ((0.0, -2.0), (1.0, 2.5)):                                   # inside the room, below the underside: no roof
+        assert not inside_any(m, pt, surf.under(*pt) - 0.02, "roof")
+    assert not inside_any(m, (0.0, -0.05), 6.5)                            # over the storey's top, under the ridge: empty
+    assert inside_any(m, (0.0, -0.05), 6.85, "roof")
+
+
+def test_the_cap_at_the_roofs_top_is_a_flat_slab(brief):
+    m = recipe.build(with_planes(brief, gable_planes(low=6.0, high=None, pitch=45.0), top=7.5))
+    flat = [p for p in m.prisms if p["id"] == "roof:plane:s" and "z1_plane" not in p]
+    assert flat and all((p["z0"], p["z1"]) == pytest.approx((7.5 - recipe.ROOF_SLAB, 7.5)) and "z0_plane" not in p for p in flat)
+    assert not inside_any(m, (0.0, -0.5), 7.2) and inside_any(m, (0.0, -0.5), 7.4, "roof")
+    assert inside_any(m, (4.9, -0.5), 7.2, "wall")                         # the gable wall reaches the flat underside
+
+
+def test_a_lower_wing_under_a_lower_plane_gets_its_own_gable_wall(brief):
+    b = copy.deepcopy(brief)
+    g = b["storeys"][0]
+    g["outline"] = [[0, 0], [1400, 0], [1400, 800], [0, 800]]
+    g["rooms"].append({**copy.deepcopy(g["rooms"][1]), "id": "kiler", "outline": [[1025, 25], [1375, 25], [1375, 775], [1025, 775]]})
+    main = [{**p, "outline": [[min(x, 1000), y] for x, y in p["outline"]]} for p in gable_planes()]
+    wing = plane("w", [[1000, -50], [1450, -50], [1450, 850], [1000, 850]], [1.0, 0.0], None, 3.0, 4.5)
+    b = with_planes(b, main + [wing])
+    m = recipe.build(b)
+    P = plane_P(m)
+    walls = [p for p in m.prisms if p["id"] == "ZEMİN KAT:gable"]
+    assert walls and all(p["z0"] == pytest.approx(3.0) for p in walls)
+    x, y = P((1100, 10))                                                   # the wing's south wall, 1 m out from the main block
+    under = 3.0 + 1.5 / 4.5 * (P((1450, 0))[0] - x) - recipe.ROOF_SLAB
+    assert inside_any(m, (x, y), under - 0.05, "wall") and not inside_any(m, (x, y), under + 0.05, "wall")
+    up = m.storeys[1]["footprint"]
+    assert all(p["polygon"].intersection(up).area < 1e-6 for p in walls)   # none inside the block above
+    assert {p["storey"] for p in m.prisms if p["id"].endswith(":gable")} == {"ZEMİN KAT", "1. KAT"}
+
+
+def test_a_dormer_in_a_roof_of_planes_still_stands_and_the_slab_is_open_behind_it(brief):
+    b = with_planes(brief, gable_planes(low=4.0, high=7.0))
+    m = recipe.build(b)
+    ids = {p["id"] for p in m.prisms if ":dormer" in p["id"]}
+    assert ids == {f"1. KAT:dormer0:{k}" for k in ("front", "cheek_l", "cheek_r", "roof")}
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    assert max(p["z1"] for p in m.prisms if p["id"] == "1. KAT:dormer0:front") == pytest.approx(w2["z1"] + recipe.DORMER_HEAD)
+    surf = recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], 6.0, P=plane_P(m))
+    for p in m.prisms:
+        if ":cheek_" in p["id"]:                                           # the cheeks start at the slab's underside
+            x, y = p["polygon"].exterior.coords[0]
+            assert recipe.z_at(p, x, y)[0] == pytest.approx(surf.under(x, y))
+    inside = (w2["mid"][0], w2["mid"][1] + 0.6)                            # behind the window, below the dormer's roof: open
+    assert not inside_any(m, inside, w2["z1"] - 0.1)
