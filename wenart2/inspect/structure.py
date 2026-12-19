@@ -16,7 +16,7 @@ from wenart2.inspect.extras import GATE_MIN, Sides, compare, measured
 
 HERE = Path(__file__).resolve().parent
 PROMPT = HERE / "prompt_structure.md"
-ROOF_SHOWN = ("form", "pitch", "top", "eaves", "ridge", "overhang", "parapet", "rise")
+ROOF_SHOWN = ("form", "pitch", "top", "eaves", "ridge", "overhang", "parapet", "rise", "break", "break_in")
 
 
 def _load(path):

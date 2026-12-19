@@ -1390,3 +1390,24 @@ def test_the_schema_and_a_roof_fix_take_the_break(brief, tmp_path):
     bad = {**fix, "set": {"break": "x"}}
     (tmp_path / "structure.json").write_text(json.dumps({"fixes": [bad], "unread": []}))
     assert st.apply(b, tmp_path)[1] == ["f1: break 'x' is not a number; not applied"]
+
+
+def test_a_mansard_over_a_smaller_attic_stands_on_the_storey_below(brief):
+    """The attic is inside the mansard: the roof's eaves belong to the walls of the storey under it."""
+    b = copy.deepcopy(brief)
+    top = b["storeys"][-1]
+    xs, ys = [q[0] for q in top["outline"]], [q[1] for q in top["outline"]]
+    inset = 150.0                                                        # the attic 1.5 m inside the storey below, all round
+    shrink = lambda q: [q[0] + (inset if q[0] == min(xs) else -inset if q[0] == max(xs) else 0), q[1] + (inset if q[1] == min(ys) else -inset if q[1] == max(ys) else 0)]   # noqa: E731
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    top["outline"] = [shrink(q) for q in top["outline"]]
+    top["rooms"], top["openings"] = [], []
+    b["roof"] = {**b["roof"], "form": "mansard", "eaves": 4.0, "top": 7.5, "break": 6.0, "break_in": 1.0, "overhang": 0.5, "pitch": None}
+    m = recipe.build(b)
+    assert "the mansard stands on the storey below its attic" in m.notes
+    roof = next(p for p in m.prisms if p["id"].startswith("roof:"))
+    rx = [v[0] for v in roof["mesh"]["verts"]]
+    below = m.storeys[-2]["footprint"].bounds
+    assert min(rx) == pytest.approx(below[0] - 0.5, abs=0.02) and max(rx) == pytest.approx(below[2] + 0.5, abs=0.02)
+    hip = {**b, "roof": {**b["roof"], "form": "hip", "break": None, "break_in": None}}     # another form keeps the attic's own footprint
+    assert "the mansard stands on the storey below its attic" not in recipe.build(hip).notes
