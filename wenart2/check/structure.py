@@ -19,7 +19,7 @@ from pathlib import Path
 
 from wenart2.check.roof import _conf, _ev, ceiling, plane_levels
 
-ROOF_NUMBERS = ("pitch", "top", "eaves", "overhang", "parapet", "rise")
+ROOF_NUMBERS = ("pitch", "top", "eaves", "overhang", "parapet", "rise", "break", "break_in")
 ROOF_KEYS = ("form", "ridge") + ROOF_NUMBERS
 FORMS = ("flat", "terrace", "gable", "hip", "shed", "mansard", "barrel")
 RIDGES = ("x", "y")

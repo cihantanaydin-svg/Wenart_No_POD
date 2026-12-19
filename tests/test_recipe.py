@@ -1281,3 +1281,112 @@ def test_sizes_read_off_the_sections_replace_the_builds_own_for_one_build(brief)
     with pytest.raises(KeyError):                                                       # a failed build puts them back too
         recipe.build({"build": {"slab": 0.1}})
     assert recipe.SLAB == 0.25
+
+
+# ---------------------------------------------------------------- a mansard: steep lower slopes to the break, a hip above
+
+def mansard_box(brief, **roof):
+    """A 12 x 8 m box (one storey, 3 m), its mansard on a 13 x 9 m rectangle: eaves 6.0, break 8.0 one metre in, top 9.0."""
+    want = {"form": "mansard", "ridge": "x", "pitch": None, "overhang": 0.5, "eaves": 6.0, "break": 8.0, "break_in": 1.0,
+            "top": 9.0, **roof}
+    b = block(brief, [rect(0, 0, 1200, 800)], want)
+    validate(b)
+    return b
+
+
+def surface_of(b):
+    m = recipe.build(b)
+    return m, recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], m.top_z)
+
+
+def test_a_mansard_rises_steeply_to_its_break_then_gently_to_its_ridge(brief):
+    m, surf = surface_of(mansard_box(brief))
+    r = roof_mesh(m)
+    assert r["id"] == "roof:mansard" and not r["inferred"] and (r["z0"], r["z1"]) == pytest.approx((6.0, 9.0))
+    assert_closed_solid(r["mesh"])
+    assert surf.form == "mansard" and len(surf.regions) == 8
+    for (x, y), z in (((6.5, 0.0), 6.0), ((-6.5, 1.0), 6.0), ((2.0, 4.5), 6.0), ((6.5, 4.5), 6.0),     # the eaves edge
+                      ((5.5, 0.0), 8.0), ((0.0, -3.5), 8.0), ((5.5, 3.5), 8.0), ((-1.0, 3.5), 8.0),    # the break ring
+                      ((0.0, 0.0), 9.0), ((2.0, 0.0), 9.0), ((-2.0, 0.0), 9.0),                         # the ridge
+                      ((6.0, 0.0), 7.0), ((0.0, 4.0), 7.0), ((-6.0, 1.0), 7.0)):                        # 0.5 m in: half way up
+        assert surf.z(x, y) == pytest.approx(z, abs=1e-6), (x, y)
+    assert surf.z(3.75, 0.0) == pytest.approx(8.5)                                  # the end hip: 1 m up over 3.5 m from the ring
+    assert m.footprint.bounds == pytest.approx((-6.0, -4.0, 6.0, 4.0))
+
+
+def test_a_mansards_slopes_cover_its_rectangle_once(brief):
+    _, surf = surface_of(mansard_box(brief))
+    polys = [g for g, _ in surf.regions]
+    assert sum(g.area for g in polys) == pytest.approx(13.0 * 9.0)
+    assert unary_union(polys).area == pytest.approx(13.0 * 9.0)
+    assert unary_union(polys).symmetric_difference(Polygon(rect(-6.5, -4.5, 6.5, 4.5))).area < 1e-9
+    steep = [pl for g, pl in surf.regions if math.hypot(pl[1], pl[2]) > 1.9]      # the four lower slopes rise 2 m per metre
+    assert len(steep) == 4
+
+
+def test_a_mansard_with_a_square_ring_has_a_pyramid_on_top(brief):
+    b = block(brief, [rect(0, 0, 800, 800)], {"form": "mansard", "overhang": 0.0, "eaves": 3.0, "break": 4.0, "break_in": 1.0, "top": 5.0})
+    m, surf = surface_of(b)
+    assert_closed_solid(roof_mesh(m)["mesh"])
+    assert len(roof_mesh(m)["mesh"]["verts"]) == 9 and len(surf.regions) == 8
+    assert surf.z(0.0, 0.0) == pytest.approx(5.0) and surf.z(1.5, 0.0) == pytest.approx(4.5)
+
+
+def test_a_top_storey_in_a_mansard_ends_under_it_and_gets_its_dormers(brief):
+    b = attic(brief, "mansard", **{"break": 5.6, "break_in": 0.8, "top": 7.0})
+    m, surf = recipe.build(b), roof_of(b)
+    assert surf.form == "mansard" and roof_mesh(m)["id"] == "roof:mansard"
+    assert m.notes[-1] == "in the roof: 1. KAT" and not any(p["id"] == "1. KAT:ceiling" for p in m.prisms)
+    walls = attic_walls(m)
+    assert walls and any("z1_plane" in p for p in walls)
+    for p in walls:
+        for x, y in p["polygon"].exterior.coords:
+            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.IN_ROOF_GAP + 1e-6
+    mesh = roof_mesh(m)["mesh"]
+    for v in mesh["verts"]:                                                         # the surface is the mesh
+        if v[2] > surf.zb + 1e-9:
+            assert surf.z(v[0], v[1]) == pytest.approx(v[2], abs=1e-6)
+    assert max(v[2] for v in mesh["verts"]) == pytest.approx(7.0)
+    ids = {p["id"] for p in m.prisms if ":dormer" in p["id"]}
+    # W2's head (5.3) is above the steep slope's underside at its wall (4.95): a dormer; the slope rises 2 m a metre and
+    # passes its top (5.55) inside the wall, so it needs no cheeks
+    assert ids == {"1. KAT:dormer0:front", "1. KAT:dormer0:roof"}
+    w2 = next(o for o in m.openings if o["id"] == "W2")
+    assert surf.under(*w2["mid"]) < w2["z1"]
+
+
+@pytest.mark.parametrize("roof, why", [
+    ({"break": None, "break_in": None}, None),
+    ({"break": 8.0, "break_in": None}, "no break_in"),
+    ({"break": 9.5}, "break 9.5 is not below the top 9.0"),
+    ({"break": 5.5}, "break 5.5 is not above the eaves 6.0"),
+    ({"break_in": 4.5}, "break_in 4.5 leaves no ring"),
+    ({"break_in": 0.0}, "break_in 0.0 leaves no ring"),
+])
+def test_a_mansard_whose_break_cannot_be_used_is_a_hip(brief, roof, why):
+    b = mansard_box(brief, **roof)
+    m = recipe.build(b)
+    r = roof_mesh(m)
+    assert r["id"] == "roof:hip"
+    hip = copy.deepcopy(b)
+    hip["roof"]["form"] = "hip"
+    assert r["mesh"] == roof_mesh(recipe.build(hip))["mesh"]                         # just as the hip
+    notes = [n for n in m.notes if n.startswith("mansard built as a hip")]
+    assert (notes == []) if why is None else (len(notes) == 1 and why in notes[0])
+
+
+def test_the_schema_and_a_roof_fix_take_the_break(brief, tmp_path):
+    from wenart2.check import structure as st
+    b = mansard_box(brief)
+    b["roof"].update({"break": None, "break_in": None})
+    validate(b)
+    with pytest.raises(jsonschema.ValidationError):
+        validate({**b, "roof": {**b["roof"], "break": "high"}})
+    fix = {"id": "f1", "what": "roof", "set": {"break": 7.5, "break_in": 1.2}, "ev": {"sheet": "S1"}, "conf": 0.8}
+    (tmp_path / "structure.json").write_text(json.dumps({"fixes": [fix], "unread": []}))
+    before, notes = st.apply(b, tmp_path)
+    assert notes == [] and (b["roof"]["break"], b["roof"]["break_in"]) == (7.5, 1.2)
+    assert before["f1"]["roof"] == {"break": None, "break_in": None}
+    bad = {**fix, "set": {"break": "x"}}
+    (tmp_path / "structure.json").write_text(json.dumps({"fixes": [bad], "unread": []}))
+    assert st.apply(b, tmp_path)[1] == ["f1: break 'x' is not a number; not applied"]
