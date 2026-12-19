@@ -47,5 +47,7 @@ Write this JSON:
   room behind it (a balcony nobody can step onto is wrong), and a wet
   room beside a light well a small one onto the well; each with `by` "inferred" and `conf` at most 0.3; and write the
   `needs` entry "windows". On a plan that draws some windows, never add one: a room without a drawn window has none.
+  A storey that lies below the ground (a basement, a car park) is the exception: guess no window there; write the
+  `needs` entry "basement windows" with `assumed` "none: the storey is below the ground".
 - Before you answer, check each rectangular room: width times depth from your corners (times `unit_m` squared)
   against its `area_text`. When they differ by more than 5 %, look at that room again.
