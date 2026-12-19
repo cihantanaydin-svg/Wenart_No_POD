@@ -13,13 +13,16 @@ decide what stays. You get, in the job file, for each elevation sheet:
 - `zero_y` (the y of level 0.00 on that sheet) and `unit_m` (metres per drawing unit): a level is
   `(y - zero_y) * unit_m`.
 
-Look at the red areas of at least 0.3 m. Each is one of three kinds:
+Look at the red areas of at least 0.3 m. Each is one of four kinds:
 
 - `gable`: a pitched roof part seen from its end as a triangle (a cross gable, a gable end above the eaves, a gabled
   dormer or hood). `x` is its foot from left to right, `levels` its eaves level and its top.
 - `lean_to`: a roof that leans on the wall and falls away from it (a porch roof, a canopy), seen from the front as a
   band, from the side as a slanted line. `levels` are its low edge and its high edge at the wall. `posts`: how many
   posts hold its free edge (0, 1 or 2).
+- `hip`: the roof of a wing, a bay, a carport or a loggia that slopes down to its front and to both of its ends, with
+  no upright triangle anywhere (seen from the front as a trapezoid or a triangle of tiles, and the same from its
+  end). `x` is its eaves from left to right, `levels` its eaves level and its top. `posts` as for a lean_to.
 - `box`: anything upright with a flat top (a chimney, a pier, a stair or lift penthouse, a bay, a parapet block).
   `levels` are its bottom and its top.
 
