@@ -202,7 +202,7 @@ def test_main_writes_the_scoreboard(tmp_path):
     assert rows["p1"]["corrections"]["held"] == 1 and rows["p1"]["judges"] == {"accepted": 1, "views": 1}
     assert rows["p1"]["cost"] == {"minutes": 4.0, "usd": 0.25}
     text = md.read_text()
-    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) |  |  | 1 of 1 | 0.25 | 4 |" in text
+    assert "| p1 | 2 of 3 | 2 of 3 | 3 of 3 | 7 of 9 | 1 of 1 (0 untestable) |  |  |  | 1 of 1 | 0.25 | 4 |" in text
     assert "| p2 | not read yet |" in text
 
 
@@ -225,3 +225,10 @@ def test_sections_column_reads_the_usable_sections_and_the_floors(tmp_path):
             "s3": {"silhouette": {"measure_usable": False, "model_iou": 0.1}}}
     (tmp_path / "sections.json").write_text(json.dumps({"sections": secs}), encoding="utf-8")
     assert sb.sections_column(tmp_path) == {"sections": 3, "usable": 2, "floors": 3, "floors_on_mark": 2, "match": 0.85}
+
+
+def test_plans_column_reads_the_mean_and_the_lowest_sheet(tmp_path):
+    assert sb.plans_column(tmp_path) is None
+    sheets = {"s1": {"cut_wall_on_line": 0.9}, "s2": {"cut_wall_on_line": 0.6}, "s3": {"cut_wall_on_line": None}}
+    (tmp_path / "plans.json").write_text(json.dumps({"sheets": sheets}), encoding="utf-8")
+    assert sb.plans_column(tmp_path) == {"plans": 2, "on_line": 0.75, "lowest": 0.6, "lowest_sheet": "s2"}

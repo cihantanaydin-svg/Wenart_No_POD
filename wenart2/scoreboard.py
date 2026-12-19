@@ -226,12 +226,26 @@ def sections_column(inspect_dir):
     return g
 
 
+def plans_column(inspect_dir):
+    """The built model cut level 1.2 m above each storey's floor and laid over that storey's plan sheet (`python -m
+    wenart2.inspect plans`): the share of the cut walls that lie on a drawn line, the mean over the plan sheets and the lowest."""
+    f = Path(inspect_dir) / "plans.json"
+    if not f.exists():
+        return None
+    got = {sid: r["cut_wall_on_line"] for sid, r in json.loads(f.read_text(encoding="utf-8"))["sheets"].items() if r.get("cut_wall_on_line") is not None}
+    if not got:
+        return {"plans": 0}
+    low = min(got, key=got.get)
+    return {"plans": len(got), "on_line": round(sum(got.values()) / len(got), 3), "lowest": got[low], "lowest_sheet": low}
+
+
 def project_row(p, out_root, golden, judges, costs):
     d = Path(out_root) / p
     row = {"project": p, "read": (d / "check" / "check.json").exists() and (d / "check" / "brief.json").exists()}
     row["judges"], row["cost"] = judges_column(p, judges), costs_column(p, costs)
     row["geometry"] = geometry_column(d / "inspect")
     row["sections"] = sections_column(d / "inspect")
+    row["plans"] = plans_column(d / "inspect")
     if not row["read"]:
         return row
     brief = json.loads((d / "check" / "brief.json").read_text(encoding="utf-8"))
@@ -255,7 +269,7 @@ def _n(a, b):
 
 def cells(r):
     if not r["read"]:
-        return ["not read yet"] + [""] * 9
+        return ["not read yet"] + [""] * 10
     rm, st, c = r["rooms"], r["storeys"], r["corrections"]
     corr = f"{c['held']} of {c['testable']} ({len(c['untestable'])} untestable)" if c["testable"] or c["untestable"] else ""
     j, k = r["judges"], r["cost"]
@@ -265,15 +279,18 @@ def cells(r):
     x = r.get("sections")
     sec = "" if not x else (f"{x['match']:.0%} ({x['usable']} of {x['sections']} sections)" if "match" in x else "no usable section") + \
         (f"; floors {x['floors_on_mark']} of {x['floors']}" if x["floors"] else "")
+    y = r.get("plans")
+    pln = "" if not y else "no plan cut" if not y["plans"] else f"{y['on_line']:.0%} ({y['plans']} plans; lowest {y['lowest']:.0%} on {y['lowest_sheet']})"
     dd = f" (+{rm['drawing_disagrees']} where the text disagrees with the drawing's dimensions)" if rm.get("drawing_disagrees") else ""
     return [_n(rm["as_read"], rm["with_text"]), _n(rm["after_snap"], rm["with_text"]) + dd, _n(st["with_mark"], st["storeys"]) if st["marks_found"] else "no level marks",
-            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, geo, sec, _n(j["accepted"], j["views"]) if j else "",
+            _n(r["facade"]["matched"], r["facade"]["elevation"]), corr, geo, sec, pln, _n(j["accepted"], j["views"]) if j else "",
             f"{k['usd']:.2f}" if k else "", f"{k['minutes']:g}" if k else ""]
 
 
 HEAD = ["project", "rooms within 5 % of area text: as read", "after the snap", "storey levels on a level mark", "facade openings matched",
         "v1 corrections that hold", "3D model against elevations: outline match; covers, outside, top",
-        "3D model cut along the sections: outline match; floors on their marks", "views accepted by judges", "$", "min"]
+        "3D model cut along the sections: outline match; floors on their marks",
+        "3D model cut level through each storey: cut walls on a drawn plan line", "views accepted by judges", "$", "min"]
 
 
 def markdown(rows):
@@ -301,6 +318,9 @@ def markdown(rows):
           "  It is the one number for how well the 3D model's shape is the drawn building's.",
           "- Model cut along the sections: the model cut by the upright plane through each drawn section line and laid over that section sheet. Outline",
           "  match as above, the mean over the usable section sheets. Floors: the model's storey floors within 0.10 m of the sheet's own level mark.",
+          "- Model cut level through each storey: the model cut 1.2 m above each storey's floor and laid over that storey's plan sheet. The share of",
+          "  the cut wall area within 0.10 m of a drawn line, the mean over the plan sheets; then the lowest sheet. A wall the plan does not draw",
+          "  lowers it; a drawn wall the model lacks does not (the plan look, an inspector, finds those).",
           "- v1 corrections: each asserted element of the user's truth, tested at its DWG frame against the brief: a room holds when a brief room of the",
           "  plan sheet holding the frame contains its centroid (and has its type); a door, window or opening when a brief opening of that kind is within",
           "  0.6 m of the frame centre; a stair within 1.0 m; an absent element holds when nothing of that kind is there.",
