@@ -10,6 +10,8 @@ python -m wenart2.inspect structure-job <check dir> <ingest dir> <inspect dir> -
 The inspector's job file for the model's roof and top storey (prompt_structure.md; answer: structure.json).
 python -m wenart2.inspect structure-gate <check dir> <ingest dir> <read dir>
 Keep a roof or storey fix only when the model built with it matches the elevations better; writes structure_gate.json.
+python -m wenart2.inspect roof-gate <check dir> <ingest dir> <read dir>
+Keep the roof plan's planes only when the model built with them matches the elevations better; writes roof_gate.json.
 python -m wenart2.inspect pick-job <build dir> <check dir> <ingest dir> --rooms DIR --kind exterior|interior --tag TAG --out <job.md> --answer <pick.json>
 The inspector's job: which painted seed of each view to keep (paint.views --keep-seeds writes them).
 python -m wenart2.inspect pick-apply <build dir> <answer.json> --tag TAG
@@ -48,6 +50,9 @@ def main(argv=None):
     sg = sub.add_parser("structure-gate", help="drop the roof and storey fixes that do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         sg.add_argument(n)
+    rg = sub.add_parser("roof-gate", help="drop the roof plan's planes when they do not bring the model closer to the drawing")
+    for n in ("check_dir", "ingest_dir", "read_dir"):
+        rg.add_argument(n)
     pj = sub.add_parser("pick-job", help="the inspector's job: which painted seed of each view to keep")
     for n in ("build_dir", "check_dir", "ingest_dir"):
         pj.add_argument(n)
@@ -90,6 +95,10 @@ def main(argv=None):
     if a.cmd == "structure-gate":
         from wenart2.inspect import structure
         structure.gate(a.check_dir, a.ingest_dir, a.read_dir)
+        return 0
+    if a.cmd == "roof-gate":
+        from wenart2.inspect import roof
+        roof.gate(a.check_dir, a.ingest_dir, a.read_dir)
         return 0
     if a.cmd == "gate":
         from wenart2.inspect import extras

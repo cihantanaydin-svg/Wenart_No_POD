@@ -19,6 +19,7 @@ from wenart2.check import extras as ext
 from wenart2.check import facade as fac
 from wenart2.check import furniture as furn
 from wenart2.check import merge as mrg
+from wenart2.check import roof as rf
 from wenart2.check import snap as snp
 from wenart2.check import structure as struct
 
@@ -34,6 +35,7 @@ def run(ingest_dir, read_dir, out_dir):
     errors = [f"{'/'.join(map(str, e.absolute_path))}: {e.message[:200]}"
               for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:50] if brief else ["empty brief"]
     fac_report, fac_mism = fac.apply(brief) if not errors else ({"sides": {}, "removed": [], "notes": []}, [])
+    roof_report = {"replaced": [], "replaced_extras": []}
     as_read = cmp.areas_as_read(brief) if not errors else {}     # before the snap moves the corners
     snapped = snp.snap(brief, ingest_dir, read_dir) if not errors else {"rooms": [], "openings": [], "unsnapped": []}
     rooms, mism = cmp.compare(brief, ingest_dir, as_read) if not errors else ([], [])
@@ -46,12 +48,17 @@ def run(ingest_dir, read_dir, out_dir):
             notes["extras"] = extra_notes
         if found:
             brief["extras"] = found
-        fixed, fix_notes = struct.apply_extras(brief, read_dir)     # the inspector's fixes to those extras
+        roof_notes = rf.convert(brief, read_dir)                     # the roof plan's planes
+        replaced, more = rf.replace_extras(brief)                    # the extras they draw again leave the brief
+        roof_report = {"replaced": [x["id"] for x in replaced], "replaced_extras": replaced}
+        if roof_notes or more:
+            notes["roof"] = roof_notes + more
+        fixed, fix_notes = struct.apply_extras(brief, read_dir, roof_report["replaced"])     # the inspector's fixes to those extras
         structure.update(fixed)
         if fix_notes:
             notes["structure"] = notes.get("structure", []) + fix_notes
-        if found:
-            errors += [f"extras: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
+        if found or (brief.get("roof") or {}).get("planes_storey"):
+            errors += [f"extras and roof: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
         pieces, furn_notes = furn.convert(brief, read_dir)
         if furn_notes:
             notes["furniture"] = furn_notes
@@ -73,7 +80,7 @@ def run(ingest_dir, read_dir, out_dir):
               "drawing_disagrees": sum(m["verdict"] == "drawing_disagrees" for m in settled), "valid": not errors}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")  # noqa: E731
     dump("brief.json", brief)
-    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "structure": structure, "totals": totals, "rooms": rooms, "settled": settled, "moved_to_elevation": moved, "unsnapped": snapped["unsnapped"]})
+    dump("check.json", {"valid": not errors, "errors": errors, "align": align_notes, "facade": fac_report, "structure": structure, "roof": roof_report, "totals": totals, "rooms": rooms, "settled": settled, "moved_to_elevation": moved, "unsnapped": snapped["unsnapped"]})
     dump("mismatches.json", mism)
     dump("notes.json", notes)
     return totals, errors

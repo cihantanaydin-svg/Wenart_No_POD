@@ -560,6 +560,24 @@
             "null"
           ],
           "description": "level in m of the eaves line, where the roof starts; null when not marked"
+        },
+        "planes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roof_plane"
+          },
+          "description": "the roof's sloping faces as the roof plan draws them (reader pass 8); when there are any, the build makes the roof of them and not of `form`"
+        },
+        "flats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roof_flat"
+          },
+          "description": "the level parts the roof plan draws at roof height"
+        },
+        "planes_storey": {
+          "type": "string",
+          "description": "the storey whose plan coordinates the outlines of `planes` and `flats` are in"
         }
       }
     },
@@ -911,6 +929,90 @@
         },
         "by": {
           "type": "string"
+        }
+      }
+    },
+    "roof_plane": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "id",
+        "outline",
+        "fall"
+      ],
+      "unevaluatedProperties": false,
+      "description": "one sloping face of the roof: the surface falls along `fall` from its highest edge to its lowest",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "outline": {
+          "$ref": "#/$defs/ring",
+          "description": "the face's corners in the plan coordinates of `planes_storey` (drawing units)"
+        },
+        "fall": {
+          "$ref": "#/$defs/pt",
+          "description": "a unit vector in the plan: the way water runs down the face"
+        },
+        "pitch": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "degrees, from the slope written on the face"
+        },
+        "low": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "level in m of the face's lowest edge"
+        },
+        "high": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "level in m of the face's highest edge"
+        }
+      }
+    },
+    "roof_flat": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/item"
+        }
+      ],
+      "required": [
+        "id",
+        "kind",
+        "outline",
+        "level"
+      ],
+      "unevaluatedProperties": false,
+      "description": "a level part of the roof plan: a tower standing above the roof, a flat roof deck, or a terrace",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "tower",
+            "flat_roof",
+            "terrace"
+          ],
+          "description": "tower: level is its top; flat_roof: level is its top; terrace: level is its floor (nothing is built)"
+        },
+        "outline": {
+          "$ref": "#/$defs/ring",
+          "description": "in the plan coordinates of `planes_storey` (drawing units)"
+        },
+        "level": {
+          "type": "number",
+          "description": "metres against the set's 0.00"
         }
       }
     }

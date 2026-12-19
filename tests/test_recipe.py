@@ -1,4 +1,5 @@
 import copy
+import math
 import json
 from collections import Counter
 from pathlib import Path
@@ -968,3 +969,145 @@ def test_eaves_at_the_ceiling_leave_the_build_as_it_was(brief):
     assert not any("in the roof" in n for n in noeaves.notes)
     flat = recipe.build(attic(brief, "flat"))
     assert not any("in the roof" in n for n in flat.notes) and any(p["id"] == "1. KAT:ceiling" for p in flat.prisms)
+
+
+# ---------------------------------------------------------------- a roof built from the roof plan's planes
+
+def plane(pid, outline, fall, pitch=None, low=None, high=None):
+    return {"id": pid, "outline": outline, "fall": fall, "pitch": pitch, "low": low, "high": high,
+            "ev": {"sheet": "S1"}, "conf": 0.8, "by": "model"}
+
+
+def with_planes(brief, planes, flats=(), **roof):
+    """The fixture house (10 x 8 m, ceiling of the top storey at 6.0) with a roof of planes in its own plan units (no anchors)."""
+    b = copy.deepcopy(brief)
+    b["roof"] = {**b["roof"], "eaves": None, "top": None, **roof, "planes": planes, "flats": list(flats), "planes_storey": "1. KAT"}
+    validate(b)
+    return b
+
+
+def gable_planes(low=6.0, high=8.25, pitch=None):
+    """Ridge along x at y = 400 (model y 0), eaves 0.5 m past the walls (model y = -4.5 and 4.5): a run of 4.5 m each side."""
+    return [plane("s", [[-50, -50], [1050, -50], [1050, 400], [-50, 400]], [0.0, -1.0], pitch, low, high),
+            plane("n", [[-50, 400], [1050, 400], [1050, 850], [-50, 850]], [0.0, 1.0], pitch, low, high)]
+
+
+def top_of(m, pt, prefix="roof:plane:"):
+    """The highest roof-plane top over a model point."""
+    return max(recipe.z_at(p, *pt)[1] for p in m.prisms if p["id"].startswith(prefix) and p["polygon"].buffer(1e-6).contains(Point(pt)))
+
+
+def plane_P(m):
+    return lambda q: (q[0] * 0.01 - m.origin[0], q[1] * 0.01 - m.origin[1])
+
+
+def test_a_gable_of_two_planes_has_its_eaves_and_ridge_where_the_levels_say(brief):
+    m = recipe.build(with_planes(brief, gable_planes()))
+    assert not any(p["id"].startswith("roof:gable") for p in m.prisms)            # the single-form roof is not built
+    assert {p["id"] for p in m.prisms if p["id"].startswith("roof:plane:")} == {"roof:plane:s", "roof:plane:n"}
+    assert top_of(m, (0.0, -4.5)) == pytest.approx(6.0) and top_of(m, (0.0, 4.5)) == pytest.approx(6.0)
+    assert top_of(m, (2.0, 0.0)) == pytest.approx(8.25) and top_of(m, (0.0, -2.25)) == pytest.approx(7.125)
+    for p in m.prisms:
+        if p["id"].startswith("roof:plane:"):
+            assert p["cls"] == "roof" and p["z0"] == pytest.approx(6.0 - recipe.PLANE_THICK) and "z1_plane" in p
+            assert p["storey"] == "1. KAT"
+    assert any(p["id"] == "1. KAT:ceiling" for p in m.prisms)                     # the planes start at the ceiling: not an attic
+
+
+def test_a_hip_of_four_planes_meets_at_the_ridge(brief):
+    hip = [plane("s", [[0, 0], [1000, 0], [600, 400], [400, 400]], [0, -1], 26.565),
+           plane("n", [[0, 800], [400, 400], [600, 400], [1000, 800]], [0, 1], 26.565),
+           plane("w", [[0, 0], [400, 400], [0, 800]], [-1, 0], 26.565),
+           plane("e", [[1000, 0], [1000, 800], [600, 400]], [1, 0], 26.565)]
+    m = recipe.build(with_planes(brief, hip))
+    for pt in ((-5.0, -4.0), (5.0, 4.0), (0.0, -4.0), (-5.0, 0.0)):              # the eaves: the ceiling, no eaves in the brief
+        assert top_of(m, pt) == pytest.approx(6.0, abs=1e-6)
+    for pt in ((-1.0, 0.0), (1.0, 0.0), (0.0, 0.0)):                              # the ridge: 4 m run at tan 26.565 = 0.5
+        assert top_of(m, pt) == pytest.approx(8.0, abs=1e-3)
+    assert top_of(m, (-3.0, 0.0)) == pytest.approx(7.0, abs=1e-3)                 # halfway up the west hip
+
+
+def test_high_wins_over_the_pitch(brief):
+    m = recipe.build(with_planes(brief, gable_planes(low=6.0, high=7.0, pitch=45.0)))
+    assert top_of(m, (0.0, 0.0)) == pytest.approx(7.0)
+
+
+@pytest.mark.parametrize("low,high,pitch,eaves,want", [
+    (None, 8.0, 45.0, 6.0, (3.5, 1.0)),          # 2: high and its own pitch: low = high - s run (4.5 m at tan 45)
+    (None, 8.0, None, 6.0, (6.0, 2.0 / 4.5)),    # 5: high only, the eaves 2 m below it: from the eaves to high
+    (None, 6.2, None, 6.0, (6.2 - 4.5 * math.tan(math.radians(30)), math.tan(math.radians(30)))),   # 5: eaves too close: the roof's pitch
+    (6.5, None, 45.0, 6.0, (6.5, 1.0)),          # 3: low only
+    (None, None, None, 5.0, (5.0, math.tan(math.radians(30)))),   # 4: neither: the eaves, the roof's pitch
+])
+def test_the_levels_of_a_plane(low, high, pitch, eaves, want):
+    got = recipe.plane_levels({"low": low, "high": high, "pitch": pitch}, {"pitch": 30.0, "eaves": eaves}, 6.0, 4.5)
+    assert got[2] is None and got[:2] == pytest.approx(want)
+
+
+def test_bad_levels_leave_a_plane_out(brief):
+    assert recipe.plane_levels({"low": 7.0, "high": 6.0, "pitch": None}, {}, 6.0, 4.5)[2].startswith("low")
+    assert "steeper" in recipe.plane_levels({"low": 6.0, "high": 16.0, "pitch": None}, {}, 6.0, 4.5)[2]
+    m = recipe.build(with_planes(brief, [gable_planes()[0], plane("x", gable_planes()[1]["outline"], [0, 1], None, 6.0, 30.0)]))
+    assert {p["id"] for p in m.prisms if p["id"].startswith("roof:plane:")} == {"roof:plane:s"}
+    assert any("roof planes left out" in n and "x" in n for n in m.notes)
+
+
+def test_a_plane_without_high_stops_at_the_roofs_top(brief):
+    m = recipe.build(with_planes(brief, gable_planes(low=6.0, high=None, pitch=45.0), top=7.5))
+    assert top_of(m, (0.0, 0.0)) == pytest.approx(7.5) and top_of(m, (0.0, -3.0)) == pytest.approx(7.5)
+    assert top_of(m, (0.0, -4.0)) == pytest.approx(6.5)                            # below the cap the slope holds
+    assert max(p["z1"] for p in m.prisms if p["id"].startswith("roof:plane:")) == pytest.approx(7.5)
+    assert any(p["id"] == "roof:plane:s" and "z1_plane" not in p for p in m.prisms)   # the capped part is flat
+
+
+def test_a_tower_stands_from_the_ceiling_or_the_eaves_and_a_terrace_builds_nothing(brief):
+    flats = [{"id": "t1", "kind": "tower", "outline": [[100, 100], [300, 100], [300, 300], [100, 300]], "level": 9.0,
+              "ev": {"sheet": "S1"}, "conf": 0.8, "by": "model"},
+             {"id": "f1", "kind": "flat_roof", "outline": [[700, 100], [900, 100], [900, 300], [700, 300]], "level": 7.0,
+              "ev": {"sheet": "S1"}, "conf": 0.8, "by": "model"},
+             {"id": "e1", "kind": "terrace", "outline": [[700, 500], [900, 500], [900, 700], [700, 700]], "level": 6.0,
+              "ev": {"sheet": "S1"}, "conf": 0.8, "by": "model"}]
+    m = recipe.build(with_planes(brief, gable_planes(), flats))
+    (w,), (slab,) = ([p for p in m.prisms if p["id"] == "roof:tower:t1" and p["cls"] == c] for c in ("wall", "roof"))
+    assert (w["z0"], w["z1"]) == pytest.approx((6.0, 9.0 - recipe.PLANE_THICK))
+    assert (slab["z0"], slab["z1"]) == pytest.approx((9.0 - recipe.PLANE_THICK, 9.0))
+    (fr,) = [p for p in m.prisms if p["id"] == "roof:flat_roof:f1"]
+    assert (fr["z0"], fr["z1"]) == pytest.approx((7.0 - recipe.PLANE_THICK, 7.0))
+    assert not any("e1" in p["id"] for p in m.prisms if p["id"].startswith("roof:"))
+    low = recipe.build(with_planes(brief, gable_planes(low=4.0), flats, eaves=4.0))
+    (w,) = [p for p in low.prisms if p["id"] == "roof:tower:t1" and p["cls"] == "wall"]
+    assert w["z0"] == pytest.approx(4.0)
+
+
+def test_a_top_storey_in_a_roof_of_planes_ends_under_them(brief):
+    b = with_planes(brief, gable_planes(low=4.0, high=7.0))
+    m = recipe.build(b)
+    assert m.notes[-1] == "in the roof: 1. KAT"
+    assert not any(p["id"] == "1. KAT:ceiling" for p in m.prisms)
+    surf = recipe.roof_surface(b["roof"], m.storeys[-1]["footprint"], 6.0, P=plane_P(m))
+    assert surf.form == "planes" and surf.zb == pytest.approx(4.0)
+    walls = attic_walls(m)
+    assert walls and any("z1_plane" in p for p in walls)
+    for p in walls:
+        for x, y in p["polygon"].exterior.coords:
+            assert recipe.z_at(p, x, y)[1] <= surf.z(x, y) - recipe.IN_ROOF_GAP + 1e-6
+    assert surf.z(0.0, 0.0) == pytest.approx(7.0) and surf.z(50.0, 50.0) == math.inf
+
+
+def test_a_part_no_plane_covers_keeps_its_ceiling_and_full_walls(brief):
+    west = [plane("w", [[-50, -50], [500, -50], [500, 850], [-50, 850]], [-1, 0], 30.0, 4.0)]   # over the west half only
+    m = recipe.build(with_planes(brief, west))
+    assert m.notes[-1] == "in the roof: 1. KAT"
+    assert solid_at(m, "ceiling", (2.5, 0.0), 5.9) and not solid_at(m, "ceiling", (-2.5, 0.0), 5.9)
+    assert solid_at(m, "wall", (4.95, 0.0), 5.6, "1. KAT")                           # the east wall: full height
+    assert not solid_at(m, "wall", (-4.95, 0.0), 5.6, "1. KAT")                      # the west wall ends under the plane
+    assert solid_at(m, "wall", (-4.95, 0.0), 3.5, "1. KAT")
+
+
+def test_a_roof_of_planes_reaches_every_consumer_of_prisms(brief):
+    from wenart2.inspect import elevation as el
+    m = recipe.build(with_planes(brief, gable_planes()))
+    js = [p for p in recipe.to_json(m.prisms) if p["id"].startswith("roof:plane:")]
+    assert js and all("z1_plane" in p and p["ext"] for p in js)
+    tris = el.prism_triangles(js[0], (0.0, -1.0))                                    # seen from the south: the south slope faces it
+    assert len(tris) and tris[..., 2].max() == pytest.approx(8.25)
