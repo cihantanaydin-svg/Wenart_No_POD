@@ -11,6 +11,7 @@ but never remove the facade.
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from shapely import affinity, constrained_delaunay_triangles
@@ -63,7 +64,34 @@ class Model:
     furniture: list = field(default_factory=list)  # {id, kind, storey, polygon, top}: the footprints, for the cameras
 
 
+GUARD = 1.0           # balcony and terrace guard height above the floor
+
+
+@contextmanager
+def _sizes(given):
+    """The sizes the sections show (`brief["build"]`: slab, sill, head, door_head, guard, roof_slab) stand in for the
+    module's own for one build, and go back afterwards."""
+    global SLAB, ROOF_SLAB, GUARD, DEFAULTS
+    old = (SLAB, ROOF_SLAB, GUARD, DEFAULTS)
+    num = lambda k, d: float(given[k]) if isinstance(given.get(k), (int, float)) and 0 < given[k] < 3 else d   # noqa: E731
+    try:
+        SLAB, ROOF_SLAB, GUARD = num("slab", SLAB), num("roof_slab", ROOF_SLAB), num("guard", GUARD)
+        sill, head = num("sill", DEFAULTS["window"][0]), num("head", sum(DEFAULTS["window"]))
+        door = num("door_head", DEFAULTS["door"][1])
+        DEFAULTS = {"door": (0.0, door), "window": (sill, max(head - sill, 0.3)),
+                    "glazed_door": (0.0, door if "door_head" in given else DEFAULTS["glazed_door"][1])}
+        yield
+    finally:
+        SLAB, ROOF_SLAB, GUARD, DEFAULTS = old
+
+
 def build(brief: dict) -> Model:
+    """The model of a brief. `brief["build"]` holds sizes read off the sections; they replace the defaults for this build."""
+    with _sizes(brief.get("build") or {}):
+        return _build(brief)
+
+
+def _build(brief: dict) -> Model:
     u = float(brief["unit_m"])
     storeys = sorted(brief["storeys"], key=lambda s: s["level"])
     byname = {s["name"]: s for s in storeys}
@@ -612,7 +640,7 @@ def _balcony(out, poly, fp, b, level, storey, k, below=None, ground=False):
     kind = b.get("railing") or (None if ground else "solid")   # a terrace on the ground has no parapet unless one is drawn
     if kind in (None, "none"):
         return
-    top = level + (b.get("railing_height") or 1.0)
+    top = level + (b.get("railing_height") or GUARD)
     away = fp.buffer(0.02)                                           # the building's wall side has no railing
     rid = f"{storey}:railing{k}"
     if kind == "solid":

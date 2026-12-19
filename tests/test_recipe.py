@@ -1263,3 +1263,21 @@ def test_a_dormer_in_a_roof_of_planes_still_stands_and_the_slab_is_open_behind_i
             assert recipe.z_at(p, x, y)[0] == pytest.approx(surf.under(x, y))
     inside = (w2["mid"][0], w2["mid"][1] + 0.6)                            # behind the window, below the dormer's roof: open
     assert not inside_any(m, inside, w2["z1"] - 0.1)
+
+
+def test_sizes_read_off_the_sections_replace_the_builds_own_for_one_build(brief):
+    base = copy.deepcopy(brief)
+    w = next(o for st in base["storeys"] for o in st.get("openings", []) if o["kind"] == "window")
+    w["sill"], w["height"] = None, None                                                 # a window whose sizes the drawing does not give
+    plain = recipe.build(base)
+    b = copy.deepcopy(base)
+    b["build"] = {"slab": 0.15, "sill": 1.0, "head": 2.3, "door_head": 2.0}
+    m = recipe.build(b)
+    thick = lambda mm: {round(p["z1"] - p["z0"], 3) for p in mm.prisms if p["id"].endswith(":floor")}   # noqa: E731
+    assert thick(plain) == {recipe.SLAB} and thick(m) == {0.15}
+    assert recipe.SLAB == 0.25 and recipe.DEFAULTS["window"] == (0.90, 1.40)            # the module's own sizes are back
+    rec = lambda mm: next(o for o in mm.openings if o["id"] == w["id"])                 # noqa: E731
+    assert round(rec(m)["z1"] - rec(m)["z0"], 3) == 1.3 and round(rec(plain)["z1"] - rec(plain)["z0"], 3) == 1.4
+    with pytest.raises(KeyError):                                                       # a failed build puts them back too
+        recipe.build({"build": {"slab": 0.1}})
+    assert recipe.SLAB == 0.25
