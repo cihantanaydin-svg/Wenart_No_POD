@@ -182,7 +182,7 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
         upd = valid & (t > top[j0:j1, i0:i1] + EPS)
         top[j0:j1, i0:i1][upd] = np.broadcast_to(t, upd.shape)[upd]
         idx[j0:j1, i0:i1][upd] = k
-        cutf[j0:j1, i0:i1][upd] = (np.broadcast_to(zhi, upd.shape) >= cut - EPS)[upd] & (p["cls"] != "ground")
+        cutf[j0:j1, i0:i1][upd] = (np.broadcast_to(zhi, upd.shape) > cut + EPS)[upd] & (p["cls"] != "ground")   # cut: it goes on above the plane (a wall that ends at it, under a sill, is not)
         if p["cls"] != "ground":                                    # something of the building stands over this pixel, above the cut
             above[j0:j1, i0:i1] |= mask & (np.broadcast_to(zhi, mask.shape) > cut + EPS)
     for p in prisms:                                                # and what lies wholly above the cut (the floors and the roof over it)
@@ -259,7 +259,7 @@ def wall_cut(prisms, cut, fr: el.Frame, classes=("wall",)):
         s = _spans(p, fr)
         if s is not None:
             (i0, j0, i1, j1), mask, zlo, zhi = s
-            m[j0:j1, i0:i1] |= mask & (zlo < cut - EPS) & (zhi >= cut - EPS)
+            m[j0:j1, i0:i1] |= mask & (zlo < cut - EPS) & (zhi > cut + EPS)
     return m
 
 

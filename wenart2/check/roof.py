@@ -205,8 +205,8 @@ def _dormer(x, poly, falls) -> bool:
 def replace_extras(brief) -> tuple[list[dict], list[str]]:
     """Takes out of brief["extras"] every extra the roof's planes or towers now stand for; returns (the extras taken, notes).
     A roof-class extra goes when REPLACE_MIN of its footprint lies in the planes whose level range (LEVEL_PAD grown) meets its
-    z0..z1; a wall-class box goes when REPLACE_MIN of it lies in a tower whose level is within LEVEL_PAD of its top or above and
-    it rises more than LEVEL_PAD above the top storey's ceiling (it is the tower; a column far below the tower stays)."""
+    z0..z1; a wall-class box an elevation gave goes when REPLACE_MIN of it lies in a tower whose level is within LEVEL_PAD of its
+    top or above (it is the tower); a part a floor plan gave (`plan`) is never the tower: a column under a lift core stays."""
     roof = brief.get("roof") or {}
     extras = brief.get("extras") or []
     if not extras or not (roof.get("planes") or roof.get("flats")):
@@ -228,7 +228,7 @@ def replace_extras(brief) -> tuple[list[dict], list[str]]:
         if cls == "roof":
             over = [g for g, lo, hi in planes if x["z0"] <= hi + LEVEL_PAD and x["z1"] >= lo - LEVEL_PAD]
         else:
-            over = [g for g, lv in towers if x["kind"] == "box" and lv >= x["z1"] - LEVEL_PAD and x["z1"] > ceil + LEVEL_PAD]
+            over = [g for g, lv in towers if x["kind"] == "box" and lv >= x["z1"] - LEVEL_PAD and not x.get("plan")]
         share = unary_union(over).intersection(poly).area / poly.area if over and poly.area > 0 else 0.0
         if share >= REPLACE_MIN and _dormer(x, poly, falls):
             keep.append(x)

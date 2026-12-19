@@ -155,13 +155,13 @@ def test_extras_the_planes_draw_again_are_replaced_and_others_stay(tmp_path, bri
     assert gone[1]["posts"] == [[120, 120]]                                     # the posts go with it
 
 
-def test_a_tower_stands_only_for_a_box_that_rises_above_the_ceiling(tmp_path, brief):
+def test_a_tower_stands_for_an_elevations_box_and_never_for_a_plan_part(tmp_path, brief):
     tower = {"id": "t1", "kind": "tower", "outline": [[100, 100], [300, 100], [300, 300], [100, 300]], "level": 16.0, "ev": EV}
     col = [[150, 150], [170, 150], [170, 170], [150, 170]]
     brief["extras"] = [extra("c1", "box", col, -2.8, 0.2, cls="wall", plan=True),     # columns under the tower: they stay
                        extra("c2", "box", col, 0.2, 3.5, cls="wall", plan=True),
-                       extra("c3", "box", col, 3.0, 6.5, cls="wall"),                 # ends at the ceiling (6.0) + LEVEL_PAD: stays
-                       extra("x4", "box", [[110, 110], [290, 110], [290, 290], [110, 290]], 6.0, 16.0)]   # the tower itself
+                       extra("c3", "box", col, 3.0, 6.5, cls="wall", plan=True),      # a plan part up into the roof: stays too
+                       extra("x4", "box", [[110, 110], [290, 110], [290, 290], [110, 290]], 5.5, 6.2)]    # the tower as an elevation gave it, hardly above the ceiling (6.0)
     roof.convert(brief, answer(tmp_path, gable(), [tower]))
     gone, _ = roof.replace_extras(brief)
     assert [x["id"] for x in gone] == ["x4"] and [x["id"] for x in brief["extras"]] == ["c1", "c2", "c3"]

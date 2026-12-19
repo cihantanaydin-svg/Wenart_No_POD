@@ -243,7 +243,7 @@ the client's answer comes back as a client note. A plan that draws no windows ge
 leads out and stands in no wall) gets a dormer where it is drawn: its front on the window's line, the slope going on below
 it; the dormer takes the window's form, as wide as it, a gable over a pointed window (its roof follows the head, ridge at
 the apex), a flat lid without overhang over a level head; an opening's `rooms` say whether it is between rooms, the distance from
-the edge only when they do not. A roof tower stands for a part only when the part rises above the top storey's ceiling: columns
+the edge only when they do not. A roof tower stands for a box an elevation gave, never for a part a floor plan gave: columns
 under a lift core stay. A void the plans keep and a section or elevation draws roofed is kept (the plans win), marked `denied_by`
 by the gate, asked as a need and noted on the scoreboard. Rule for the orchestrator: on an unseen set never add a hint to a job;
 a place where a person had to step in is a fault of the system to fix for every set.

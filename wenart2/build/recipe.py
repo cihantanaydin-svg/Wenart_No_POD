@@ -956,7 +956,8 @@ def _dormer_parts(out, dormers, walls, surf, fp, storey, level):
                 return _rect((fx + nx * run, fy + ny * run), (nx, ny), deep / 2, DORMER_CHEEK / 2).intersection(fp)
 
             for piece, pl in _behind(surf, strip_of, (fx, fy), (nx, ny), zc):
-                _add_sloped(out, "wall", piece, _lower(pl, surf.gap), zc, storey, f"{storey}:dormer{k}:cheek_{side}")
+                # a dormer in the slope is part of the roof: its cheeks are roof, not walls a plan would draw
+                _add_sloped(out, "roof" if dm["slope"] else "wall", piece, _lower(pl, surf.gap), zc, storey, f"{storey}:dormer{k}:cheek_{side}")
                 plan.append(piece)
         if head:
             for (sa, za), (sb, zb) in zip(head, head[1:]):
