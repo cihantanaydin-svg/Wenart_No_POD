@@ -1,7 +1,7 @@
 """The judges' material for the runner's renders (Step 4): pairs where the same view has a render of the round before
 (out/<p>/build4), singles where it has none.
 
-    python3 scripts/step4/final_pairs.py <out dir> [project ...]
+    python3 scripts/step4/final_pairs.py <out dir> [--before build4:round2] [--new step4] [project ...]
         -> <out dir>_pairs.json   (for scripts/step3/judge_pack2.py <pairs.json> <out dir>)
         -> <out dir>_singles/sNN/{A,drawing}.png and <out dir>_key/singles.json
 
@@ -37,9 +37,21 @@ def side_by_side(files, height=1400):
     return sheet if sheet.width <= 3200 else sheet.resize((3200, round(height * 3200 / sheet.width)), Image.LANCZOS)
 
 
+def same_camera(a, b, tol=0.05):
+    return a is not None and b is not None and all(abs(x - y) <= tol for k in ("position", "target") for x, y in zip(a[k], b[k]))
+
+
 def main(argv):
     out = Path(argv[0])
-    projects = argv[1:] or GOLDEN
+    rest = argv[1:]
+    before_dir, before_tag, new_tag = "build4", "round2", "step4"      # the earlier build folder, its name in the key, this round's name
+    while rest and rest[0] in ("--before", "--new"):
+        if rest[0] == "--before":
+            before_dir, before_tag = rest[1].split(":")
+        else:
+            new_tag = rest[1]
+        rest = rest[2:]
+    projects = rest or GOLDEN
     pairs, singles, skipped = [], [], []
     for p in projects:
         build = ROOT / "out" / p / "build"
@@ -70,12 +82,12 @@ def main(argv):
             if not drawings or not all(Path(d).is_file() for d in drawings):
                 skipped.append((p, view, "no drawing"))
                 continue
-            befores = [("round2", ROOT / "out" / p / "build4" / "views" / view / f"render_{TAG[kind]}.png"),
-                       ("tags", build / "views" / view / "render_ztags.png")]        # the same guide with the sheet's tags still in it
+            before = ROOT / "out" / p / before_dir / "views" / view / f"render_{TAG[kind]}.png"
+            old_cams = ROOT / "out" / p / before_dir / "cameras.json"            # a pair needs one camera: a moved one is judged alone
+            old = {c["id"]: c for c in json.loads(old_cams.read_text())}.get(view) if old_cams.is_file() else cam
             item = {"project": p, "view": view, "kind": kind, "drawings": drawings, "what": what}
-            tag, before = next(((t, b) for t, b in befores if b.is_file()), (None, None))
-            if before is not None:
-                pairs.append({**item, "a": {"tag": tag, "file": str(before)}, "b": {"tag": "step4", "file": str(new)}})
+            if before.is_file() and same_camera(old, cam):
+                pairs.append({**item, "a": {"tag": before_tag, "file": str(before)}, "b": {"tag": new_tag, "file": str(new)}})
             else:
                 singles.append({**item, "file": str(new)})
     Path(str(out) + "_pairs.json").write_text(json.dumps(pairs, indent=1, ensure_ascii=False))

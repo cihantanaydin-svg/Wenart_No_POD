@@ -56,9 +56,9 @@ The orchestrator plans, briefs, merges, runs pods, keeps the budget and reports.
     python3 -m wenart2 run <p> [<p> ...] --pod --max-minutes 120 --max-usd 5   # golden/<p>/*.dwg to results/run/<p>/ sheets
     python3 -m wenart2 status <p>                                             # one line per stage (out/<p>/run.json)
 
-Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, views, room_words, paint,
-sheets. A stage whose outputs are there is skipped; `--until STAGE` stops early; `--redo STAGE` forgets a stage and the
-later ones. An AI stage is answered through the Claude API when `ANTHROPIC_API_KEY` is set (`wenart2/ai.py`, not yet
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, furniture, views,
+room_words, paint, pick, sheets. A stage whose outputs are there is skipped; `--until STAGE` stops early; `--redo STAGE`
+forgets a stage and the later ones. An AI stage is answered through the Claude API when `ANTHROPIC_API_KEY` is set (`wenart2/ai.py`, not yet
 run live). Without a key the runner prints the waiting job files (role, path) and exits 3; session subagents answer
 them and the same command goes on. Exit 4: painting needs a pod (`--pod` starts one and always takes it down; at most
 about two hours of projects a run).

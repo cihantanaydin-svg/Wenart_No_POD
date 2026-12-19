@@ -83,7 +83,7 @@ def briefs(out):
     print(len(batches), "batches:", " ".join(batches))
 
 
-def tally(out, write=None):
+def tally(out, write=None, new="step4", step="4 (the runner's renders: the inspector's parts in the model; judges asked about geometry first)"):
     kdir = Path(str(out) + "_key")
     key = json.loads((kdir / "key.json").read_text()) if (kdir / "key.json").is_file() else {}
     singles = json.loads((kdir / "singles.json").read_text()) if (kdir / "singles.json").is_file() else {}
@@ -95,7 +95,7 @@ def tally(out, write=None):
                 continue
             if h[0] in singles:
                 s = singles[h[0]]
-                acc[(s["project"], s["view"], "step4")].append(h[1] == "1")
+                acc[(s["project"], s["view"], new)].append(h[1] == "1")
             elif h[0] in key:
                 k = key[h[0]]
                 wins[h[0].split("/")[0]].append(k[h[1]] if h[1] in ("A", "B") else "tie")
@@ -104,20 +104,20 @@ def tally(out, write=None):
     rows, score = [], Counter()
     for pid, vs in sorted(wins.items()):
         k, c = key[pid + "/x"], Counter(vs)
-        other = next(t for t in (k["A"], k["B"]) if t != "step4")
-        win = "step4" if c["step4"] >= 3 else other if c[other] >= 3 else "tie"
+        other = next(t for t in (k["A"], k["B"]) if t != new)
+        win = new if c[new] >= 3 else other if c[other] >= 3 else "tie"
         score[(k["kind"], f"against {other}: {win}")] += 1
         rows.append({"project": k["project"], "view": k["view"], "kind": k["kind"], "votes": dict(c), "winner": win})
         print(f"{k['project']:7s} {k['view']:28s} {dict(c)} -> {win}")
     print("pairs:", {f"{a} {b}": n for (a, b), n in sorted(score.items())})
     views = []
     for (p, v, tag), xs in sorted(acc.items()):
-        if tag != "step4":
+        if tag != new:
             continue
         ok = sum(xs) * 4 >= len(xs) * 3
         views.append({"project": p, "view": v, "accepted": ok, "accept_votes": f"{sum(xs)} of {len(xs)}"})
         print(f"{p:7s} {v:28s} accept {sum(xs)} of {len(xs)}{'  ACCEPTED' if ok else ''}")
-    before = {(p, v, tag): xs for (p, v, tag), xs in acc.items() if tag != "step4"}
+    before = {(p, v, tag): xs for (p, v, tag), xs in acc.items() if tag != new}
     print("the other picture of each pair:", {f"{p} {v} {t}": f"{sum(xs)} of {len(xs)}" for (p, v, t), xs in sorted(before.items())})
     (kdir / "tally.json").write_text(json.dumps({"pairs": rows, "views": views}, indent=1, ensure_ascii=False))
     if write:
@@ -130,7 +130,7 @@ def tally(out, write=None):
             if v["project"] not in cams:
                 cams[v["project"]] = {c["id"]: c["kind"] for c in json.loads((ROOT / "out" / v["project"] / "build" / "cameras.json").read_text())}
             keep.append({**v, "model": "zdrawn" if cams[v["project"]].get(v["view"]) == "exterior" else "qwords", "date": "2026-12-18",
-                         "step": "4 (the runner's renders: the inspector's parts in the model; judges asked about geometry first)"})
+                         "step": step})
         w.write_text(json.dumps(sorted(keep, key=lambda o: (o["project"], o["view"])), indent=1, ensure_ascii=False))
         print("wrote", w, len(keep), "views")
 
@@ -140,4 +140,5 @@ if __name__ == "__main__":
     if cmd == "briefs":
         briefs(out)
     else:
-        tally(out, sys.argv[sys.argv.index("--write") + 1] if "--write" in sys.argv else None)
+        opt = lambda k, d=None: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d      # noqa: E731
+        tally(out, opt("--write"), **({"new": opt("--new"), "step": opt("--step", opt("--new"))} if "--new" in sys.argv else {}))
