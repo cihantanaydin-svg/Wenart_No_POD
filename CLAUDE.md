@@ -170,7 +170,8 @@ knee walls up to its underside, so rooms under the roof are open; a mansard has 
 on the storey below and ends in a gable where the attic's wall stands on the end facade (a pyramid came out where the
 section drew a full ridge); a tower is a ring of walls; a terrace the roof plan cuts into the roof is open (also under a roof of one
 form), its walls end under the slope beside them and its door stands in a dormer box as long as the wall; only an opening at
-the footprint's edge gets a dormer, a dormer ends at the opening's head, and one the roof never closes is 1.8 m deep; an attic
+the footprint's edge gets a dormer (none when its head ends inside the roof slab), a dormer ends at the opening's head, and
+one the roof never closes is 1.8 m deep; an attic
 opening no fitted elevation draws is not built; a gable part whose ridge runs along the fall of the plane under it is a
 dormer on the roof and stays when planes come. Overlapping solids are fused per class before the views and the saved model
 (two solids in one place render black). A section sheet's silhouette leaves out DIMENSION entities (a chain across the axis
