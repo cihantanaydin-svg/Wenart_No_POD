@@ -219,6 +219,9 @@ def replace_extras(brief) -> tuple[list[dict], list[str]]:
     towers = [(moved(t["outline"]), t["level"]) for t in roof.get("flats") or [] if t["kind"] == "tower"]
     gone, keep, notes = [], [], []
     for x in extras:
+        if x["kind"] == "void":               # an opening in the roof, not a part the planes could stand for
+            keep.append(x)
+            continue
         poly = Polygon(x["outline"]).buffer(0) if len(x["outline"]) >= 3 else Polygon()
         cls = x.get("cls") or ("wall" if x["kind"] == "box" else "roof")
         if cls == "roof":

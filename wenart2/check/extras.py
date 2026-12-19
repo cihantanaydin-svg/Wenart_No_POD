@@ -3,7 +3,8 @@ An item stands on the wall the elevation shows: its along range comes from the s
 a neighbouring elevation: both faces are then measured, no wall needed) or else from the wall's depth plus `out` and `back` (or a
 plain guess). Its outline is turned into the plan frame recipe.build maps with zero shift.
 An item with `"plan": true` (a part the plan look found, inspect/plan.py) is a box drawn on a plan sheet: its outline is in that
-sheet's drawing units and only moves by the stack shift of the storey whose plan the sheet is."""
+sheet's drawing units and only moves by the stack shift of the storey whose plan the sheet is. A plan item of kind "void" is a place
+the plan draws open to the sky that the model roofs over: an outline and no levels; the build opens the roof and the ceilings over it."""
 from __future__ import annotations
 
 import json
@@ -114,8 +115,15 @@ def _from_plan(brief, it):
     on = [s for s in sorted(brief.get("storeys", []), key=lambda s: s["level"]) if _plan_of(brief, s).get("sheet") == sheet]
     if not on:
         return None, f"{id_}: sheet {sheet} is the plan of no storey"
-    if (it.get("kind") or "box") != "box":
-        return None, f"{id_}: a part from a plan is a box, not {it.get('kind')}"
+    kind = it.get("kind") or "box"
+    if kind not in ("box", "void"):
+        return None, f"{id_}: a part from a plan is a box or a void, not {kind}"
+    if kind == "void":
+        ring, why = _ring(it.get("outline"), stack_shift(brief, on[0]))
+        if ring is None:
+            return None, f"{id_}: {why}"
+        r = {"id": id_, "kind": "void", "outline": [[round(float(v), 3) for v in q] for q in ring], "plan": True}
+        return _keep(r, it), None
     cls = it.get("cls") or "wall"
     if cls not in PLAN_CLASSES:
         return None, f"{id_}: class {cls} is not one of {', '.join(PLAN_CLASSES)}"
@@ -126,11 +134,16 @@ def _from_plan(brief, it):
         return None, f"{id_}: {why}"
     r = {"id": id_, "kind": "box", "outline": [[round(float(v), 3) for v in q] for q in ring], "z0": float(it["z0"]),
          "z1": float(it["z1"]), "cls": cls, "plan": True}
+    return _keep(r, it), None
+
+
+def _keep(r, it):
+    """The extra `r` with the item's words, sheet, evidence and confidence."""
     for k in ("what", "sheet", "ev", "conf"):
         if it.get(k) is not None:
             r[k] = it[k]
     r["by"] = it.get("by") or "model"
-    return r, None
+    return r
 
 
 def convert(brief, check_facade_report, read_dir):
