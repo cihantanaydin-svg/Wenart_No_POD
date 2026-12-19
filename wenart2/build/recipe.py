@@ -157,9 +157,8 @@ def _build(brief: dict) -> Model:
     elif alive and rf.get("eaves") is not None and rf["eaves"] < ceil - IN_ROOF_MIN:
         top_fp, under_fp = alive[-1][1], alive[-2][1] if len(alive) > 1 else None
         base = top_fp
-        if (rf.get("form") == "mansard" and under_fp is not None and under_fp.area > top_fp.area * 1.02
-                and under_fp.buffer(0.3).contains(top_fp)):
-            base = under_fp      # the attic stands inside a mansard: the roof sits on the storey below, whose walls carry its eaves
+        if rf.get("form") == "mansard" and under_fp is not None and under_fp.union(top_fp).area > top_fp.area * 1.02:
+            base = under_fp.union(top_fp)   # the attic stands inside a mansard: the roof sits on the storey below, whose walls carry its eaves
             m.notes.append("the mansard stands on the storey below its attic")
         surf = roof_surface(rf, base, ceil, under_fp)
     for i, s in enumerate(storeys):
