@@ -16,7 +16,8 @@ You get, in the job file:
   own picture, zoom tiles and texts, `zero_y` and the sheet's scale (a level is `(y - zero_y) * scale`), how well the
   tie points fit, a table of each storey's floor level in the model beside the nearest level mark of the sheet, and the
   list of openings the cut line crosses (storey, id, kind, where on the sheet in x, and the sill and head the model has,
-  in metres above that storey's floor and as levels).
+  in metres above that storey's floor and as levels), and the list of parts (extras) the sheet shows: which one the cut
+  goes through and which stand behind it, each with its place in x and its levels, so you can tell which part is which.
 
 Read levels off the level marks (KOT) first; where no mark stands at a line, measure the line's y. Go through each
 section from the ground up: the ground line on both sides, the basement, every floor slab (top and thickness), the

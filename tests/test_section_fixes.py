@@ -368,7 +368,8 @@ def test_job_file_gives_the_model_the_sizes_and_each_section(tmp_path, capsys):
         assert want in text, want
     assert text.index("prompt_sections.md") < text.index("Storeys") < text.index("### K")
     got = text.split("- openings the cut crosses")[1].split("\n\n")[0].splitlines()
-    assert got[1:] == ["  - K, w1, window, x 2000, sill 0.9, head 2.1 (levels 0.9 to 2.1)", "  - K, d1, door, x 3000, sill 0, head 2.1 (levels 0 to 2.1)"]
+    assert got[1:] == ["  - K, w1, window, x 2000, sill 0.9, head 2.1 (levels 0.9 to 2.1)", "  - K, d1, door, x 3000, sill 0, head 2.1 (levels 0 to 2.1)",
+                       "- parts (extras) the cut goes through or shows behind it: none"]
     assert "w2" not in text.split("### K")[1] and "w3" not in text.split("### K")[1]
     assert "lines)" in capsys.readouterr().out
 
@@ -402,3 +403,21 @@ def test_one_gate_function_serves_both_files(what, tmp_path):
     (tmp_path / "check" / "check.json").write_text(json.dumps({"structure": {}}))
     out = structure.gate(tmp_path / "check", tmp_path / "ingest", tmp_path / "read", what)
     assert out["fixes"] == {} and (tmp_path / "read" / structure.FILES[what][2]).is_file()
+
+
+def test_parts_shown_lists_what_the_cut_goes_through_and_what_stands_behind_it(tmp_path):
+    from shapely.geometry import box
+    from wenart2.inspect import section as sc
+    b = job_project(tmp_path)
+    b["extras"] = [{"id": "x1", "kind": "box"}, {"id": "x2", "kind": "gable"}, {"id": "x3", "kind": "box"}]
+    model, sec = recipe.build({k: v for k, v in b.items() if k != "extras"}), b["sections"][0]
+    m = sc.SectionMap(b, sec, model.origin)
+    at = lambda along, d0, d1, w=1.0: box(*np.r_[m.anchor + m.t * along + m.n * min(d0, d1) - 0.0, m.anchor + m.t * (along + w) + m.n * max(d0, d1)]) \
+        if abs(m.t[1]) < 1e-9 else None   # noqa: E731  (the fixture's cut runs along x)
+    prism = lambda i, g, z0, z1: {"storey": "extras", "id": f"extra:{i}", "polygon": g, "z0": z0, "z1": z1, "cls": "wall"}   # noqa: E731
+    model.prisms += [prism("x1", at(1.0, -0.5, 0.5), 3.0, 4.0),      # the cut plane goes through it
+                     prism("x2", at(5.0, -3.0, -2.0), 3.0, 5.0),     # 2 m behind the cut, on the looks side
+                     prism("x3", at(8.0, 1.0, 2.0), 0.0, 1.0)]       # in front of the cut: taken away
+    rows = sc.parts_shown(b, sec, model)
+    assert [(r["id"], r["kind"], r["where"]) for r in rows] == [("x1", "box", "cut"), ("x2", "gable", 2.0)]
+    assert rows[0]["x1"] - rows[0]["x0"] == pytest.approx(100.0) and (rows[0]["z0"], rows[0]["z1"]) == (3.0, 4.0)

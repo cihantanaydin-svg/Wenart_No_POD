@@ -74,14 +74,30 @@ def model_now(brief) -> list[str]:
     return out
 
 
+def _x(v) -> str:
+    """A sheet x as written in the job file: all the decimals it has, none when it has none."""
+    t = repr(float(v))
+    return t[:-2] if t.endswith(".0") else t
+
+
 def opening_lines(brief, model, section) -> list[str]:
     """The openings the section's cut line crosses, for the job file (inspect/section.py:openings_crossed)."""
     rows = section_mod.openings_crossed(brief, section, model)
     if not rows:
         return ["- openings the cut crosses: none"]
     out = ["- openings the cut crosses (storey, id, kind, x on the sheet, sill and head above that storey's floor, the same as levels, in metres):"]
-    return out + [f"  - {r['storey']}, {r['id']}, {r['kind']}, x {r['x']:g}, sill {r['sill']:g}, head {r['head']:g} (levels {r['z0']:g} to {r['z1']:g})"
+    return out + [f"  - {r['storey']}, {r['id']}, {r['kind']}, x {_x(r['x'])}, sill {r['sill']:g}, head {r['head']:g} (levels {r['z0']:g} to {r['z1']:g})"
                   for r in rows]
+
+
+def part_lines(brief, model, section) -> list[str]:
+    """The parts (extras) the section shows, for the job file (inspect/section.py:parts_shown)."""
+    rows = section_mod.parts_shown(brief, section, model)
+    if not rows:
+        return ["- parts (extras) the cut goes through or shows behind it: none"]
+    out = ["- parts (extras) on this sheet (id, kind, x on the sheet from - to, levels, and whether the cut goes through it or how far behind the cut it stands):"]
+    return out + [f"  - {r['id']}, {r['kind']}, x {_x(r['x0'])} to {_x(r['x1'])}, levels {r['z0']:g} to {r['z1']:g}, "
+                  + ("the cut goes through it" if r["where"] == "cut" else f"{r['where']:g} m behind the cut") for r in rows]
 
 
 def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
@@ -112,7 +128,7 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
         if sid in cuts:
             from wenart2.build import recipe          # looked up per call
             model = model or recipe.build(brief)
-            lines += opening_lines(brief, model, cuts[sid])
+            lines += opening_lines(brief, model, cuts[sid]) + part_lines(brief, model, cuts[sid])
         lines += [f"- note: {n}" for n in r.get("notes") or []]
         blocks.append("\n".join(lines))
     skipped = [f"- {k['sheet']} {k.get('name')}: {k['why']}" for k in data.get("skipped") or []]

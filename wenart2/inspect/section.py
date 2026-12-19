@@ -265,6 +265,11 @@ def levels(brief, prisms, marks):
 CROSS_TOL_M = 0.05       # an opening's wall may lie this far past the ends of the cut line and still be crossed
 
 
+def _places(m) -> int:
+    """Decimals that keep a sheet x to about a centimetre (a sheet drawn in metres or coarser units needs more than one)."""
+    return max(1, int(np.ceil(np.log10(max(m.unit_m, 1e-9) / 0.01))))
+
+
 def openings_crossed(brief, section, model, origin=None):
     """The model's openings whose wall the cut line of `section` crosses, from the first of the cut to its last, as the
     build made them (`model.openings`, wenart2/build/recipe.py). Per opening: storey, id, kind, `x` (where the cut meets it, in
@@ -288,10 +293,38 @@ def openings_crossed(brief, section, model, origin=None):
         if not -CROSS_TOL_M <= along <= length + CROSS_TOL_M:
             continue
         floor = level.get(o["storey"], 0.0)
-        rows.append({"storey": o["storey"], "id": o["id"], "kind": o["kind"], "x": round(float(m.side_to_sheet(along, 0.0)[0]), 1),
+        rows.append({"storey": o["storey"], "id": o["id"], "kind": o["kind"], "x": round(float(m.side_to_sheet(along, 0.0)[0]), _places(m)),
                      "width": round(float(o["width"]), 2), "sill": round(o["z0"] - floor, 2), "head": round(o["z1"] - floor, 2),
                      "z0": round(o["z0"], 2), "z1": round(o["z1"], 2)})
     return sorted(rows, key=lambda r: (r["x"], r["z0"]))
+
+
+def parts_shown(brief, section, model, origin=None):
+    """The brief's extras as the section shows them: the ones the cut plane goes through and the ones that stand behind it
+    (on the `looks` side). Per part: id, kind, `x0`..`x1` on the sheet, `z0`, `z1`, and `where` ("cut", or how far behind the
+    cut in m). -> list; [] when the section has no map."""
+    try:
+        m = SectionMap(brief, section, origin if origin is not None else model.origin)
+    except SectionError:
+        return []
+    kinds = {x["id"]: x["kind"] for x in brief.get("extras") or []}
+    boxes = {}
+    for p in model.prisms:
+        if p["storey"] != "extras" or p.get("polygon") is None or not p["id"].startswith("extra:"):
+            continue
+        xid = p["id"].split(":")[1]
+        pts = np.asarray(p["polygon"].exterior.coords, float) - m.anchor
+        al, d = pts @ m.t, pts @ m.n
+        b = boxes.setdefault(xid, [np.inf, -np.inf, np.inf, -np.inf, np.inf, -np.inf])
+        boxes[xid] = [min(b[0], al.min()), max(b[1], al.max()), min(b[2], d.min()), max(b[3], d.max()), min(b[4], p["z0"]), max(b[5], p["z1"])]
+    rows = []
+    for xid, (a0, a1, d0, d1, z0, z1) in boxes.items():
+        if d0 >= 0:                                            # wholly on the side the cut takes away
+            continue
+        xs = sorted(float(m.side_to_sheet(a, 0.0)[0]) for a in (a0, a1))
+        rows.append({"id": xid, "kind": kinds.get(xid), "x0": round(xs[0], _places(m)), "x1": round(xs[1], _places(m)), "z0": round(z0, 2), "z1": round(z1, 2),
+                     "where": "cut" if d1 > 0 else round(-d1, 2)})
+    return sorted(rows, key=lambda r: r["x0"])
 
 
 # ---------------------------------------------------------------- one section
