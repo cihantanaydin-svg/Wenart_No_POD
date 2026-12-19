@@ -74,6 +74,9 @@ def run(ingest_dir, read_dir, out_dir):
         structure.update(fixed)
         if fix_notes:
             notes["structure"] = notes.get("structure", []) + fix_notes
+        needs = nds.collect(read_dir, brief)                     # and the voids a side or section draws closed (read/extras_gate.json)
+        if needs:
+            brief["needs"] = needs
         if found or (brief.get("roof") or {}).get("planes_storey") or brief.get("sections") or (brief.get("site") or {}).get("ground"):
             errors += [f"extras, roof, sections and ground: {e.message[:200]}" for e in jsonschema.Draft202012Validator(mrg.SCHEMA).iter_errors(brief)][:10]
         pieces, furn_notes = furn.convert(brief, read_dir)

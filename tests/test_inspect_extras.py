@@ -239,6 +239,27 @@ def test_the_gate_measures_a_void_on_the_plans_with_the_roof_and_a_box_everywher
     assert g["v1"]["verdict"] == "kept" and (g["v1"]["sides"], g["v1"]["sections"], g["v1"]["plans"]) == (0, 0, 1)
     assert g["v1"]["iou_with"] == 0.7 and g["v1"]["iou_without"] == 0.2
     assert g["b1"]["verdict"] == "kept" and (g["b1"]["sides"], g["b1"]["sections"], g["b1"]["plans"]) == (1, 1, 1)
-    assert sorted(asked) == [False, False, True, True]                     # the sky scores of the whole model once, for the void
+    assert sorted(asked) == [False, False, False, True, True]              # the sky scores of the whole model once, for the void
     assert not any(i.get("dropped") for i in json.loads((read / "extras.json").read_text())["extras"])
-    assert "(0 sides, 0 sections, 1 plans)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "(0 sides, 0 sections, 1 plans)" in out
+    # the plans keep the void, the side and the section fall with it: they deny it, the verdict stays
+    assert g["v1"]["denied_by"] == ["e1", "s1"] and "denied_by" not in g["b1"]
+    assert "kept on the plans; elevation e1, section s1 draw it closed" in out
+
+
+def test_a_void_only_the_plans_see_or_one_they_drop_is_denied_by_no_sheet(tmp_path, built, monkeypatch, capsys):
+    voids = [{"id": v, "kind": "void", "plan": True, "sheet": "p", "outline": [[0, 0], [1, 0], [1, 1]]} for v in ("v1", "v2")]
+    root, read = project(tmp_path, built, drawn_box(0.0, 10.5), voids)
+    monkeypatch.setattr(recipe, "build", lambda b: SimpleNamespace(ids={x["id"] for x in b.get("extras") or []}))
+
+    def scores(self, model, sky=False):
+        v1, v2 = "v1" in model.ids, "v2" in model.ids
+        if sky:
+            return {"plan p": {"iou": 0.5 + 0.2 * v1 - 0.2 * v2, "usable": True, "kind": "plan"}}
+        return {"s1": {"iou": 0.6 - 0.1 * v2, "usable": True, "kind": "section"}}   # the section does not see v1, it denies v2
+    monkeypatch.setattr(extras.Sides, "scores", scores)
+    g = extras.gate(root / "check", root / "ingest", read)["extras"]
+    assert g["v1"]["verdict"] == "kept" and "denied_by" not in g["v1"]
+    assert g["v2"]["verdict"] == "dropped" and "denied_by" not in g["v2"]
+    assert "closed" not in capsys.readouterr().out

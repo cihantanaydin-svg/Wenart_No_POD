@@ -271,3 +271,29 @@ def test_the_check_puts_a_void_into_the_brief_and_the_schema_takes_it(tmp_path):
     _, errors, load = run_check(tmp_path)
     (e,) = load("brief.json")["extras"]
     assert errors == [] and e["kind"] == "void" and e["outline"] == ring and not {"z0", "z1", "cls"} & set(e)
+
+
+def test_a_void_a_section_draws_closed_becomes_a_need_until_it_is_dropped_or_gone(tmp_path):
+    from test_check import OX as X
+    from test_check import OY as Y
+    run_check(tmp_path)
+    ring = [[X, Y], [X + 200, Y], [X + 200, Y + 200], [X, Y + 200]]
+    read = tmp_path / "read"
+    (read / "extras.json").write_text(json.dumps({"extras": [void_item(sheet="s01", outline=ring)]}))
+    gate = {"gate_min": 0.0005, "extras": {"v1": {"sheet": "s01", "verdict": "kept", "denied_by": ["s25"]}}}
+    (read / "extras_gate.json").write_text(json.dumps(gate))
+    _, errors, load = run_check(tmp_path)
+    (n,) = load("needs.json")
+    assert errors == [] and load("brief.json")["needs"] == [n]
+    assert n == {"from": "s01", "what": "open or roofed: TERAS, open to the sky",
+                 "ask": "Is this place (TERAS, open to the sky) open to the sky, as plan s01 draws it, or roofed, as section s25 draws it?",
+                 "assumed": "open to the sky, as the plan draws it",
+                 "why": "plan s01 draws it open and section s25 draws the roof closed over it; the floor plans win until you say"}
+    gate["extras"]["v1"]["verdict"] = "dropped"                                   # the gate dropped it: no question
+    (read / "extras_gate.json").write_text(json.dumps(gate))
+    assert run_check(tmp_path)[2]("needs.json") == []
+    gate["extras"]["v1"]["verdict"] = "kept"
+    (read / "extras_gate.json").write_text(json.dumps(gate))
+    (read / "extras.json").write_text(json.dumps({"extras": []}))                # the void is gone: no question
+    _, errors, load = run_check(tmp_path)
+    assert errors == [] and load("needs.json") == [] and "needs" not in load("brief.json")

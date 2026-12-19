@@ -3,12 +3,15 @@
 job   <check dir> <ingest dir> <inspect dir> --out <job.md>   the job file for the inspector (prompt_extras.md)
 gate  <check dir> <ingest dir> <read dir>                     keep an extra only when the model, built with it, is closer to
       the drawing (silhouette IoU, `elevation.score`, summed over the elevations and the sections) than the model built without it.
+      A void is measured on the plans; one they keep that the sides and sections draw closed gets `denied_by` (those sheets):
+      the plan wins, and the check asks the client (check/needs.py).
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+from wenart2.check.needs import sheet_names
 from wenart2.check.sheetfiles import sheet_files
 from wenart2.inspect import elevation as el
 from wenart2.inspect.mapping import SideMap
@@ -137,6 +140,19 @@ def measured(row) -> str:
     return f", iou {row['iou_with']} with, {row['iou_without']} without ({row['sides']} sides, {row['sections']} sections{plans})"
 
 
+def denied(with_, without) -> list[str]:
+    """The side and section sheets that draw a void closed: [] unless the whole sum (as `compare`) is lower with the void by
+    more than GATE_MIN; then the sheets whose own outline match fell by more than GATE_MIN."""
+    if compare(with_, without)["verdict"] != "dropped":
+        return []
+    return [k for k, q in with_.items() if q.get("kind") in ("side", "section") and k in without and q["usable"]
+            and without[k]["usable"] and q["iou"] < without[k]["iou"] - GATE_MIN]
+
+
+def closed(brief, sheets) -> str:
+    return f"{sheet_names(brief, sheets)} draw{'s' if len(sheets) == 1 else ''} it closed"
+
+
 def gate(check_dir, ingest_dir, read_dir) -> dict:
     from wenart2.build import recipe          # looked up per call
     brief, check = _load(Path(check_dir) / "brief.json"), _load(Path(check_dir) / "check.json")
@@ -158,9 +174,14 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
         without = recipe.build({**brief, "extras": [y for y in extras if y is not x]})
         void = x.get("kind") == "void"
         row.update(compare(sky_all if void else with_all, sides.scores(without, sky=void)))
+        said = ""
+        if void and row["verdict"] != "dropped":          # the plans keep it: do the sides and sections draw it closed?
+            by = denied(with_all, sides.scores(without))
+            if by:
+                row["denied_by"], said = by, f" (kept on the plans; {closed(brief, by)})"
         res[x["id"]] = row
         print(f"{x['id']} ({x.get('kind')}, {x.get('sheet')}): {row['verdict']}"
-              + measured(row) + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
+              + measured(row) + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else "") + said)
     if f.is_file():
         data = _load(f)
         for it in data.get("extras", []):

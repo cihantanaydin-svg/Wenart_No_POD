@@ -232,3 +232,27 @@ def test_plans_column_reads_the_mean_and_the_lowest_sheet(tmp_path):
     sheets = {"s1": {"cut_wall_on_line": 0.9}, "s2": {"cut_wall_on_line": 0.6}, "s3": {"cut_wall_on_line": None}}
     (tmp_path / "plans.json").write_text(json.dumps({"sheets": sheets}), encoding="utf-8")
     assert sb.plans_column(tmp_path) == {"plans": 2, "on_line": 0.75, "lowest": 0.6, "lowest_sheet": "s2"}
+
+
+def test_voids_a_plan_keeps_and_a_section_or_elevation_draws_closed_get_a_note(tmp_path):
+    d = tmp_path / "p1"
+    assert sb.denied_column(d) is None
+    (d / "read").mkdir(parents=True)
+    (d / "check").mkdir()
+    (d / "check" / "brief.json").write_text(json.dumps({"sheets": [{"id": "s25", "role": "section"}, {"id": "e1", "role": "elevation"}],
+                                                        "extras": [{"id": i} for i in ("v1", "v2", "v3", "b1")]}))
+    rows = {"v1": {"verdict": "kept", "denied_by": ["s25"]}, "v2": {"verdict": "unmeasured", "denied_by": ["s25", "e1"]},
+            "v3": {"verdict": "dropped", "denied_by": ["s25"]}, "v4": {"verdict": "kept", "denied_by": ["s25"]},   # dropped; not in the brief
+            "b1": {"verdict": "kept"}}
+    (d / "read" / "extras_gate.json").write_text(json.dumps({"extras": rows}))
+    assert sb.denied_column(d) == {"sections": 2, "sides": 1}
+    r = {"read": True, "rooms": {"as_read": 1, "with_text": 1, "after_snap": 1}, "storeys": {"marks_found": False},
+         "facade": {"matched": 0, "elevation": 0}, "corrections": {"testable": 0, "untestable": []}, "judges": None, "cost": None,
+         "geometry": {"sides": 1, "usable": 1, "covers": 1.0, "outside": 0.0, "top_diff_m": 0.0, "match": 0.95},
+         "sections": {"sections": 1, "usable": 1, "floors": 0, "floors_on_mark": 0, "match": 0.95}, "plans": None,
+         "denied": sb.denied_column(d)}
+    c = sb.cells(r)
+    assert c[6] == "95% (1 of 1 sections) (2 parts where a plan and a section disagree)"
+    assert c[5].endswith("(1 of 1 sides) (1 part where a plan and an elevation disagree)")
+    (d / "read" / "extras_gate.json").write_text(json.dumps({"extras": {"b1": {"verdict": "kept"}}}))
+    assert sb.denied_column(d) is None

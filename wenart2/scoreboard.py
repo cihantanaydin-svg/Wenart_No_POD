@@ -239,6 +239,26 @@ def plans_column(inspect_dir):
     return {"plans": len(got), "on_line": round(sum(got.values()) / len(got), 3), "lowest": got[low], "lowest_sheet": low}
 
 
+def denied_column(d):
+    """The voids a plan keeps and a side or section draws closed (read/extras_gate.json `denied_by`; only voids still in the
+    brief): {"sections": parts a section denies, "sides": parts an elevation denies}; None when there is none."""
+    f, b = Path(d) / "read" / "extras_gate.json", Path(d) / "check" / "brief.json"
+    if not f.exists():
+        return None
+    brief = json.loads(b.read_text(encoding="utf-8")) if b.exists() else {}
+    roles = {s["id"]: s.get("role") for s in brief.get("sheets", [])}
+    ids = {x.get("id") for x in brief.get("extras") or []} if b.exists() else None
+    rows = [r["denied_by"] for k, r in (json.loads(f.read_text(encoding="utf-8")).get("extras") or {}).items()
+            if r.get("denied_by") and r.get("verdict") != "dropped" and (ids is None or k in ids)]
+    g = {"sections": sum(any(roles.get(k) != "elevation" for k in by) for by in rows),
+         "sides": sum(any(roles.get(k) == "elevation" for k in by) for by in rows)}
+    return g if g["sections"] or g["sides"] else None
+
+
+def _denied(n, what):
+    return f" ({n} part{'s' if n != 1 else ''} where a plan and {what} disagree)" if n else ""
+
+
 def project_row(p, out_root, golden, judges, costs):
     d = Path(out_root) / p
     row = {"project": p, "read": (d / "check" / "check.json").exists() and (d / "check" / "brief.json").exists()}
@@ -246,6 +266,7 @@ def project_row(p, out_root, golden, judges, costs):
     row["geometry"] = geometry_column(d / "inspect")
     row["sections"] = sections_column(d / "inspect")
     row["plans"] = plans_column(d / "inspect")
+    row["denied"] = denied_column(d)
     if not row["read"]:
         return row
     brief = json.loads((d / "check" / "brief.json").read_text(encoding="utf-8"))
@@ -279,6 +300,9 @@ def cells(r):
     x = r.get("sections")
     sec = "" if not x else (f"{x['match']:.0%} ({x['usable']} of {x['sections']} sections)" if "match" in x else "no usable section") + \
         (f"; floors {x['floors_on_mark']} of {x['floors']}" if x["floors"] else "")
+    dn = r.get("denied") or {}
+    geo += _denied(dn.get("sides", 0), "an elevation")
+    sec += _denied(dn.get("sections", 0), "a section")
     y = r.get("plans")
     pln = "" if not y else "no plan cut" if not y["plans"] else f"{y['on_line']:.0%} ({y['plans']} plans; lowest {y['lowest']:.0%} on {y['lowest_sheet']})"
     dd = f" (+{rm['drawing_disagrees']} where the text disagrees with the drawing's dimensions)" if rm.get("drawing_disagrees") else ""
@@ -323,6 +347,8 @@ def markdown(rows, unseen=()):
           "  It is the one number for how well the 3D model's shape is the drawn building's.",
           "- Model cut along the sections: the model cut by the upright plane through each drawn section line and laid over that section sheet. Outline",
           "  match as above, the mean over the usable section sheets. Floors: the model's storey floors within 0.10 m of the sheet's own level mark.",
+          "  (n parts where a plan and a section disagree), the same for an elevation: voids a plan draws open to the sky and the sheet draws",
+          "  roofed (`read/extras_gate.json` denied_by). The model follows the plan and the client is asked (needs.md).",
           "- Model cut level through each storey: the model cut 1.2 m above each storey's floor and laid over that storey's plan sheet. The share of",
           "  the cut wall area within 0.10 m of a drawn line, the mean over the plan sheets; then the lowest sheet. A wall the plan does not draw",
           "  lowers it; a drawn wall the model lacks does not (the plan look, an inspector, finds those).",
