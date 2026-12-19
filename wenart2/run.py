@@ -12,7 +12,9 @@ for each waiting job; when it is None and a Claude API key is set (wenart2/ai.py
 again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
 Painting uses the pod of the repository's out/pod.json (where scripts/pod.py keeps it, whatever --root is) when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
-Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, views, room_words, paint, sheets.
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, extras, furniture, views, room_words, paint,
+pick, sheets. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
+pick: every seed of a painted view is kept and an inspector says which one stays.
 """
 from __future__ import annotations
 
@@ -33,9 +35,10 @@ AI = None                     # a function (job_file: Path, role: str), or None:
 EXT_STYLE = "light render and warm stone, clear glass, late afternoon sun, a quiet street, photographed with a full-frame camera"
 INT_STYLE = "oak floor, white walls, soft daylight from the windows, photographed with a full-frame camera"
 EXT_TAG, INT_TAG = "zdrawn", "qwords"
+INT_SEEDS = 3                 # pictures of one interior view for the inspector to pick from (the edit model is slow: 80 to 120 s each)
 
-STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "extras", "views",
-          "room_words", "paint", "sheets"]
+STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "extras", "furniture",
+          "views", "room_words", "paint", "pick", "sheets"]
 EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
 POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
 POD_FILE = lambda: POD_SCRIPT.parents[1] / "out" / "pod.json"      # noqa: E731 scripts/pod.py keeps its pod file here, whatever --root is
@@ -233,9 +236,29 @@ def s_extras(p: Project) -> None:
     build_model(p)
 
 
+def s_furniture(p: Project) -> None:
+    from wenart2.read import furniture
+    chosen = rooms.choose_rooms(p.brief())
+    job = furniture.write_job(p.brief_file, p.ingest, p.read, p.dir / "rooms", chosen) if chosen else None
+    if job is None:
+        p.rec("furniture")["note"] = "the plan draws nothing inside the chosen rooms"
+        return
+    answer = p.read / "furniture.json"
+    wanted = set(json.loads((p.read / "furniture_candidates.json").read_text(encoding="utf-8")).get("rooms") or {})
+    try:
+        have = set(json.loads(answer.read_text(encoding="utf-8")).get("rooms") or {}) if answer.is_file() else set()
+    except ValueError:
+        have = set()
+    if answer.is_file() and not wanted <= have:                  # an answer about other rooms: the reader marks them all again
+        answer.replace(answer.with_name("furniture.json.old"))
+    need([(job, [answer], "reader")])
+    run_check(p)                                                 # the check puts the reader's kinds on the drawn pieces: brief["furniture"]
+    build_model(p)
+
+
 def s_views(p: Project) -> None:
     chosen = rooms.choose_rooms(p.brief())
-    argv = [p.brief_file, "--out", p.build, "--exterior"] + (["--interior", *chosen] if chosen else [])
+    argv = [p.brief_file, "--out", p.build, "--exterior", "--reuse-exteriors"] + (["--interior", *chosen] if chosen else [])
     ok(call("build", argv), "wenart2.build")
     if p.sides():
         ok(call("inspect", ["drawn", p.build, p.check, p.ingest]), "wenart2.inspect drawn")
@@ -248,6 +271,8 @@ def words_missing(p: Project) -> list[str]:
     try:
         have = json.loads(f.read_text(encoding="utf-8")).get("views") or {} if f.is_file() else {}
     except ValueError:
+        have = {}
+    if f.is_file() and not fresh(f, p.build / "cameras.json"):   # the views were made again: a camera may stand elsewhere now
         have = {}
     return [c["id"] for c in p.cameras() if c["kind"] == "interior" and not blind(p.build / "views" / c["id"]) and c["id"] not in have]
 
@@ -284,20 +309,50 @@ def s_paint(p: Project, pod_file: Path, exteriors_only: bool = False) -> None:
         ext = []
     base = [p.build, "--brief", p.brief_file, "--pod", pod_file]
     if ext:
-        ok(call("paint", base + ["--style", EXT_STYLE, "--model", "zimage", "--seeds", 3, "--refine", "--lines", "lines_drawn",
+        ok(call("paint", base + ["--style", EXT_STYLE, "--model", "zimage", "--seeds", 3, "--refine", "--keep-seeds", "--lines", "lines_drawn",
                                  "--check", p.check, "--ingest", p.ingest, "--tag", EXT_TAG, "--only", *ext]), "paint exteriors")
     if exteriors_only:
         rec["exteriors_painted"] = True
         return
     if inn:
-        ok(call("paint", base + ["--style", INT_STYLE, "--model", "qwen", "--seeds", 1, "--input", "clay",
+        ok(call("paint", base + ["--style", INT_STYLE, "--model", "qwen", "--seeds", INT_SEEDS, "--keep-seeds", "--input", "clay",
                                  "--words", p.read / "room_words.json", "--tag", INT_TAG, "--only", *inn]), "paint interiors")
     left = sum(paint_todo(p), [])
     if left:
         raise RuntimeError("not painted: " + ", ".join(left))
 
 
-# ---------------------------------------------------------------- stage 13: sheets
+# ---------------------------------------------------------------- stage: pick (the inspector says which seed of a view stays)
+
+def seed_pictures(p: Project, kind: str, tag: str) -> list[Path]:
+    return [f for c in p.cameras() if c["kind"] == kind for f in sorted((p.build / "views" / c["id"]).glob(f"render_{tag}_s*.png"))]
+
+
+def s_pick(p: Project) -> None:
+    from wenart2.inspect import pick
+    jobs, answers = [], []
+    for kind, tag in (("exterior", EXT_TAG), ("interior", INT_TAG)):
+        pictures = seed_pictures(p, kind, tag)
+        answer = p.read / f"pick_{kind}.json"
+        if answer.is_file() and any(not fresh(answer, f) for f in pictures):     # an answer about earlier pictures
+            answer.replace(answer.with_name(answer.name + ".old"))
+        if not pictures:
+            continue
+        job = pick.write_job(p.build, p.check, p.ingest, p.dir / "rooms", kind, p.read / "jobs" / f"pick_{kind}.md", answer, tag)
+        if job is not None:
+            answers.append((answer, tag))
+            jobs.append((job, [answer], "inspector"))
+    if not jobs:
+        p.rec("pick")["note"] = "one picture a view: nothing to pick"
+        return
+    need(jobs)
+    notes = [n for answer, tag in answers for n in pick.apply(p.build, answer, tag)]
+    p.rec("pick").pop("note", None)
+    if notes:
+        p.rec("pick")["notes"] = notes
+
+
+# ---------------------------------------------------------------- the last stage: sheets
 
 def _groups(p: Project) -> dict[str, list[str]]:
     """Interior view ids by room: r_salon_a and r_salon_b make the group r_salon."""
@@ -383,7 +438,8 @@ PROOF = {
     "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
 }                      # a stage without a proof (resheet, second_look, whole_plan, extras) is done when run.json says so
 RUN = {"ingest": s_ingest, "read_set": s_read_set, "resheet": s_resheet, "read_sheets": s_read_sheets, "check": s_check,
-       "second_look": s_second_look, "whole_plan": s_whole_plan, "model": s_model, "extras": s_extras, "views": s_views,
+       "second_look": s_second_look, "whole_plan": s_whole_plan, "model": s_model, "extras": s_extras, "furniture": s_furniture,
+       "views": s_views,
        "room_words": s_room_words, "sheets": s_sheets}
 
 
@@ -462,6 +518,8 @@ def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minu
                 t1 = time.time()
                 if execute(p, "paint", s_paint, pod_file) == "failed":
                     code = EXIT_FAILED
+                else:
+                    p.forget("pick")                            # new pictures: the pick and the sheets are made again
                 p.rec("paint")["pod_minutes"] = round((time.time() - (t0 if started else t1)) / 60, 1)   # a shared pod: minutes since it was started
                 p.save()
         except RuntimeError as e:                               # pod up or deploy failed
@@ -473,9 +531,13 @@ def run_projects(names, root=".", until=None, redo=None, use_pod=False, max_minu
                 print("the pod is still up: run python3 scripts/pod.py down")
     if down_failed:
         code = EXIT_FAILED
+    for p in ready if last in ("pick", "sheets") else []:
+        if is_done(p, "paint") and not is_done(p, "pick"):
+            state = execute(p, "pick", s_pick)
+            code = EXIT_FAILED if state == "failed" else (code or EXIT_WAITING) if state == "waiting" else code
     if last == "sheets":
         for p in ready:
-            if is_done(p, "paint") and not is_done(p, "sheets") and execute(p, "sheets", s_sheets) == "failed":
+            if is_done(p, "paint") and is_done(p, "pick") and not is_done(p, "sheets") and execute(p, "sheets", s_sheets) == "failed":
                 code = EXIT_FAILED
     return code
 

@@ -1,4 +1,5 @@
-"""python -m wenart2.build <brief.json> --out <dir> [--interior <room id | storey name/room id> ...] [--exterior] [--prisms-only]"""
+"""python -m wenart2.build <brief.json> --out <dir> [--interior <room id | storey name/room id> ...] [--exterior] [--prisms-only]
+[--reuse-exteriors]"""
 import argparse
 import json
 from pathlib import Path
@@ -17,6 +18,8 @@ def main(argv=None):
                     "square 1280x1280 or portrait 1152x1440 by the building's projected box")
     ap.add_argument("--samples", type=int, default=48)
     ap.add_argument("--prisms-only", action="store_true", help="write prisms.json and stop before Blender (for the elevation overlays)")
+    ap.add_argument("--reuse-exteriors", action="store_true", help="an exterior view of the last build in --out is kept, not rendered again, "
+                    "when its camera is the same and the model is the same but for the furniture")
     a = ap.parse_args(argv)
     brief = json.loads(Path(a.brief).read_text())
     model = recipe.build(brief)
@@ -34,9 +37,35 @@ def main(argv=None):
     if not cams:
         ap.error("give --interior <room id> ... and/or --exterior")
     s = {"up": (0, 1), "down": (0, -1), "left": (-1, 0), "right": (1, 0)}.get(model.street_side or "down", (0, -1))
-    views = guide.render(model.prisms, cams, a.out, samples=a.samples, sun_from=s)
+    kept = same_exteriors(Path(a.out), model, cams) if a.reuse_exteriors else {}
+    todo = [c for c in cams if c["id"] not in kept]
+    views = guide.render(model.prisms, todo, a.out, samples=a.samples, sun_from=s) if todo else []
+    if kept:                                              # Blender wrote the views it made: put the kept ones back in their place
+        made = {v["id"]: v for v in views}
+        (Path(a.out) / "prisms.json").write_text(json.dumps(recipe.to_json(model.prisms)))
+        (Path(a.out) / "cameras.json").write_text(json.dumps([made.get(c["id"]) or kept[c["id"]] for c in cams]))
     for v in views:
         print(f"{v['id']}: {v['seconds']} s -> {v['folder']}")
+    for i in kept:
+        print(f"{i}: kept (same camera, same model outside)")
+
+
+def same_exteriors(out: Path, model, cams) -> dict:
+    """The exterior views of the last build in `out` that would come out the same: id -> its cameras.json record."""
+    try:
+        old_prisms = json.loads((out / "prisms.json").read_text())
+        old_cams = {c["id"]: c for c in json.loads((out / "cameras.json").read_text())}
+    except (OSError, ValueError):
+        return {}
+    outside = lambda prisms: [p for p in prisms if p.get("cls") != "furniture"]          # noqa: E731
+    if outside(old_prisms) != outside(json.loads(json.dumps(recipe.to_json(model.prisms)))):
+        return {}
+    kept = {}
+    for c in json.loads(json.dumps(cams)):
+        old = old_cams.get(c["id"])
+        if c.get("kind") == "exterior" and old and all(old.get(k) == v for k, v in c.items()) and (out / "views" / c["id"] / "clay.png").is_file():
+            kept[c["id"]] = old
+    return kept
 
 
 if __name__ == "__main__":
