@@ -212,3 +212,7 @@ def test_geometry_column_reads_the_usable_sides(tmp_path):
     sil = lambda cov, out, mt, dt, ok=True: {"silhouette": {"model_covers_drawing": cov, "model_outside_drawing": out, "model_top_m": mt, "drawing_top_m": dt, "measure_usable": ok}}
     (tmp_path / "elevations.json").write_text(json.dumps({"sheets": {"s1": sil(1.0, 0.1, 9.0, 8.0), "s2": sil(0.9, 0.3, 8.0, 8.5), "s3": sil(0.5, 0.9, 1, 1, ok=False)}}))
     assert sb.geometry_column(tmp_path) == {"sides": 3, "usable": 2, "covers": 0.95, "outside": 0.2, "top_diff_m": 1.0}
+    with_iou = {"sheets": {"s1": sil(1.0, 0.1, 9.0, 8.0), "s2": sil(0.9, 0.3, 8.0, 8.5)}}
+    with_iou["sheets"]["s1"]["silhouette"]["model_iou"], with_iou["sheets"]["s2"]["silhouette"]["model_iou"] = 0.9, 0.8
+    (tmp_path / "elevations.json").write_text(json.dumps(with_iou))
+    assert sb.geometry_column(tmp_path)["match"] == 0.85                     # the outline match: the mean IoU of the usable sides
