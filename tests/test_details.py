@@ -89,11 +89,13 @@ def test_convert_keeps_the_best_fact_per_kind_and_fills_empty_sizes_inside_the_b
     assert "head height 4.0 is not a positive number below 3" in text and "sheet d1: eaves and window details" in text and "unread: a cornice" in text
 
 
-def test_convert_leaves_a_read_overhang_and_no_file_changes_nothing(tmp_path):
+def test_convert_leaves_a_read_overhang_to_a_measured_fact_and_no_file_changes_nothing(tmp_path):
     b = house()
     assert dc.convert(b, tmp_path) == [] and "details" not in b and "build" not in b
-    dc.convert(b, write(tmp_path, [fact("eaves", overhang=0.9)]))
+    dc.convert(b, write(tmp_path, [fact("eaves", overhang=0.9, conf=0.4)]))            # measured off the detail: the reader's stays
     assert b["roof"]["overhang"] == 0.5 and b["details"]["eaves"]["overhang"] == 0.9 and "build" not in b
+    dc.convert(b, write(tmp_path, [fact("eaves", overhang=0.9, conf=0.8)]))            # written on the detail: it beats the reader's estimate
+    assert b["roof"]["overhang"] == 0.9
 
 
 def test_a_typed_fix_wins_over_the_details_in_the_check(tmp_path):
