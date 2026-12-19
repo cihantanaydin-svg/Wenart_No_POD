@@ -191,7 +191,7 @@ dormer on the roof and stays when planes come. Overlapping solids are fused per 
 lines closed a box above the roof that the fill took for building) and skips the box-share check. Drawings contradict
 themselves: real17's A-A draws a plain gable where its roof plan and three elevations have a hip (two sources win over one);
 a ground-level fix can be right on two sides and wrong on two. Floors sit on the drawn level marks in every project.
-Open: stairs are solid under the flight and have no landings; no stairwell void in a slab; boxed eaves and cornices; walls
+Open: stairs are solid under the flight and have no landings; boxed eaves and cornices; walls
 are one layer (the drawn outer face is often 0.1 to 0.3 m out); a hip with a second, lower hip end; the scoreboard's
 outline measure counts enclosed air (balcony bays) as building on the drawing's side.
 Found in Step 9 (the user: "floor sections seems not counted ... real04 is nothing like the floor drawings ... ground slopes
@@ -245,7 +245,7 @@ it; the dormer takes the window's form, as wide as it, a gable over a pointed wi
 the apex), a flat lid without overhang over a level head; an opening's `rooms` say whether it is between rooms, the distance from
 the edge only when they do not. A roof tower stands for a box an elevation gave, never for a part a floor plan gave: columns
 under a lift core stay. A void the plans keep and a section or elevation draws roofed is kept (the plans win), marked `denied_by`
-by the gate, asked as a need and noted on the scoreboard. Rule for the orchestrator: on an unseen set never add a hint to a job;
+by the gate, asked as a need and noted on the scoreboard. The floor over a stair that rises to the next storey is open over its outline (the stairwell), inside the outer walls, whether or not that plan draws a room there; the plan cut draws a line at every step and the storey's own flight above the cut light. Rule for the orchestrator: on an unseen set never add a hint to a job;
 a place where a person had to step in is a fault of the system to fix for every set.
 This repository is public on GitHub: `golden/`, `out/` and `results/` stay out of git until it is private.
 

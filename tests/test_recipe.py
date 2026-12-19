@@ -197,12 +197,14 @@ def test_terrace_slab_has_no_hole_over_a_lower_stair(brief):
     stair = {"outline": rect(700, 100, 900, 500), "up": [0, 1]}
     room = {"id": "r", "name": "r", "type": "bedroom", "outline": rect(25, 25, 475, 775), "ev": {"sheet": "S1"},
             "conf": 0.9, "by": "model"}
-    for at, holes in ((rect(700, 100, 900, 500), 0), (rect(100, 100, 300, 500), 1)):  # on the terrace, under the rooms
-        b = block(brief, [rect(0, 0, 1000, 800), rect(0, 0, 1000, 800)], {"form": "flat"}, {1: [room]})
+    for at, holes in ((rect(700, 100, 900, 500), 0), (rect(100, 100, 300, 500), 1)):  # under the terrace, under the rooms
+        b = block(brief, [rect(0, 0, 1000, 800), rect(0, 0, 500, 800)], {"form": "flat"}, {1: [room]})
         b["storeys"][0]["stairs"] = [{**stair, "outline": at}]
         m = recipe.build(b)
         floor = next(p for p in m.prisms if p["id"] == "S1:floor")
         assert len(floor["polygon"].interiors) == holes
+        terrace = [p for p in m.prisms if p["id"] == "S0:terrace"]
+        assert terrace and all(len(p["polygon"].interiors) == 0 for p in terrace)
 
 
 # ---------------------------------------------------------------- opening shapes, tall panels, railings

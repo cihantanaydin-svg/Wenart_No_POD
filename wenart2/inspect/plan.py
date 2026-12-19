@@ -5,7 +5,8 @@ Per storey that has a plan sheet (a typical floor that shares one sheet is done 
   <sheet>_plan_drawing.png  the sheet's lines (dimensions and tags left out), grey
   <sheet>_plan_model.png    the model cut CUT_M above the storey's level, seen from above: the faces in the cut plane dark
                             (walls, slabs, roofs); below the cut what lies highest: floors, balcony slabs, stair treads, railings,
-                            glass (blue), door leaves (beige), roofs of lower parts (pink), the ground (pale green); furniture left out
+                            glass (blue), door leaves (beige), roofs of lower parts (pink), the ground (pale green); furniture left out;
+                            a line at every step of a stair, and the storey's own stair above the cut light, with grey step lines
   <sheet>_plan_overlay.png  the model pale, its outlines orange, the sheet's lines blue over it
   plans.json                per sheet: storey, cut level, frame, px per m, and two numbers
                             `cut_wall_on_line`  share of the model's cut wall area within WALL_TOL_M of a drawn line
@@ -47,6 +48,10 @@ DOOR_GLASS = (40, 170, 130)   # glass from the floor up (a glazed door) in the c
 DOOR_SILL_M = 0.2             # glass whose foot is at most this far above the storey's floor counts as from the floor
 SKY = (255, 225, 60)     # a floor, terrace or roof below the cut with nothing of the building over it is tinted this yellow
 OFF_CUT = (40, 90, 220)  # an opening of the storey that the cut plane misses (a high sill, a window on a landing), drawn where it stands
+STEP_M = 0.05            # inside a stair a line is drawn where its top changes by more than this: one line per step
+STAIR_UP = (242, 242, 230)    # the storey's own stair above the cut (the flight beyond a plan's break line), light
+STAIR_UP_LINE = (150, 150, 150)   # its step lines in the model picture
+STAIR_UP_ORANGE = (245, 190, 130)  # and in the overlay
 PROMPT = Path(__file__).resolve().parent / "prompt_plans.md"
 READ_PROMPTS = [Path(__file__).resolve().parents[1] / "read" / f"prompt_{n}.md" for n in ("common", "plan", "planfix")]
 FIX_CAUSES = ("reading", "unsure")   # a difference outside with one of these causes goes back to the plan's reader
@@ -210,13 +215,43 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
     rgb[sky] = (rgb[sky].astype(np.float32) * 0.6 + np.array(SKY, np.float32) * 0.4).astype(np.uint8)   # open to the sky: nothing built over it
     off = _off_cut(prisms, cut, fr, storey) if storey is not None else np.zeros((H, W), bool)
     rgb[off] = OFF_CUT
+    stair = cls == CLASSES.index("stair")
+    edges = _edges(key, top, have, stair)
+    up, up_edges = _stair_up(prisms, cut, fr, storey, cutf & np.isin(cls, [CLASSES.index(c) for c in DARK_WHEN_CUT]))
+    rgb[up] = STAIR_UP
+    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges & ~up, "off": off, "sky": sky,
+            "up": up, "up_edges": up_edges}
+
+
+def _edges(key, top, have, stair):
+    """Where the key changes, the top jumps more than el.JUMP_M, or a stair's top changes more than STEP_M (a step)."""
+    H, W = key.shape
     edges = np.zeros((H, W), bool)
     for dy, dx in ((0, 1), (1, 0)):
         a, b = key[: H - dy, : W - dx], key[dy:, dx:]
-        ta, tb = top[: H - dy, : W - dx], top[dy:, dx:]
-        jump = have[: H - dy, : W - dx] & have[dy:, dx:] & (np.abs(np.nan_to_num(ta, neginf=0) - np.nan_to_num(tb, neginf=0)) > el.JUMP_M)
-        edges[: H - dy, : W - dx] |= (a != b) | jump
-    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges, "off": off, "sky": sky}
+        d = np.abs(np.nan_to_num(top[: H - dy, : W - dx], neginf=0) - np.nan_to_num(top[dy:, dx:], neginf=0))
+        both = have[: H - dy, : W - dx] & have[dy:, dx:]
+        step = stair[: H - dy, : W - dx] & stair[dy:, dx:] & (d > STEP_M)
+        edges[: H - dy, : W - dx] |= (a != b) | (both & (d > el.JUMP_M)) | step
+    return edges
+
+
+def _stair_up(prisms, cut, fr, storey, walls):
+    """The storey's own stair where it rises above the cut (as a plan draws the flight beyond its break line): the mask and
+    its step lines, from the highest top of its pieces there. Not over a cut wall. Nothing without `storey`."""
+    H, W = fr.h, fr.w
+    top = np.full((H, W), -np.inf, np.float32)
+    if storey is not None:
+        for p in prisms:
+            if p["cls"] != "stair" or p["storey"] != storey or p["z1"] <= cut + EPS:
+                continue
+            s = _spans(p, fr)
+            if s is not None:
+                (i0, j0, i1, j1), mask, _, zhi = s
+                t = np.where(mask, np.broadcast_to(zhi, mask.shape), -np.inf)
+                top[j0:j1, i0:i1] = np.maximum(top[j0:j1, i0:i1], t)
+    up = np.isfinite(top) & ~walls
+    return up, _edges(np.where(up, 0, -1), top, up, up)
 
 
 # ---------------------------------------------------------------- the numbers
@@ -332,8 +367,10 @@ def process_storey(brief, prisms, ingest_dir, storey, sheet, same, out_dir, orig
     dist = drawn_distance(segs, fr)
     model = view["rgb"].copy()
     model[view["edges"]] = BLACK
+    model[view["up_edges"]] = STAIR_UP_LINE
     overlay = (view["rgb"].astype(np.float32) * 0.5 + 127.5).astype(np.uint8)
     overlay[view["edges"]] = el.ORANGE
+    overlay[view["up_edges"]] = STAIR_UP_ORANGE
     overlay[view["off"]] = OFF_CUT
     el.draw_lines(overlay, segs, fr, el.BLUE)
     drawing = np.full((fr.h, fr.w, 3), 255, np.uint8)
