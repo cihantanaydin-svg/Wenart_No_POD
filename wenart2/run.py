@@ -12,10 +12,12 @@ for each waiting job; when it is None and a Claude API key is set (wenart2/ai.py
 again after the answers are written. Exit codes: 0 all done, 1 a stage failed, 3 a project waits, 4 painting needs a pod.
 Painting uses the pod of the repository's out/pod.json (where scripts/pod.py keeps it, whatever --root is) when it exists; with --pod one is started (scripts/pod.py up, deploy) and always taken
 down again. Several projects share one pod: stages 1 to 11 of all of them first, then the pod, then the sheets.
-Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, roof, extras, structure, furniture, views,
-room_words, paint, pick, sheets. roof: a reader writes each slope of the roof plan as a plane; the roof is built from them when the
+Stages: ingest, read_set, resheet, read_sheets, check, second_look, whole_plan, model, roof, extras, structure, sections, section_fixes,
+furniture, views, room_words, paint, pick, sheets. roof: a reader writes each slope of the roof plan as a plane; the roof is built from them when the
 model then matches the elevations at least as well. structure: the inspector's fixes to the model's own roof and top storey, each kept only when the
-model then matches the elevations better. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
+model then matches the elevations better. sections: a reader says where each section sheet cuts the plans, and the model is cut along
+each line and laid over its sheet. section_fixes: the inspector's fixes from those cuts (levels, heights, roof planes, sizes), each kept only
+when the model then matches the elevations and sections better. furniture: a reader says what each drawn thing in the chosen rooms is, and the model gets them as plain solids.
 pick: every seed of a painted view is kept and an inspector says which one stays.
 """
 from __future__ import annotations
@@ -42,7 +44,7 @@ MODEL_FILES = ("blend", "glb")   # the 3D model a person can open: out/<p>/build
 INT_SEEDS = 3                 # pictures of one interior view for the inspector to pick from (the edit model is slow: 80 to 120 s each)
 
 STAGES = ["ingest", "read_set", "resheet", "read_sheets", "check", "second_look", "whole_plan", "model", "roof", "extras", "structure",
-          "furniture", "views", "room_words", "paint", "pick", "sheets"]
+          "sections", "section_fixes", "furniture", "views", "room_words", "paint", "pick", "sheets"]
 EXIT_FAILED, EXIT_WAITING, EXIT_POD = 1, 3, 4
 POD_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pod.py"
 POD_FILE = lambda: POD_SCRIPT.parents[1] / "out" / "pod.json"      # noqa: E731 scripts/pod.py keeps its pod file here, whatever --root is
@@ -110,6 +112,9 @@ class Project:
     def sides(self) -> bool:
         return bool(((self.brief().get("facade") or {}).get("sides")))
 
+    def sections(self) -> bool:
+        return bool(self.brief().get("sections"))
+
     def cameras(self) -> list[dict]:
         f = self.build / "cameras.json"
         return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else []
@@ -163,6 +168,8 @@ def build_model(p: Project) -> None:
     ok(call("build", [p.brief_file, "--out", p.build, "--prisms-only", "--exterior"]), "wenart2.build --prisms-only")
     if p.sides():
         ok(call("inspect", ["elevations", p.build, p.check, p.ingest, "--out", p.inspect]), "wenart2.inspect elevations")
+    if p.sections():
+        ok(call("inspect", ["sections", p.build, p.check, p.ingest, "--out", p.inspect]), "wenart2.inspect sections")
 
 
 def s_ingest(p: Project) -> None:
@@ -268,6 +275,34 @@ def s_structure(p: Project) -> None:
     run_check(p)
     build_model(p)
     ok(call("inspect", ["structure-gate", p.check, p.ingest, p.read]), "wenart2.inspect structure-gate")
+    run_check(p)
+    build_model(p)
+
+
+def s_sections(p: Project) -> None:
+    """Where each section sheet cuts the plans (reader pass 9); the model is then cut along each line and laid over its sheet."""
+    from wenart2.read import sections
+    job = sections.write_job(p.brief_file, p.ingest, p.read)
+    if job is None:
+        p.rec("sections")["note"] = "no section sheet"
+        return
+    need([(job, [p.read / "sections.json"], "reader")])
+    run_check(p)                                                 # the check puts the cut lines into the brief
+    build_model(p)                                               # and inspect sections lays the cuts over the sheets
+
+
+def s_section_fixes(p: Project) -> None:
+    """The model cut along the sections: the inspector's fixes, then the gate keeps the ones that help."""
+    if not p.sections():
+        p.rec("section_fixes")["note"] = "no section in the brief: nothing to look at"
+        return
+    job, answer = p.read / "jobs" / "section_fixes.md", p.read / "section_fixes.json"
+    if not job.is_file() or str(answer.resolve()) not in job.read_text(encoding="utf-8"):
+        ok(call("inspect", ["sections-job", p.check, p.ingest, p.inspect, "--out", job, "--answer", answer]), "wenart2.inspect sections-job")
+    need([(job, [answer], "inspector")])
+    run_check(p)
+    build_model(p)
+    ok(call("inspect", ["sections-gate", p.check, p.ingest, p.read]), "wenart2.inspect sections-gate")
     run_check(p)
     build_model(p)
 
@@ -486,7 +521,8 @@ def _checked(p: Project) -> bool:
 
 
 def _modelled(p: Project) -> bool:
-    return fresh(p.build / "prisms.json", p.brief_file) and (not p.sides() or fresh(p.inspect / "elevations.json", p.brief_file))
+    return fresh(p.build / "prisms.json", p.brief_file) and (not p.sides() or fresh(p.inspect / "elevations.json", p.brief_file)) \
+        and (not p.sections() or fresh(p.inspect / "sections.json", p.brief_file))
 
 
 def _viewed(p: Project) -> bool:
@@ -506,10 +542,10 @@ PROOF = {
     "room_words": lambda p: bool(p.cameras()) and not words_missing(p),
     "paint": lambda p: bool(p.cameras()) and not sum(paint_todo(p), []),
     "sheets": lambda p: bool(p.cameras()) and all(f.is_file() for f in _sheet_files(p)),
-}                      # a stage without a proof (resheet, second_look, whole_plan, roof, extras, structure, furniture, pick) is done when run.json says so
+}                      # a stage without a proof (resheet, second_look, whole_plan, roof, extras, structure, sections, section_fixes, furniture, pick) is done when run.json says so
 RUN = {"ingest": s_ingest, "read_set": s_read_set, "resheet": s_resheet, "read_sheets": s_read_sheets, "check": s_check,
        "second_look": s_second_look, "whole_plan": s_whole_plan, "model": s_model, "roof": s_roof, "extras": s_extras, "structure": s_structure,
-       "furniture": s_furniture,
+       "sections": s_sections, "section_fixes": s_section_fixes, "furniture": s_furniture,
        "views": s_views,
        "room_words": s_room_words, "sheets": s_sheets}
 

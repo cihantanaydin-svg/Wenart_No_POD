@@ -55,7 +55,7 @@ def test_bad_fixes_are_noted_and_not_applied(tmp_path):
     bad = [fix("a", set={"colour": "red"}), fix("b", set={"form": "dome"}), fix("c", set={"top": "high"}), fix("d", set={"top": True}),
            fix("e", set={"ridge": "z"}), {"id": "g", "what": "storey", "name": "NOPE", "set": {"height": 3.0}},
            {"id": "h", "what": "storey", "name": "TERAS KAT", "set": {"height": "tall"}},
-           {"id": "i", "what": "storey", "name": "TERAS KAT", "set": {"level": 5.0}}, {"id": "j", "what": "wall", "set": {"x": 1}}, fix("k", set={})]
+           {"id": "i", "what": "storey", "name": "TERAS KAT", "set": {"width": 5.0}}, {"id": "j", "what": "wall", "set": {"x": 1}}, fix("k", set={})]
     b, before, notes = apply(tmp_path, *bad)
     assert before == {} and b == brief()
     assert [n.split(":")[0] for n in notes] == list("abcdeghijk") and all(n.endswith("not applied") for n in notes)
@@ -102,7 +102,7 @@ def efix(fid, name="x6", **s):
 def test_an_extra_fix_sets_kind_and_levels_and_keeps_the_old_ones(tmp_path):
     (tmp_path / "structure.json").write_text(json.dumps({"fixes": [efix("f1", kind="hip", z1=5.5), efix("f2", z0=2.5)]}))
     b = with_extras()
-    before, notes = st.apply_extras(b, tmp_path)
+    before, notes = st.apply_late(b, tmp_path)
     assert notes == [] and (b["extras"][0]["kind"], b["extras"][0]["z0"], b["extras"][0]["z1"]) == ("hip", 2.5, 5.5)
     assert before == {"f1": {"extra": "x6", "values": {"kind": "gable", "z1": 5.0}}, "f2": {"extra": "x6", "values": {"z0": 3.0}}}
     assert b["extras"][1] == with_extras()["extras"][1]
@@ -114,7 +114,7 @@ def test_the_other_functions_leave_extra_fixes_alone_and_the_reverse(tmp_path):
     b = with_extras()
     before, notes = st.apply(b, tmp_path)
     assert notes == [] and list(before) == ["f2"] and b["extras"] == with_extras()["extras"]
-    assert list(st.apply_extras(b, tmp_path)[0]) == ["f1"] and b["roof"]["top"] == 8.2
+    assert list(st.apply_late(b, tmp_path)[0]) == ["f1"] and b["roof"]["top"] == 8.2
 
 
 def test_bad_extra_fixes_are_noted_and_not_applied(tmp_path):
@@ -122,13 +122,13 @@ def test_bad_extra_fixes_are_noted_and_not_applied(tmp_path):
            efix("f", z0=9.0), efix("g", kind="lean_to", name="c1"), efix("h", z1=True), efix("i"), efix("j", kind="box"), efix("k", z0=3.0, z1=3.0)]
     (tmp_path / "structure.json").write_text(json.dumps({"fixes": bad + [{**efix("l", kind="hip"), "dropped": True}]}))
     b = with_extras()
-    before, notes = st.apply_extras(b, tmp_path)
+    before, notes = st.apply_late(b, tmp_path)
     assert before == {} and b == with_extras()
     assert [n.split(":")[0] for n in notes] == list("abcdefghijk") and all(n.endswith("not applied") for n in notes)
 
 
 def test_no_file_gives_no_extra_fixes(tmp_path):
-    assert st.apply_extras(with_extras(), tmp_path) == ({}, [])
+    assert st.apply_late(with_extras(), tmp_path) == ({}, [])
 
 
 def test_check_run_applies_an_extra_fix_after_the_extras_are_made(tmp_path, monkeypatch):

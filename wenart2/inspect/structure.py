@@ -2,7 +2,8 @@
 
 job   <check dir> <ingest dir> <inspect dir> --out <job.md>   the job file for the inspector (prompt_structure.md)
 gate  <check dir> <ingest dir> <read dir>                     keep a fix (read/structure.json, put into the brief by check/structure.py)
-      only when the model, built with it, matches the elevations better than the model built with that one fix taken back.
+      only when the model, built with it, matches the elevations and sections better than the model built with that one fix
+      taken back. The same gate serves the fixes from the sections (read/section_fixes.json, inspect/section_fixes.py).
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import json
 from pathlib import Path
 
 from wenart2.check.sheetfiles import sheet_files
-from wenart2.inspect.extras import GATE_MIN, Sides, compare
+from wenart2.inspect.extras import GATE_MIN, Sides, compare, measured
 
 HERE = Path(__file__).resolve().parent
 PROMPT = HERE / "prompt_structure.md"
@@ -64,66 +65,99 @@ def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
 
 # ---------------------------------------------------------------- the gate
 
-def _without(brief, fix_id, before, others):
-    """The brief with one fix taken back: its `before` values return, except a field another applied fix also sets."""
+FILES = {"structure": ("structure.json", "", "structure_gate.json"), "sections": ("section_fixes.json", "s:", "section_fixes_gate.json")}
+UNMEASURED = ("build",)       # kinds the build does not read yet: the model does not change, the fix stays unmeasured
+ONE = ("roof", "site", "build")
+
+
+def _target(rec):
+    """(where, name, {field: old value}) of a `before` record (check/structure.py)."""
+    for k in ONE:
+        if k in rec:
+            return k, None, rec[k]
+    if "storey" in rec:
+        return "storey", rec["storey"], {k: v for k, v in rec.items() if k != "storey"}
+    k = next(k for k in ("extra", "plane", "flat") if k in rec)
+    return k, rec[k], rec["values"]
+
+
+def _item(b, where, name):
+    if where in ONE:
+        return b.get(where)
+    items = b.get("storeys") if where == "storey" else b.get("extras") if where == "extra" else (b.get("roof") or {}).get(where + "s")
+    return next((x for x in items or [] if x.get("name" if where == "storey" else "id") == name), None)
+
+
+def _without(brief, before, later):
+    """The brief with one fix taken back: its `before` values return, except a field that a fix applied after it and still in
+    (`later`, their before records) also sets: that fix's value is the one on top. A site or build object the fix made goes
+    again, and a roof it made."""
     b = copy.deepcopy(brief)
-    for k, v in (before.get("roof") or {}).items():
-        if not any(k in o for o in others["roof"]):
-            b["roof"][k] = v
-    if b.get("roof") and b["roof"].get("form") is None:
-        del b["roof"]                                           # the fix made the roof: without it there is none
-    if "storey" in before and before["storey"] not in others["storey"]:
-        next(s for s in b["storeys"] if s["name"] == before["storey"])["height"] = before["height"]
-    if "extra" in before:
-        x = next((e for e in b.get("extras") or [] if e["id"] == before["extra"]), None)
-        for k, v in before["values"].items():
-            if x is not None and not any(o["extra"] == before["extra"] and k in o["values"] for o in others.get("extra", [])):
+    where, name, values = _target(before)
+    x = _item(b, where, name)
+    same = [_target(o)[2] for o in later if _target(o)[:2] == (where, name)]
+    for k, v in values.items():
+        if x is not None and not any(k in o for o in same):
+            if v is None and where == "build":
+                x.pop(k, None)
+            else:
                 x[k] = v
+    if where == "roof" and b.get("roof") and b["roof"].get("form") is None:
+        del b["roof"]                                           # the fix made the roof: without it there is none
+    if where == "build" and not b.get("build"):
+        b.pop("build", None)
+    if where == "site" and before.get("made") and not same:
+        del b["site"]
     return b
 
 
-def _state(brief, fixes, before, removed):
-    """The brief with the fixes of `removed` (ids) taken back, last applied first; a field a fix that stays also sets is kept."""
-    live = [before[x["id"]] for x in fixes if x["id"] not in removed]
-    others = {"roof": [b["roof"] for b in live if "roof" in b], "storey": [b["storey"] for b in live if "storey" in b],
-              "extra": [b for b in live if "extra" in b]}
-    for x in reversed(fixes):
-        if x["id"] in removed:
-            brief = _without(brief, x["id"], before[x["id"]], others)
+def _state(brief, before, removed):
+    """The brief with the fixes of `removed` (keys) taken back, last applied first. `before`: every applied fix of both files,
+    in the order the check applied them (check.json keeps it)."""
+    order = list(before)
+    for i in range(len(order) - 1, -1, -1):
+        if order[i] in removed:
+            brief = _without(brief, before[order[i]], [before[k] for k in order[i + 1:] if k not in removed])
     return brief
 
 
-def gate(check_dir, ingest_dir, read_dir) -> dict:
-    """Backward elimination: every fix not kept by the judges is measured against the model with the fixes still in; if some are
-    dropped, only the one that loses most goes, and the rest are measured again without it, until none is dropped. A fix's verdict
-    is the one of the last round it was measured in."""
+def gate(check_dir, ingest_dir, read_dir, which="structure") -> dict:
+    """Backward elimination over the fixes of one file (FILES: read/structure.json or read/section_fixes.json): every fix not
+    kept by the judges is measured against the model with the fixes still in; if some are dropped, only the one that loses
+    most goes, and the rest are measured again without it, until none is dropped. A fix's verdict is the one of the last
+    round it was measured in. The model is measured on the elevations and the sections (`Sides`)."""
     from wenart2.build import recipe          # looked up per call
+    name, prefix, out_name = FILES[which]
     brief, check = _load(Path(check_dir) / "brief.json"), _load(Path(check_dir) / "check.json")
     read = Path(read_dir)
-    f = read / "structure.json"
+    f = read / name
     data = _load(f) if f.is_file() else {"fixes": []}
     before = check.get("structure") or {}
-    fixes = [x for x in data.get("fixes", []) if x.get("id") in before and not x.get("dropped")]
+    keyed = [(prefix + str(x.get("id")), x) for x in data.get("fixes", []) if prefix + str(x.get("id")) in before and not x.get("dropped")]
     sides = Sides(brief, check, ingest_dir)
-    res = {x["id"]: {"verdict": "kept", "why": "by the judges"} for x in fixes if x.get("judged") == "kept"}   # two blind judges: their word stands over the outline measure
+    res = {}
+    for _, x in keyed:
+        if x.get("judged") == "kept":              # two blind judges: their word stands over the outline measure
+            res[x["id"]] = {"verdict": "kept", "why": "by the judges"}
+        elif x.get("what") in UNMEASURED:
+            res[x["id"]] = {"verdict": "unmeasured", "why": "the build does not use it yet"}
     removed = set()
     while True:
-        todo = [x["id"] for x in fixes if x.get("judged") != "kept" and x["id"] not in removed]
+        todo = [(k, x) for k, x in keyed if x.get("judged") != "kept" and x.get("what") not in UNMEASURED and k not in removed]
         if not todo:
             break
-        with_all = sides.scores(recipe.build(_state(brief, fixes, before, removed)))
+        with_all = sides.scores(recipe.build(_state(brief, before, removed)))
         worst = None
-        for fid in todo:
-            res[fid] = row = compare(with_all, sides.scores(recipe.build(_state(brief, fixes, before, removed | {fid}))))
+        for key, x in todo:
+            res[x["id"]] = row = compare(with_all, sides.scores(recipe.build(_state(brief, before, removed | {key}))))
             if row["verdict"] == "dropped" and (worst is None or row["iou_without"] - row["iou_with"] > worst[0]):
-                worst = (row["iou_without"] - row["iou_with"], fid)
+                worst = (row["iou_without"] - row["iou_with"], key)
         if worst is None:
             break
         removed.add(worst[1])
-    for x in fixes:
+    for _, x in keyed:
         row = res[x["id"]]
-        print(f"{x['id']} ({x.get('what')}): {row['verdict']}"
-              + (f", iou {row['iou_with']} with, {row['iou_without']} without" if "iou_with" in row else "")
+        print(f"{x['id']} ({x.get('what')}): {row['verdict']}" + measured(row)
               + (f" ({row['why']})" if row.get("why") and row["verdict"] != "dropped" else ""))
     for it in data.get("fixes", []):
         r = res.get(it.get("id"))
@@ -131,7 +165,7 @@ def gate(check_dir, ingest_dir, read_dir) -> dict:
             it["dropped"], it["dropped_why"] = True, r["why"]
     if f.is_file():
         f.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-    out = {"gate_min": GATE_MIN, "fixes": res}
+    out = {"gate_min": GATE_MIN, "fixes": {x["id"]: res[x["id"]] for _, x in keyed}}
     read.mkdir(parents=True, exist_ok=True)
-    (read / "structure_gate.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    (read / out_name).write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     return out

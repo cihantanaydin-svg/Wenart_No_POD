@@ -12,6 +12,10 @@ python -m wenart2.inspect structure-job <check dir> <ingest dir> <inspect dir> -
 The inspector's job file for the model's roof and top storey (prompt_structure.md; answer: structure.json).
 python -m wenart2.inspect structure-gate <check dir> <ingest dir> <read dir>
 Keep a roof or storey fix only when the model built with it matches the elevations better; writes structure_gate.json.
+python -m wenart2.inspect sections-job <check dir> <ingest dir> <inspect dir> --out <job.md> [--answer <section_fixes.json>]
+The inspector's job file for the model cut along the sections (prompt_sections.md; answer: read/section_fixes.json, the job's folder's parent).
+python -m wenart2.inspect sections-gate <check dir> <ingest dir> <read dir>
+Keep a fix from the sections only when the model built with it matches the elevations and sections better; writes section_fixes_gate.json.
 python -m wenart2.inspect roof-gate <check dir> <ingest dir> <read dir>
 Keep the roof plan's planes only when the model built with them matches the elevations better; writes roof_gate.json.
 python -m wenart2.inspect pick-job <build dir> <check dir> <ingest dir> --rooms DIR --kind exterior|interior --tag TAG --out <job.md> --answer <pick.json>
@@ -56,6 +60,14 @@ def main(argv=None):
     sg = sub.add_parser("structure-gate", help="drop the roof and storey fixes that do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         sg.add_argument(n)
+    xj = sub.add_parser("sections-job", help="the inspector's job: the model cut along the sections")
+    for n in ("check_dir", "ingest_dir", "inspect_dir"):
+        xj.add_argument(n)
+    xj.add_argument("--out", required=True)
+    xj.add_argument("--answer", help="where the answer goes (default: section_fixes.json beside the job's folder)")
+    xg = sub.add_parser("sections-gate", help="drop the fixes from the sections that do not bring the model closer to the drawing")
+    for n in ("check_dir", "ingest_dir", "read_dir"):
+        xg.add_argument(n)
     rg = sub.add_parser("roof-gate", help="drop the roof plan's planes when they do not bring the model closer to the drawing")
     for n in ("check_dir", "ingest_dir", "read_dir"):
         rg.add_argument(n)
@@ -97,6 +109,19 @@ def main(argv=None):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(structure.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent / "structure.json"), encoding="utf-8")
         print(f"wrote {out.resolve()}")
+        return 0
+    if a.cmd == "sections-job":
+        from pathlib import Path
+        from wenart2.inspect import section_fixes
+        out = Path(a.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        text = section_fixes.job_text(a.check_dir, a.ingest_dir, a.inspect_dir, a.answer or out.parent.parent / "section_fixes.json")
+        out.write_text(text, encoding="utf-8")
+        print(f"wrote {out.resolve()} ({len(text.splitlines())} lines)")
+        return 0
+    if a.cmd == "sections-gate":
+        from wenart2.inspect import section_fixes
+        section_fixes.gate(a.check_dir, a.ingest_dir, a.read_dir)
         return 0
     if a.cmd == "structure-gate":
         from wenart2.inspect import structure

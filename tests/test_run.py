@@ -8,7 +8,7 @@ from PIL import Image
 
 from wenart2 import run
 from wenart2.inspect import pick
-from wenart2.read import furniture, roof, rooms
+from wenart2.read import furniture, roof, rooms, sections
 
 
 def room(rid, side, type="living", flat=None):
@@ -34,8 +34,8 @@ def after(argv, flag):
 class Fake:
     """Stands in for the stage commands: every call is logged in `events` and writes the files the real one would."""
 
-    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False):
-        self.root, self.sides, self.packets, self.roof_plan = Path(root), sides, list(packets), roof_plan
+    def __init__(self, root, sides=False, packets=(1, 0), roof_plan=False, section_sheets=False):
+        self.root, self.sides, self.packets, self.roof_plan, self.section_sheets = Path(root), sides, list(packets), roof_plan, section_sheets
         self.events, self.paint_error, self.fail = [], None, set()
 
     def log(self, *e):
@@ -81,7 +81,10 @@ class Fake:
             put(Path(argv[argv.index("--out") + 1]) / "overlays.json")
         elif argv[0] not in ("apply", "apply-complete"):
             out = Path(argv[argv.index("--out") + 1])
-            put(out / "brief.json", json.dumps(brief(self.sides)))
+            b = brief(self.sides)
+            if (Path(argv[1]) / "sections.json").is_file():                     # the reader's cut lines: the brief has sections
+                b["sections"] = [{"sheet": "K1"}]
+            put(out / "brief.json", json.dumps(b))
             put(out / "check.json")
 
     def m_build(self, argv):
@@ -106,6 +109,10 @@ class Fake:
             put(Path(argv[argv.index("--out") + 1]) / "elevations.json")
         elif argv[0] == "job":
             put(Path(argv[argv.index("--out") + 1]), "extras job, answer: " + (str(Path(argv[argv.index("--answer") + 1]).resolve()) if "--answer" in argv else "?"))
+        elif argv[0] == "sections":
+            put(Path(argv[argv.index("--out") + 1]) / "sections.json")
+        elif argv[0] == "sections-job":
+            put(Path(argv[argv.index("--out") + 1]), "sections job, answer: " + str(Path(argv[argv.index("--answer") + 1]).resolve()))
         elif argv[0] == "structure-job":
             put(Path(argv[argv.index("--out") + 1]), "structure job, answer: " + str(Path(argv[argv.index("--answer") + 1]).resolve()))
         elif argv[0] == "drawn":
@@ -127,6 +134,14 @@ class Fake:
         if not self.roof_plan:
             return None
         job = Path(read) / "jobs" / "roof.md"
+        put(job, "job")
+        return job
+
+    def sections_job(self, brief_path, ingest, read):
+        self.log("sections", str(brief_path))
+        if not self.section_sheets:
+            return None
+        job = Path(read) / "jobs" / "sections.md"
         put(job, "job")
         return job
 
@@ -176,7 +191,7 @@ class Fake:
         if job.name == "roof.md":
             put(read / "roof_planes.json")
             return
-        if job.name in ("extras.md", "structure.md"):
+        if job.name in ("extras.md", "structure.md", "sections.md", "section_fixes.md"):
             put(read / job.name.replace(".md", ".json"))
             return
         if job.name == "furniture.md":
@@ -204,6 +219,7 @@ def make(tmp_path, monkeypatch):
         monkeypatch.setattr(rooms, "write_job", f.write_job)
         monkeypatch.setattr(furniture, "write_job", f.furniture_job)
         monkeypatch.setattr(roof, "write_job", f.roof_job)
+        monkeypatch.setattr(sections, "write_job", f.sections_job)
         monkeypatch.setattr(pick, "write_job", f.pick_job)
         monkeypatch.setattr(pick, "apply", f.pick_apply)
         monkeypatch.setattr(run, "AI", None)
@@ -222,7 +238,7 @@ def pod_up(root):
 
 
 def steps(f):
-    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "roof-gate", "structure-job", "structure-gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
+    return [e[:2] if e[0] in ("check", "inspect", "ingest") and e[1] in ("packets", "apply", "overlay", "apply-complete", "elevations", "job", "gate", "roof-gate", "structure-job", "structure-gate", "sections", "sections-job", "sections-gate", "drawn", "resheet") else e[:1] for e in f.events if e[0] != "AI"]
 
 
 def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
@@ -533,6 +549,47 @@ def test_the_roof_stage_asks_a_reader_for_the_planes_and_gates_them(tmp_path, ma
     put(p.read / "roof_planes.json")
     assert go(tmp_path, "p1", until="roof") == 0
     assert len(f.calls("inspect", "roof-gate")) == 1 and run.Project(tmp_path, "p1").stages["roof"]["state"] == "done"
+
+
+def test_the_section_stages_cut_the_model_then_gate_the_inspectors_fixes(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True, section_sheets=True)
+    readers_only(f, monkeypatch)
+    monkeypatch.setattr(run, "AI", lambda job, role: f.ai(job, role) if Path(job).name not in ("sections.md", "section_fixes.md") else None)
+    p = run.Project(tmp_path, "p1")
+    assert go(tmp_path, "p1", until="sections") == run.EXIT_WAITING
+    assert p.read / "jobs" / "sections.md" == Path(run.Project(tmp_path, "p1").stages["sections"]["waiting_for"][0]["job"])
+    assert not f.calls("inspect", "sections")
+    put(p.read / "sections.json")                                          # the reader's cut lines
+    assert go(tmp_path, "p1", until="sections") == 0
+    assert f.calls("inspect", "sections") and (p.inspect / "sections.json").is_file() and run.PROOF["model"](p)
+    assert go(tmp_path, "p1", until="section_fixes") == run.EXIT_WAITING
+    job = p.read / "jobs" / "section_fixes.md"
+    assert str((p.read / "section_fixes.json").resolve()) in job.read_text() and not f.calls("inspect", "sections-gate")
+    st = run.Project(tmp_path, "p1").stages["section_fixes"]["waiting_for"][0]
+    assert st["role"] == "inspector" and st["outputs"] == [str(p.read / "section_fixes.json")]
+    builds, cuts = len(f.calls("build")), len(f.calls("inspect", "sections"))
+    put(p.read / "section_fixes.json")
+    assert go(tmp_path, "p1", until="section_fixes") == 0
+    assert run.Project(tmp_path, "p1").stages["section_fixes"]["state"] == "done" and len(f.calls("inspect", "sections-gate")) == 1
+    assert len(f.calls("build")) >= builds + 2 and len(f.calls("inspect", "sections")) >= cuts + 2   # cut with the fixes, and again after the gate
+    s = steps(f)
+    assert s.index(("inspect", "sections-gate")) > s.index(("inspect", "structure-gate"))
+    put(p.read / "section_fixes_gate.json")                                 # a gate file newer than the brief: the check is not done
+    later = time.time() + 5
+    import os
+    os.utime(p.read / "section_fixes_gate.json", (later, later))
+    assert not run.PROOF["check"](p)
+
+
+def test_a_set_without_section_sheets_passes_both_section_stages(tmp_path, make, monkeypatch):
+    f = make("p1", sides=True)
+    readers_only(f, monkeypatch)
+    put(tmp_path / "out/p1/read/extras.json")
+    put(tmp_path / "out/p1/read/structure.json")
+    assert go(tmp_path, "p1", until="section_fixes") == 0
+    st = run.Project(tmp_path, "p1").stages
+    assert st["sections"]["note"] == "no section sheet" and "no section in the brief" in st["section_fixes"]["note"]
+    assert not f.calls("inspect", "sections") and not f.calls("inspect", "sections-job")
 
 
 def test_a_set_without_a_roof_plan_passes_the_roof_stage(tmp_path, make, monkeypatch):

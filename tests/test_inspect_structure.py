@@ -71,14 +71,14 @@ def test_gate_honours_judged_and_skips_dropped_and_unapplied_fixes(tmp_path):
 def test_a_field_two_fixes_set_is_not_taken_back_for_one_of_them(tmp_path):
     b = brief_with(3.5, {"form": "gable", "ridge": "x", "top": 5.0})
     before = {"f1": {"roof": {"top": 5.0}}, "f2": {"roof": {"top": 4.0}}}
-    assert structure._without(b, "f1", before["f1"], {"roof": [before["f2"]["roof"]], "storey": []})["roof"]["top"] == 5.0
-    assert structure._without(b, "f1", before["f1"], {"roof": [], "storey": []})["roof"]["top"] == 5.0   # no other: back to its own before
-    assert structure._without(b, "f2", before["f2"], {"roof": [], "storey": []})["roof"]["top"] == 4.0
+    assert structure._without(b, before["f1"], [before["f2"]])["roof"]["top"] == 5.0
+    assert structure._without(b, before["f1"], [])["roof"]["top"] == 5.0   # no other: back to its own before
+    assert structure._without(b, before["f2"], [])["roof"]["top"] == 4.0
 
 
 def test_a_roof_the_fix_made_is_gone_without_it():
     b = brief_with(3.0, {"form": "gable", "top": 5.0})
-    got = structure._without(b, "f1", {"roof": {"form": None, "top": None}}, {"roof": [], "storey": []})
+    got = structure._without(b, {"roof": {"form": None, "top": None}}, [])
     assert "roof" not in got and b["roof"]["form"] == "gable"          # the brief itself is not touched
 
 
@@ -112,13 +112,13 @@ def test_without_puts_an_extras_old_values_back_except_a_field_another_fix_sets(
     b = brief_with(3.0)
     b["extras"] = [{"id": "x1", "kind": "hip", "z0": 2.0, "z1": 3.5}, {"id": "x2", "kind": "hip", "z0": 2.0, "z1": 3.5}]
     f1 = {"extra": "x1", "values": {"kind": "gable", "z1": 3.0}}
-    got = structure._without(b, "f1", f1, {"roof": [], "storey": [], "extra": []})
+    got = structure._without(b, f1, [])
     assert (got["extras"][0]["kind"], got["extras"][0]["z1"], got["extras"][0]["z0"]) == ("gable", 3.0, 2.0)   # `values` are the old ones
     assert b["extras"][0]["kind"] == "hip"                                                                       # the brief itself is not touched
     other = {"extra": "x1", "values": {"z1": 1.0}}
-    got = structure._without(b, "f1", f1, {"roof": [], "storey": [], "extra": [other]})
+    got = structure._without(b, f1, [other])
     assert (got["extras"][0]["kind"], got["extras"][0]["z1"]) == ("gable", 3.5)                                  # z1 is also set by another fix
-    got = structure._without(b, "f1", f1, {"roof": [], "storey": [], "extra": [{"extra": "x2", "values": {"z1": 1.0}}]})
+    got = structure._without(b, f1, [{"extra": "x2", "values": {"z1": 1.0}}])
     assert got["extras"][0]["z1"] == 3.0 and got["extras"][1]["z1"] == 3.5                                       # a fix to another extra does not count
 
 

@@ -1,0 +1,113 @@
+"""The inspector's job file for the model cut along the sections (prompt_sections.md) and the gate for its fixes.
+
+job   <check dir> <ingest dir> <inspect dir> --out <job.md>   the job file; the answer is read/section_fixes.json, which the
+      check applies beside read/structure.json (check/structure.py)
+gate  <check dir> <ingest dir> <read dir>                     the structure gate (inspect/structure.py) over those fixes;
+      writes read/section_fixes_gate.json
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+from wenart2.check.roof import ceiling, plane_levels, run_m
+from wenart2.check.sheetfiles import sheet_files
+from wenart2.inspect import structure
+
+HERE = Path(__file__).resolve().parent
+PROMPT = HERE / "prompt_sections.md"
+GUARD = 1.0                   # m: the build's balcony guard when the brief gives none (recipe._balcony)
+NONE = '{"fixes": [], "unread": ["no section could be laid over the model"]}'
+
+
+def _load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _r(v):
+    return round(v, 2) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def _plane_line(p, roof, ceil, u):
+    """One plane as the brief has it, and where a field is null, what the build makes of it."""
+    low, high, why = plane_levels(p, roof, ceil, u)
+    if why:
+        return f"- {p['id']}: low {_r(p.get('low'))}, high {_r(p.get('high'))}, pitch {_r(p.get('pitch'))} (the build leaves it out: {why})"
+    run = run_m(p, u)
+    pitch = math.degrees(math.atan((high - low) / run)) if run > 0 else None
+    shown = []
+    for k, built in (("low", low), ("high", high), ("pitch", pitch)):
+        v = p.get(k)
+        shown.append(f"{k} {_r(v)}" if v is not None else f"{k} null (the build: {_r(built)})")
+    return f"- {p['id']}: " + ", ".join(shown)
+
+
+def model_now(brief) -> list[str]:
+    from wenart2.build import recipe          # looked up per call
+    roof = brief.get("roof")
+    out = ["## The model now", "", "Storeys (name, level, height, in metres):"]
+    out += [f"- {s['name']}: level {s['level']}, height {s['height']}" for s in brief.get("storeys", [])]
+    out += ["", f"Site: ground level {_r((brief.get('site') or {}).get('ground_level'))}", ""]
+    if not roof:
+        out.append("Roof: none in the brief")
+    elif roof.get("planes"):
+        u, ceil = float(brief["unit_m"]), ceiling(brief)
+        out += [f"Roof: planes read off the roof plan (on storey {roof.get('planes_storey')}; the roof's eaves {roof.get('eaves')}, "
+                f"top {roof.get('top')}, pitch {roof.get('pitch')}). Each plane: id, low, high, pitch (degrees):"]
+        out += [_plane_line(p, roof, ceil, u) for p in roof["planes"]]
+    else:
+        out.append("Roof: one form: " + ", ".join(f"{k} {roof.get(k)}" for k in structure.ROOF_SHOWN))
+    flats = (roof or {}).get("flats") or []
+    if flats:
+        out += ["", "The roof's flat parts (id, kind, level):"] + [f"- {f['id']}: {f['kind']}, {f['level']}" for f in flats]
+    extras = brief.get("extras") or []
+    if extras:
+        out += ["", "Parts added before (extras: id, kind, from level to level, what):"]
+        out += [f"- {x['id']}: {x['kind']}, {_r(x['z0'])} to {_r(x['z1'])}, {x.get('what') or ''}" for x in extras]
+    sill, h = recipe.DEFAULTS["window"]
+    out += ["", "Sizes the build uses everywhere (metres):",
+            f"- slab {recipe.SLAB}, window sill {sill}, window head {round(sill + h, 2)}, door head {recipe.DEFAULTS['door'][1]}, "
+            f"guard {GUARD}, roof_slab {recipe.PLANE_THICK}"]
+    if brief.get("build"):
+        out.append("- fixes before set (the build does not use them yet): " + ", ".join(f"{k} {v}" for k, v in brief["build"].items()))
+    return out
+
+
+def job_text(check_dir, ingest_dir, inspect_dir, answer) -> str:
+    brief = _load(Path(check_dir) / "brief.json")
+    ins = Path(inspect_dir).resolve()
+    f = ins / "sections.json"
+    data = _load(f) if f.is_file() else {"sections": {}, "skipped": []}
+    regions = {s["id"]: s.get("region") for s in brief.get("sheets", [])}
+    blocks = []
+    for sid, r in data.get("sections", {}).items():
+        sil, files = r["silhouette"], sheet_files(ingest_dir, sid, regions.get(sid))
+        lines = [f"### {sid}  ({r.get('name')})", f"- overlay: {ins / (sid + '_overlay.png')}",
+                 f"- difference picture: {ins / (sid + '_diff.png')}" + ("" if sil.get("measure_usable") else f" ({r.get('diff')})")]
+        if files is None:
+            lines.append("- no picture, tiles or texts of this sheet in the ingest folder: say so in `unread`")
+        else:
+            lines += [f"- the sheet's own picture: {files.png.resolve()}", f"- zoom tiles in {files.tiles.resolve()}/ (the ticks on their margins are drawing units)",
+                      f"- texts, dimensions, level marks: {files.json.resolve()}"]
+        worst = max((abs(t["residual_m"]) for t in r.get("ties") or []), default=None)
+        lines += [f"- zero_y: {r['zero_y']}", f"- scale for heights: {r['height_unit_m']} m per sheet unit (along the cut: {r['unit_m']})",
+                  f"- the ties' worst residual: {worst} m",
+                  f"- silhouette: the model covers {sil.get('model_covers_drawing')} of the drawn cut; {sil.get('model_outside_drawing')} of the model is outside it; "
+                  f"highest point: the model {sil.get('model_top_m')} m, the drawing {sil.get('drawing_top_m')} m",
+                  "- levels (storey: the model's floor, the nearest level mark of the sheet, the difference):"]
+        lines += [f"  - {x['storey']}: {x['model_floor_m']}, {x['mark_m']}, {x['diff_m']}" for x in r.get("levels") or []]
+        lines += [f"- note: {n}" for n in r.get("notes") or []]
+        blocks.append("\n".join(lines))
+    skipped = [f"- {k['sheet']} {k.get('name')}: {k['why']}" for k in data.get("skipped") or []]
+    body = "\n\n".join(blocks) if blocks else f"No section could be laid over the model: answer `{NONE}`."
+    if skipped:
+        body += "\n\nSections not laid over the model:\n" + "\n".join(skipped)
+    return (f"# Job sections: the model cut along each section, against the section sheets, project {Path(ingest_dir).resolve().parent.name}\n\n"
+            "Do this one job, then stop. Do not read other files than the ones named here.\n\n"
+            f"## Read first\n1. {PROMPT}\n\n" + "\n".join(model_now(brief)) + f"\n\n## Section sheets\n\n{body}\n\n"
+            f"## Answer\nYour whole answer is one JSON object and nothing else, as the prompt says. The caller saves it as {Path(answer).resolve()}.\n")
+
+
+def gate(check_dir, ingest_dir, read_dir) -> dict:
+    return structure.gate(check_dir, ingest_dir, read_dir, "sections")

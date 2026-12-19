@@ -29,7 +29,7 @@ def run(ingest_dir, read_dir, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     brief, notes = mrg.merge(read_dir)
-    structure, struct_notes = struct.apply(brief, read_dir) if brief else ({}, [])      # the inspector's roof and storey fixes
+    structure, struct_notes = struct.apply(brief, read_dir) if brief else ({}, [])      # the inspector's roof, storey, site and build fixes
     if struct_notes:
         notes["structure"] = struct_notes
     align_notes = aln.align(brief, ingest_dir, (notes.get("dropped") or {}).get("anchor_axes")) if brief else []
@@ -57,7 +57,7 @@ def run(ingest_dir, read_dir, out_dir):
         sec_notes = sec.convert(brief, read_dir)                     # where the section sheets cut the plans
         if sec_notes:
             notes["sections"] = sec_notes
-        fixed, fix_notes = struct.apply_extras(brief, read_dir, roof_report["replaced"])     # the inspector's fixes to those extras
+        fixed, fix_notes = struct.apply_late(brief, read_dir, roof_report["replaced"])     # the inspector's fixes to those extras, planes, flats
         structure.update(fixed)
         if fix_notes:
             notes["structure"] = notes.get("structure", []) + fix_notes
