@@ -39,7 +39,20 @@ What was wrong, and what is built now:
    three storeys with a two-pitch roof on its slope (its ground comes from what the basement plan draws outside its glazed
    living room; the set has no site plan).
 
-<<TABLE>>
+| project | ground round the building | cut walls on a drawn plan line (plans; lowest) | model on its elevations | model cut on its sections | differences the plan look still lists | plan parts in the model | plan readings corrected | facts from the detail sheets |
+|---|---|---|---|---|---|---|---|---|
+| real04 | -3.00 to +0.00 (10 points) | 95% (3; lowest 93%) | no elevations | 99% (1 of 1) | 4 | 2 of 4 | 0 | none |
+| real02 | -3.00 to +0.00 (8 points) | 94% (3; lowest 93%) | no elevations | 99% (1 of 1) | 8 | 10 of 10 | 0 | none |
+| real13 | -1.75 to +0.00 (8 points) | 87% (8; lowest 57%) | 95% (4 of 4) | 90% (4 of 4) | 15 | 20 of 22 | 0 | door_head, eaves, head, parapet, roof_slab, sill, slab, stair |
+| real17 | -1.04 to +0.54 (7 points) | 95% (5; lowest 88%) | 97% (3 of 3) | 98% (2 of 2) | 14 | 4 of 4 | 12 | chimney, door_head, eaves, guard, head, roof_slab, slab, stair |
+| real26 | -0.65 to +0.05 (7 points) | 95% (6; lowest 92%) | 96% (2 of 2) | 92% (2 of 2) | 12 | 2 of 4 | 0 | door_head, stair |
+| real10 | flat at -0.50 | 96% (4; lowest 95%) | 90% (2 of 4) | 95% (2 of 2) | 11 | 6 of 7 | 2 | none |
+| real15 | +0.00 to +0.35 (12 points) | 96% (2; lowest 95%) | 92% (4 of 4) | 92% (4 of 4) | 8 | 2 of 2 | 0 | door_head, eaves, garden_wall, guard, head, pool, roof_slab, sill, slab, stair |
+| real07 | -0.50 to +0.00 (16 points) | 95% (2; lowest 93%) | 87% (4 of 4) | 88% (2 of 2) | 8 | 4 of 4 | 0 | eaves, garden_wall, plinth, roof_slab, slab, stair, surround |
+| real06 | flat at +0.00 | 98% (2; lowest 96%) | 94% (4 of 4) | 93% (2 of 2) | 11 | 22 of 22 | 0 | none |
+| real19 | no levels drawn: flat | 93% (4; lowest 80%) | no elevations | no sections | 0 | 0 of 0 | 0 | none |
+
+Reading the table: the plan column is the share of the model's cut walls that lie on a drawn plan line (the lowest sheets are basements whose unnamed spaces the build fills, real13, and real19's wrongly stacked block). "Plan parts in the model" are the parts the gate kept, out of those the inspector wrote. Against Step 8, real13's section match went from 92 % to 90 %: its ground now follows the site plan's levels where the sections draw the south yard a little higher, and a part only an elevation suggested is out; real26's went from 87 % to 92 % and real07's elevations from 85 % to 87 %. Two of real04's attic columns were taken out by hand: their tops could not be read off the plan and they stood through the roof.
 
 The plan looks still list differences that are not built yet: see "open" below. The numbers are in `SCOREBOARD.md`.
 
