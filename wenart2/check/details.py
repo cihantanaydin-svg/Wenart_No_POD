@@ -45,6 +45,9 @@ def _fact(k, x, notes):
     return {**out, "ev": _ev(x.get("ev"), None), "conf": _conf(x.get("conf")), "by": "model"}
 
 
+WRITTEN = 0.6    # a fact at least this sure counts as written on the sheet
+
+
 def convert(brief, read_dir) -> list[str]:
     """brief["details"] from read_dir/details.json, and the build's sizes it fills. -> notes. No file: []."""
     f = Path(read_dir) / "details.json"
@@ -79,7 +82,8 @@ def convert(brief, read_dir) -> list[str]:
         brief.setdefault("build", {})[key] = v
         notes.append(f"build {key} = {v} from the details ({kind})")
     v, roof = (kept.get("eaves") or {}).get("overhang"), brief.get("roof")
-    if v is not None and isinstance(roof, dict) and roof.get("overhang") is None:
+    sure = (kept.get("eaves") or {}).get("conf", 0.0) >= WRITTEN       # a size the detail writes beats the first reader's estimate;
+    if v is not None and isinstance(roof, dict) and (roof.get("overhang") is None or sure):   # an inspector's typed fix, applied later, still wins
         if 0 < v < BUILD_MAX:
             roof["overhang"] = v
             notes.append(f"roof overhang = {v} from the details (eaves)")
