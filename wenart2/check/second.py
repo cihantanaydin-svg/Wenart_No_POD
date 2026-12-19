@@ -18,6 +18,9 @@
         entry `{"index": n, "delete": true}` or `{"id": "...", "delete": true}` is removed. Indices mean the openings
         the packet showed (matched by storey, kind, x, width; one no longer there is skipped with a note): replacements first, then deletions from the highest index down, then additions at the end.
         An answer file already applied (same bytes, noted in second_look.json) is skipped, so a second run changes nothing.
+        After a planfix (`<read dir>/planfix_<sheet>.json` lists the items it changed; an outline change concerns the storey
+        outline only) an answer older than that file is applied only to an item the planfix did not change, and its verdict
+        no longer settles a changed item: a mismatch there is a new packet (compare.second_look_log).
 """
 import argparse
 import hashlib
@@ -430,6 +433,7 @@ def _apply_one(read_dir, packet, a):
 def apply(read_dir, answers_dir, packets_dir=None):
     read, ans, pdir = Path(read_dir), Path(answers_dir), Path(packets_dir or answers_dir)
     log = _load(read / "second_look.json", [])
+    changed = cmp.planfix_changed(read)
     results = []
     for f in sorted(ans.glob("*.answer.json")):
         a = _load(f)
@@ -437,15 +441,20 @@ def apply(read_dir, answers_dir, packets_dir=None):
         if pk is None or a.get("verdict") not in VERDICTS:
             results.append({"id": a.get("id") if isinstance(a, dict) else f.name, "verdict": None, "note": "no packet or unknown verdict; skipped"})
             continue
+        t = pk["targets"][0]
+        key = [{"rooms": "room", "openings": "opening"}.get(t["part"], t["part"]), t["storey"], t.get("id") or t.get("side") or ""]
+        fixed = cmp.changed_at(changed, key)
+        if fixed is not None and f.stat().st_mtime_ns < fixed:                # the planfix corrected this item after the answer
+            results.append({"id": a["id"], "verdict": a["verdict"], "note": "the planfix changed this item after this answer; not applied"})
+            continue
         digest = hashlib.sha1(f.read_bytes()).hexdigest()[:12]
         if any(x.get("id") == a["id"] and x.get("answer") == digest for x in log):      # this very answer was applied before
             results.append({"id": a["id"], "verdict": a["verdict"], "note": None, "already": True})
             continue
         note = _apply_one(read, pk, a) if a["verdict"] == "corrected" else None
-        t = pk["targets"][0]
-        key = [{"rooms": "room", "openings": "opening"}.get(t["part"], t["part"]), t["storey"], t.get("id") or t.get("side") or ""]
         if note != NO_ITEM:                                  # an answer that was applied, with notes or not, is logged: it is not applied twice
-            log.append({"id": a["id"], "key": key, "verdict": a["verdict"], "reason": a.get("reason"), "answer": digest, **({"note": note} if note else {})})
+            log.append({"id": a["id"], "key": key, "verdict": a["verdict"], "reason": a.get("reason"), "answer": digest,
+                        "at": f.stat().st_mtime_ns, **({"note": note} if note else {})})
         results.append({"id": a["id"], "verdict": a["verdict"], "note": note})
     _dump(read / "second_look.json", log)
     return results

@@ -1,6 +1,7 @@
 """Job files: one self-contained instruction file per reader run, so a run needs one line: "do the job in <file>".
 
-A reader sheet that is no ingest sheet gets its own files first (`wenart2.ingest.resheet`). Written into <read dir>/jobs/ as far as the inputs exist: 01_set.md always; with set.json one plan_<sheet>.md per
+A reader sheet that is no ingest sheet gets its own files first (`wenart2.ingest.resheet`). Written into <read dir>/jobs/ as far as the inputs exist: 01_set.md always (for one building of
+the set when a building file is given); with set.json one plan_<sheet>.md per
 plan sheet that draws a storey and vertical.md; with a packets folder one second_<sheet>.md per sheet of
 packets.json; with an overlays folder (`wenart2.check overlay`) one complete_<sheet>.md per overlay. jobs/jobs.json lists every job with its output files (status and lint read it).
 """
@@ -140,7 +141,16 @@ def _strays(ingest: Path) -> str:
             + "\n")
 
 
-def set_job(read: Path, ingest: Path, sh: Sheets) -> tuple[str, list[Path]]:
+def _building(b: dict | None) -> str:
+    """The section of a set job that reads one building of a set that draws several (wenart2/run.py makes such projects)."""
+    if not b:
+        return ""
+    where = ", ".join(s if isinstance(s, str) else _rng(s) for s in b.get("sheets") or [])
+    return (f"## One building\nThis job reads one building of the set: {b['name']}, drawn on sheets {where}. The other buildings of "
+            "the set are read as their own projects: do not list `buildings` again.\n\n")
+
+
+def set_job(read: Path, ingest: Path, sh: Sheets, building: dict | None = None) -> tuple[str, list[Path]]:
     out = read / "set.json"
     rows = "\n".join(f"- {s['id']}: {sh.dir / (s['id'] + '.png')}  region {_rng(s['region'])}; tiles {sh.dir / (s['id'] + '_tiles')}/; "
                      f"texts {sh.dir / (s['id'] + '.json')}" for s in sh.index["sheets"])
@@ -148,10 +158,10 @@ def set_job(read: Path, ingest: Path, sh: Sheets) -> tuple[str, list[Path]]:
             f"- overview of all of model space with the sheet boxes and ids: {ingest / 'overview.png'}\n"
             f"- index (per sheet: region, largest texts, layers): {ingest / 'index.json'}\n"
             f"- every sheet image (open each at least once; the tiles are for the sheets you need to read closely):\n{rows}\n\n"
-            + _strays(ingest) +
+            + _strays(ingest) + _building(building) +
             "## Facts\n- `unit_m` is not known yet: find it as the pass says.\n"
             "- The set may draw several plans or details in one ingest sheet; give each its own id, role and region.\n")
-    done = [f"{out} is valid JSON with only the keys the pass lists (project, unit_m, sheets, storeys, anchor_axes, site, unread).",
+    done = [f"{out} is valid JSON with only the keys the pass lists (project, unit_m, sheets, storeys, anchor_axes, site, buildings, unread).",
             "every sheet image above is in `sheets` (or covered by a part with its own id and region).",
             "`unit_m` is a number; `storeys` run bottom to top; every sheet, storey and site item has ev, conf and by.",
             "`anchor_axes` is there, or `unread` says why not."]
@@ -275,7 +285,8 @@ def complete_job(row: dict, overlays: Path, setj: dict | None, sh: Sheets, read:
 
 # ---------------------------------------------------------------- the command
 
-def write_jobs(ingest, read, packets=None, notes=None, overlays=None) -> list[dict]:
+def write_jobs(ingest, read, packets=None, notes=None, overlays=None, building=None) -> list[dict]:
+    """`building`: a JSON file {"name", "sheets", "why"}: the one building of the set this project reads."""
     ingest, read = Path(ingest).resolve(), Path(read).resolve()
     notes = Path(notes).resolve() if notes else None
     jdir = read / "jobs"
@@ -294,7 +305,7 @@ def write_jobs(ingest, read, packets=None, notes=None, overlays=None) -> list[di
         (jdir / f"{name}.md").write_text(text, encoding="utf-8")
         made.append({"job": name, "pass": kind, "file": str(jdir / f"{name}.md"), "outputs": [str(o) for o in outs]})
 
-    put("01_set", "set", set_job(read, ingest, sh))
+    put("01_set", "set", set_job(read, ingest, sh, _load(building) if building else None))
     setj = None
     if (read / "set.json").is_file():
         setj = _load(read / "set.json")

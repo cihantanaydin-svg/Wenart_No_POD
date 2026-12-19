@@ -150,6 +150,46 @@ def test_command_line(tmp_path, capsys):
     assert check_main.main(["apply", str(tmp_path / "read"), str(tmp_path / "pk")]) == 0
 
 
+def test_after_a_planfix_an_old_answer_counts_only_for_an_item_the_planfix_did_not_change(tmp_path):
+    import os
+    import time
+    setup(tmp_path)
+    t0, _ = check(tmp_path)
+    second.packets(tmp_path / "ingest", tmp_path / "check", tmp_path / "pk")
+    pk, read = tmp_path / "pk", tmp_path / "read"
+    o1 = json.loads((pk / "s01_opening_ZEMIN-KAT_o1.json").read_text())
+    answer(pk, o1["id"], "corrected", {**o1["item"], "tag": "90/210"})
+    answer(pk, "s01_room_ZEMIN-KAT_r1", "kept", reason="the chain is right")
+    answer(pk, "s01_room_ZEMIN-KAT_r2", "kept", reason="the area text is round")
+    old = time.time() - 100
+    for f in pk.glob("*.answer.json"):
+        os.utime(f, (old, old))
+    second.apply(read, pk)
+    t1, _ = check(tmp_path)
+    assert t1["kept_by_reader"] == 2 and t1["open_mismatches"] == 0
+    # the planfix corrects o1 (and names r1); the room r2 it did not change
+    plan = json.loads((read / "plan_s01.json").read_text())
+    plan["openings"][0]["tag"] = "100/210"
+    (read / "plan_s01.json").write_text(json.dumps(plan))
+    (read / "planfix_s01.json").write_text(json.dumps({"sheet": "s01", "changed": [{"what": "opening", "id": "o1", "why": "x"},
+                                                                                   {"what": "room", "id": "r1", "why": "y"},
+                                                                                   {"what": "outline", "id": None, "why": "z"}], "kept": []}))
+    os.utime(read / "planfix_s01.json", (old + 50, old + 50))
+    res = {r["id"]: r for r in second.apply(read, pk)}                      # the old answers again: none undoes the planfix
+    assert "planfix changed this item" in res[o1["id"]]["note"] and "planfix" in res["s01_room_ZEMIN-KAT_r1"]["note"]
+    assert res["s01_room_ZEMIN-KAT_r2"].get("already")
+    assert json.loads((read / "plan_s01.json").read_text())["openings"][0]["tag"] == "100/210"
+    t2, c = check(tmp_path)
+    assert [(s["room"], s["verdict"]) for s in c["settled"]] == [("r2", "kept")]         # r1's old verdict no longer settles it
+    s = second.packets(tmp_path / "ingest", tmp_path / "check", tmp_path / "pk2")
+    ids = {p["id"] for p in s["packets"]["s01"]}
+    assert "s01_room_ZEMIN-KAT_r1" in ids and "s01_room_ZEMIN-KAT_r2" not in ids          # a new packet for the changed item
+    answer(tmp_path / "pk2", "s01_room_ZEMIN-KAT_r1", "kept", reason="still right")      # a new answer, after the planfix, counts
+    assert second.apply(read, tmp_path / "pk2")[0]["note"] is None
+    _, c = check(tmp_path)
+    assert sorted(s["room"] for s in c["settled"]) == ["r1", "r2"]
+
+
 # ---------------------------------------------------------------- add and delete in a facade answer
 
 def facade_dirs(tmp):

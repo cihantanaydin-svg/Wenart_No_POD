@@ -307,6 +307,7 @@ def test_the_stages_run_in_order_with_an_ai(tmp_path, make, monkeypatch):
     assert all(p.stages[s]["state"] == "done" for s in run.STAGES)
     n = len(f.events)
     assert go(tmp_path, "p1") == 0 and len(f.events) == n                     # run again: nothing to do, nothing called
+    assert not list((tmp_path / "out").glob("p1+*"))                          # one building: no sibling
 
 
 def test_stops_at_the_first_ai_stage_and_goes_on_when_the_answer_is_there(tmp_path, make, capsys):
@@ -772,6 +773,9 @@ def test_a_reading_fault_outside_goes_to_the_reader_then_the_run_goes_again_from
     q = run.Project(tmp_path, "p1")
     assert q.stages["plans"]["state"] == "done" and "S1" in q.stages["plans"]["note"] and q.marks["planfix_look"]
     assert all(q.stages[x]["state"] == "done" for x in run.STAGES[run.STAGES.index("check"):run.STAGES.index("plans") + 1] if x in q.stages)
+    rounds = [e[e.index("--out") + 1] for e in f.events if e[:2] == ("check", "packets")]      # the second look asks again in new rounds
+    assert rounds == [str(p.second / "planfix1" / f"r{k}") for k in (1, 2)] and q.marks["planfixes"] == 1
+    assert ("check", "apply", str(p.read), str(p.second / "planfix1" / "r1")) in f.events
     assert json.loads((p.dir / "run.json").read_text())["marks"]["planfix_look"] == (p.read / "plan_look.json").stat().st_mtime_ns
     n = len(f.events)
     assert go(tmp_path, "p1", until="plans") == 0 and len(f.events) == n                       # run again: nothing to do
@@ -817,3 +821,42 @@ def test_the_client_notes_go_to_the_look_and_the_planfix_jobs(tmp_path, make, mo
     job = f.calls("inspect", "plans-job")[0]
     assert job[job.index("--notes") + 1] == str(notes)
     assert f.kinds("planfix-jobs")[0][1] == str(notes)
+
+
+# ---------------------------------------------------------------- a set with more than one building
+
+def test_a_set_with_another_building_makes_a_sibling_that_runs_the_same_stages(tmp_path, make, monkeypatch, capsys):
+    f = make("p1")
+    put(tmp_path / "golden/p1/client_notes.md", "two blocks on two parcels")
+    assert go(tmp_path, "p1") == run.EXIT_WAITING and not (tmp_path / "out/p1+2").exists()     # no set reading yet: no sibling
+    p = run.Project(tmp_path, "p1")
+    derived = {"id": "s03a", "files": {"png": "s03a.png", "json": "s03a.json", "segments": "s03a.segments.npz", "tiles": "s03a_tiles"}}
+    put(p.ingest / "index.json", json.dumps({"sheets": [{"id": "s03"}], "derived": [derived]}))
+    for n in ("s03.png", "s03a.png", "s03_tiles/r0c0.png"):
+        put(p.ingest / n, "x")
+    put(p.read / "set.json", json.dumps({"buildings": [{"name": "B BLOK", "sheets": ["s03"], "why": "its own outline"}]}))
+    capsys.readouterr()
+    f.events.clear()
+    assert go(tmp_path, "p1") == run.EXIT_WAITING
+    out = capsys.readouterr().out.splitlines()
+    s = run.Project(tmp_path, "p1+2")
+    assert f"reader {s.read / 'jobs' / '01_set.md'}" in out and "p1+2: waiting at read_set" in out and "p1: waiting at read_sheets" in out
+    assert (s.ingest / "s03.png").is_symlink() and (s.ingest / "s03.png").resolve() == (p.ingest / "s03.png").resolve()
+    assert (s.ingest / "s03_tiles").resolve() == (p.ingest / "s03_tiles").resolve() and not (s.ingest / "s03a.png").exists()
+    assert json.loads((s.ingest / "index.json").read_text()) == {"sheets": [{"id": "s03"}]}          # the sibling's own derived sheets
+    assert json.loads(s.building.read_text()) == {"of": "p1", "name": "B BLOK", "sheets": ["s03"], "why": "its own outline"}
+    job = next(e for e in f.calls("read") if e[3] == str(s.read))
+    assert after(job, "--building")[0] == str(s.building) and after(job, "--notes")[0] == str(tmp_path / "golden/p1/client_notes.md")
+    assert not [e for e in f.calls("ingest") if str(s.ingest) in e]                          # never a second ingest
+    put(s.read / "set.json", json.dumps({"buildings": [{"name": "A BLOK", "sheets": ["s01"]}]}))   # a sibling's own list is ignored
+    monkeypatch.setattr(run, "AI", f.ai)
+    pod_up(tmp_path)
+    assert go(tmp_path, "p1") == 0
+    assert not (tmp_path / "out/p1+3").exists() and not (tmp_path / "out/p1+2+2").exists()
+    assert all(run.is_done(run.Project(tmp_path, n), x) for n in ("p1", "p1+2") for x in run.STAGES)
+    assert len(f.calls("paint")) == 4 and run.Project(tmp_path, "p1+2").stages["views"]["state"] == "done"
+    assert (tmp_path / "results/run/p1+2/p1+2.blend").is_file() and (tmp_path / "results/run/p1+2/p1+2_exterior.png").is_file()
+    capsys.readouterr()
+    assert run.main(["status", "p1", "--root", str(tmp_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [ln.split()[0] for ln in lines] == ["p1"] * len(run.STAGES) + ["p1+2"] * len(run.STAGES)
