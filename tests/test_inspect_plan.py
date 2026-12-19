@@ -310,3 +310,14 @@ def test_the_planfix_prompt_keeps_its_may_and_must_not_lists():
     for words in ("What you may change", "What you must not change", "a step in the", "levels and heights", "above the cut plane",
                   "copy every item you do not change exactly as it stands", '"changed"', '"kept"', "railing"):
         assert words in text, words
+
+
+def test_what_is_open_to_the_sky_is_tinted(house):
+    brief, model, prisms = house
+    st = brief["storeys"][-1]                                              # the top storey: rooms under the roof, a balcony outside
+    fr = pl.frame_of(brief, st, prisms, pl.PlanMap(brief, st, model.origin))
+    v = pl.top_view(prisms, st["level"] + pl.CUT_M, fr)
+    cls = np.array(pl.CLASSES)
+    inside = v["sky"] & (cls[np.clip(v["cls"], 0, None)] == "floor")
+    assert not inside.any()                                                # the roof lies over every room's floor
+    assert v["sky"].any()                                                  # the balcony (or the lower roof) outside is open

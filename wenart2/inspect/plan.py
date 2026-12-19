@@ -42,6 +42,7 @@ BELOW = {"wall": (232, 232, 232), "ceiling": (232, 232, 232), "floor": (212, 212
          "door": (215, 190, 150), "roof": (240, 150, 150), "ground": (205, 230, 200)}
 DARK_WHEN_CUT = {"wall", "ceiling", "floor", "balcony", "roof"}    # other classes keep their colour in the cut
 LEFT_OUT = {"furniture"}
+SKY = (255, 225, 60)     # a floor, terrace or roof below the cut with nothing of the building over it is tinted this yellow
 OFF_CUT = (40, 90, 220)  # an opening of the storey that the cut plane misses (a high sill, a window on a landing), drawn where it stands
 PROMPT = Path(__file__).resolve().parent / "prompt_plans.md"
 READ_PROMPTS = [Path(__file__).resolve().parents[1] / "read" / f"prompt_{n}.md" for n in ("common", "plan", "planfix")]
@@ -165,6 +166,7 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
     top = np.full((H, W), -np.inf, np.float32)
     idx = np.full((H, W), -1, np.int32)
     cutf = np.zeros((H, W), bool)
+    above = np.zeros((H, W), bool)
     for k, p in enumerate(prisms):
         if p["cls"] in LEFT_OUT or p["cls"] not in BELOW or p["z0"] >= cut - EPS:
             continue
@@ -178,6 +180,15 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
         top[j0:j1, i0:i1][upd] = np.broadcast_to(t, upd.shape)[upd]
         idx[j0:j1, i0:i1][upd] = k
         cutf[j0:j1, i0:i1][upd] = (np.broadcast_to(zhi, upd.shape) >= cut - EPS)[upd] & (p["cls"] != "ground")
+        if p["cls"] != "ground":                                    # something of the building stands over this pixel, above the cut
+            above[j0:j1, i0:i1] |= mask & (np.broadcast_to(zhi, mask.shape) > cut + EPS)
+    for p in prisms:                                                # and what lies wholly above the cut (the floors and the roof over it)
+        if p["cls"] in LEFT_OUT or p["cls"] not in BELOW or p["cls"] == "ground" or p["z0"] < cut - EPS:
+            continue
+        s = _spans(p, fr)
+        if s is not None:
+            (i0, j0, i1, j1), mask = s[0], s[1]
+            above[j0:j1, i0:i1] |= mask
     have = idx >= 0
     cls_of = np.array([CLASSES.index(p["cls"]) if p["cls"] in CLASSES else -1 for p in prisms] + [-1])
     st = {}
@@ -189,6 +200,8 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
         rgb[cls == ci] = BELOW[name]
         if name in DARK_WHEN_CUT:
             rgb[(cls == ci) & cutf] = CUT_DARK
+    sky = have & ~cutf & ~above & np.isin(cls, [CLASSES.index(c) for c in ("floor", "balcony", "roof", "stair")])
+    rgb[sky] = (rgb[sky].astype(np.float32) * 0.6 + np.array(SKY, np.float32) * 0.4).astype(np.uint8)   # open to the sky: nothing built over it
     off = _off_cut(prisms, cut, fr, storey) if storey is not None else np.zeros((H, W), bool)
     rgb[off] = OFF_CUT
     edges = np.zeros((H, W), bool)
@@ -197,7 +210,7 @@ def top_view(prisms, cut, fr: el.Frame, storey=None):
         ta, tb = top[: H - dy, : W - dx], top[dy:, dx:]
         jump = have[: H - dy, : W - dx] & have[dy:, dx:] & (np.abs(np.nan_to_num(ta, neginf=0) - np.nan_to_num(tb, neginf=0)) > el.JUMP_M)
         edges[: H - dy, : W - dx] |= (a != b) | jump
-    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges, "off": off}
+    return {"idx": idx, "cut": cutf, "top": top, "cls": cls, "key": key, "rgb": rgb, "edges": edges, "off": off, "sky": sky}
 
 
 # ---------------------------------------------------------------- the numbers
