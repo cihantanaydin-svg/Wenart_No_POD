@@ -239,18 +239,21 @@ def s_extras(p: Project) -> None:
 def s_furniture(p: Project) -> None:
     from wenart2.read import furniture
     chosen = rooms.choose_rooms(p.brief())
+    listed = p.read / "furniture_candidates.json"
+    before = listed.read_text(encoding="utf-8") if listed.is_file() else None
     job = furniture.write_job(p.brief_file, p.ingest, p.read, p.dir / "rooms", chosen) if chosen else None
     if job is None:
         p.rec("furniture")["note"] = "the plan draws nothing inside the chosen rooms"
         return
     answer = p.read / "furniture.json"
-    wanted = set(json.loads((p.read / "furniture_candidates.json").read_text(encoding="utf-8")).get("rooms") or {})
+    after = listed.read_text(encoding="utf-8")
+    wanted = set(json.loads(after).get("rooms") or {})
     try:
         have = set(json.loads(answer.read_text(encoding="utf-8")).get("rooms") or {}) if answer.is_file() else set()
     except ValueError:
         have = set()
-    if answer.is_file() and not wanted <= have:                  # an answer about other rooms: the reader marks them all again
-        answer.replace(answer.with_name("furniture.json.old"))
+    if answer.is_file() and (not wanted <= have or (before is not None and before != after)):
+        answer.replace(answer.with_name("furniture.json.old"))   # other rooms, or other numbers on the cards: the reader marks them again
     need([(job, [answer], "reader")])
     run_check(p)                                                 # the check puts the reader's kinds on the drawn pieces: brief["furniture"]
     build_model(p)

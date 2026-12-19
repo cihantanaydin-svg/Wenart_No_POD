@@ -181,7 +181,18 @@ def candidates(brief: dict, ingest_dir, storey_name: str, room_id: str) -> list[
             found.append((idx, corners, size, h, block))
     length = np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1]) * unit
     in_room = contains_xy(inner, mid[:, 0], mid[:, 1]) if not inner.is_empty else np.zeros(len(seg), bool)
-    loose = np.flatnonzero((count[ent] < MIN_SEGS) & in_room & (length <= LONG_M[1]))   # no axis or grid line joins pieces
+    # Loose lines: what no piece above took. A sofa drawn as plain lines with corner arcs is such a set: the arcs are
+    # small entities of their own, and without them its lines do not touch. Entities larger than a piece stay out.
+    taken = np.zeros(len(seg), bool)
+    for idx, *_ in found:
+        taken[idx] = True
+    lo = np.full((n_ent, 2), np.inf)
+    hi = np.full((n_ent, 2), -np.inf)
+    for col in (slice(0, 2), slice(2, 4)):
+        np.minimum.at(lo, ent, seg[:, col])
+        np.maximum.at(hi, ent, seg[:, col])
+    small = ((hi - lo).max(axis=1) * unit <= LONG_M[1])[ent]
+    loose = np.flatnonzero(~taken & small & in_room & (length <= LONG_M[1]))            # no axis or grid line joins pieces
     loose = loose[~_long_runs(seg[loose], unit)]                                        # nor one drawn in short pieces
     for g in _groups(seg[loose], TOUCH_M / unit):
         if len(g) >= MIN_SEGS:
