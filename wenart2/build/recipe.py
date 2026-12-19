@@ -34,6 +34,8 @@ CUT_HALF_DEPTH = 0.25   # an opening cuts this far each side of the wall's centr
 FRAME_W, FRAME_HALF_DEPTH, GLASS_HALF_DEPTH, LEAF_HALF_DEPTH = 0.05, 0.07, 0.01, 0.025
 DEFAULTS = {"door": (0.0, 2.10), "window": (0.90, 1.40), "glazed_door": (0.0, 2.20)}  # (sill, height)
 STEP_RISE = 0.18
+STAIR_WAIST = 0.15   # an inside stair's flights and landings are slabs this thick under their steps; open below
+STAIR_WELL = 0.10    # the gap between the two flights of a u stair
 BARREL_SEGMENTS = 8
 END_OVERHANG = 0.40   # gable, shed and barrel roofs: most they project past the walls at the ridge ends (`roof.end_overhang` replaces it)
 ROOF_REACH = 0.60     # the roof stays inside the storey below the top storey grown by this
@@ -260,11 +262,11 @@ def _build(brief: dict) -> Model:
         carry = [c for c in carry + cuts if c["span"] and c["z1"] > zt + 1e-6]
         for k, st in enumerate(p.get("stairs") or []):
             if _partial(st):
-                _stair(out, ring(st["outline"], s), st.get("up"), st["base"], st["top"] - st["base"], name, k, closed=True)
+                _stair(out, ring(st["outline"], s), st, st["base"], st["top"] - st["base"], name, k, m.notes, closed=True)
             elif nxt is None:   # the top storey's plan draws where the flight from below arrives: a flight up from here would stand through the roof
                 m.notes.append(f"stair with no storey above, not built: {name}:stair{k}")
             else:
-                _stair(out, ring(st["outline"], s), st.get("up"), level, nxt - level, name, k)
+                _stair(out, ring(st["outline"], s), st, level, nxt - level, name, k, m.notes)
         balconies = [ring(b["outline"], s) for b in p.get("balconies") or []]
         for k, b in enumerate(p.get("balconies") or []):
             on = gnd.at(*balconies[k].representative_point().coords[0]) if not balconies[k].is_empty else gl
@@ -787,26 +789,79 @@ def _partial(st):
     return st.get("base") is not None and st.get("top") is not None and st["top"] > st["base"]
 
 
-def _stair(out, poly, up, level, rise_total, storey, k, closed=False):
-    """Solid steps from `level` up by `rise_total`. A whole-storey stair stops one step short (the floor above is its
-    last step); with `closed` the last step reaches `level + rise_total`."""
+def _stair(out, poly, st, level, rise_total, storey, k, notes, closed=False):
+    """Steps from `level` up by `rise_total` in the stair's box (its outline turned so that `up` runs along x).
+    Outside steps (`closed`) are one straight solid run whose last step reaches `level + rise_total`. A whole-storey
+    stair stops one step short (the floor above is its last step) and is built by its `form` as slabs STAIR_WAIST
+    thick, open below: `straight` one flight; `u` two flights side by side with a half landing at the far end, the
+    first on the `first` half; `l` one flight, a quarter landing in the far corner, a second flight to the `first`
+    side. Any other form is built straight, with a note."""
     if poly.is_empty:
         return
     mrr = poly.minimum_rotated_rectangle
     cs = list(mrr.exterior.coords)[:4]
     e1 = (cs[1][0] - cs[0][0], cs[1][1] - cs[0][1])
     e2 = (cs[2][0] - cs[1][0], cs[2][1] - cs[1][1])
+    up = st.get("up")
     d = up if up and math.hypot(*up) > 0 else (e1 if math.hypot(*e1) >= math.hypot(*e2) else e2)
     ang = math.degrees(math.atan2(d[1], d[0]))
     c = mrr.centroid
     r = affinity.rotate(poly, -ang, origin=c)
     x0, y0, x1, y1 = r.bounds
     n = max(3, int(round(rise_total / STEP_RISE)))
-    m = n if closed else n - 1
-    for i in range(m):
-        piece = r.intersection(box(x0 + (x1 - x0) * i / m, y0 - 1, x0 + (x1 - x0) * (i + 1) / m, y1 + 1))
-        _add(out, "stair", affinity.rotate(piece, ang, origin=c), level, level + (i + 1) * rise_total / n,
-             storey, f"{storey}:stair{k}")
+    rise = rise_total / n
+    sid = f"{storey}:stair{k}"
+
+    def put(bx, top, z0):
+        _add(out, "stair", affinity.rotate(r.intersection(bx), ang, origin=c), z0, top, storey, sid)
+
+    if closed:   # outside steps: solid, as drawn from base to top
+        for i in range(n):
+            put(box(x0 + (x1 - x0) * i / n, y0 - 1, x0 + (x1 - x0) * (i + 1) / n, y1 + 1), level + (i + 1) * rise_total / n, level)
+        return
+
+    def flight(a, b, wa, wb, first_step, count, along_y=False):
+        """`count` steps from a to b along x (along y with `along_y`; b < a runs back), wa..wb wide, the first one
+        `first_step` risers up. Each step is a slab from STAIR_WAIST under its tread's front edge to its top."""
+        for j in range(count):
+            u0, u1 = a + (b - a) * j / count, a + (b - a) * (j + 1) / count
+            top = level + (first_step + j) * rise
+            bx = box(wa, min(u0, u1), wb, max(u0, u1)) if along_y else box(min(u0, u1), wa, max(u0, u1), wb)
+            put(bx, top, max(level, top - rise - STAIR_WAIST))
+
+    def landing(bx, step):
+        top = level + step * rise
+        put(bx, top, max(level, top - STAIR_WAIST))
+
+    form = st.get("form") or "straight"
+    if form not in ("straight", "u", "l"):
+        notes.append(f"stair form {form} built as one straight flight: {sid}")
+        form = "straight"
+    left = st.get("first") == "left"
+    L, W = x1 - x0, y1 - y0
+    if form == "straight":
+        flight(x0, x1, y0, y1, 1, n - 1)
+        return
+    if form == "u":
+        fw = (W - STAIR_WELL) / 2
+        deep = min(fw, L / 3)
+        run1 = run2 = L - deep
+    else:
+        fw = deep = min(L, W) / 2
+        run1, run2 = L - fw, W - fw
+    h = 1 + int(round((n - 2) * run1 / (run1 + run2)))   # the landing's riser: the steps share the two runs
+    lo, hi = (y0, y0 + fw), (y1 - fw, y1)                # the right and the left half, seen going up along x
+    if form == "u":
+        one, two = (hi, lo) if left else (lo, hi)
+        flight(x0, x1 - deep, *one, 1, h - 1)
+        landing(box(x1 - deep, y0, x1, y1), h)
+        flight(x1 - deep, x0, *two, h + 1, n - 1 - h)
+    else:   # l: the first flight runs on the side away from the turn; the second runs to the turn's side
+        one = lo if left else hi
+        flight(x0, x1 - fw, *one, 1, h - 1)
+        landing(box(x1 - fw, one[0], x1, one[1]), h)
+        a, b = (y0 + fw, y1) if left else (y1 - fw, y0)
+        flight(a, b, x1 - fw, x1, h + 1, n - 1 - h, along_y=True)
 
 
 def _balcony(out, poly, fp, b, level, storey, k, below=None, ground=False):

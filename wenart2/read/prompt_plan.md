@@ -10,7 +10,7 @@ Write this JSON:
      "outline":   [[x, y], ...],
      "rooms":     [ {"id", "name", "type", "flat", "area_text", "outline", "ev", "conf", "by"} ],
      "openings":  [ {"id", "kind", "at", "rooms", "width", "height", "sill", "tag", "ev", "conf", "by"} ],
-     "stairs":    [ {"outline", "form", "up", "base", "top", "ev", "conf", "by"} ],
+     "stairs":    [ {"outline", "form", "up", "first", "base", "top", "ev", "conf", "by"} ],
      "balconies": [ {"kind", "outline", "flat", "railing", "area_text", "ev", "conf", "by"} ],
      "unread":    [ "..." ]}
 
@@ -26,6 +26,8 @@ Write this JSON:
 - `stairs`: the outline of the flights and landings; `up` is the direction of the first flight going up. When a stair
   does not climb one whole storey from this floor (outside steps from the ground up to the floor, steps to a raised
   part), also write `base` and `top`: the levels in metres of its foot and its head, as the level marks give them.
+  For a `u` or `l` stair write `first` ("left" or "right", seen going up along `up`) as the arrow and the riser
+  numbers show it: the half the first flight of a `u` takes, the side an `l` turns to.
 - `balconies`: balconies and terraces with their outlines; `railing` when the drawing shows which kind.
 - `anchor`: the crossing of the two `anchor_axes` on this sheet, named as drawn ("3/C"), `at` in this sheet's
   drawing units: the x of the up axis and the y of the across axis (from the axis bubbles' texts in `<id>.json`).

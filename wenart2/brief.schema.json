@@ -479,6 +479,13 @@
           "$ref": "#/$defs/pt",
           "description": "direction of the first flight going up, as [dx, dy]"
         },
+        "first": {
+          "enum": [
+            "left",
+            "right"
+          ],
+          "description": "seen going up along `up`: a u stair's first flight takes this half of the box (the second comes back on the other); an l stair turns to this side at its landing. Left out means right"
+        },
         "base": {
           "type": "number",
           "description": "level in m where the flight starts; only when it does not climb one whole storey from this floor (outside steps: the ground level drawn)"
