@@ -38,6 +38,10 @@ for some kinds `name`, and `set` with only the fields that change:
   the slope turns) and `break_in` (how far that line lies inside the eaves edge, measured level, in metres).
 - `"what": "plane"`, `name` the plane's id: `low` (the level of its lowest edge, at the top of the roof's surface),
   `high` (its highest edge), `pitch` (degrees). A section cuts a plane along or across its fall: say in `ev` which.
+  The job file gives each plane's run (metres from its low edge to its high edge, measured level along its fall), so
+  `high = low + tan(pitch) * run`. A plane's high edge can lie further back than the wall the section draws it against:
+  work `high` out from the drawn slope and the run, do not take the level at that wall. A plane with no `high` is cut
+  flat at the roof's `top`; when the drawing shows its slope going on above that, give its `high`.
 - `"what": "flat"`, `name` its id: `level` (a tower's or flat roof's top; a terrace's floor).
 - `"what": "extra"`, `name` its id: `kind`, `z0`, `z1`. Or, when the extra is not there at all, `"set": {"drop": true}`
   (nothing else in `set`): the part leaves the model. Example: `{"id": "s4", "what": "extra", "name": "x2", "set": {"drop": true}}`

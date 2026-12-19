@@ -40,7 +40,13 @@ def _plane_line(p, roof, ceil, u):
     for k, built in (("low", low), ("high", high), ("pitch", pitch)):
         v = p.get(k)
         shown.append(f"{k} {_r(v)}" if v is not None else f"{k} null (the build: {_r(built)})")
-    return f"- {p['id']}: " + ", ".join(shown)
+    line = f"- {p['id']}: " + ", ".join(shown) + f"; run {_r(run)} m from its low edge to its high edge"
+    own = next((v for v in (p.get("pitch"), roof.get("pitch")) if v is not None), None)
+    top = roof.get("top")
+    if p.get("high") is None and own is not None and top is not None and low + math.tan(math.radians(own)) * run > top + 0.05:
+        line += (f" (it has no high, so it is cut flat at the roof's top {_r(top)}; its slope would reach "
+                 f"{_r(low + math.tan(math.radians(own)) * run)} at its high edge)")
+    return line
 
 
 def model_now(brief) -> list[str]:
