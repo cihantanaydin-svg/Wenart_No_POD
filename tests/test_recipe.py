@@ -1711,3 +1711,84 @@ def test_a_wall_part_from_a_plan_ends_under_a_roof_of_one_form(brief):
     (col,) = extra_prisms(m, "col")
     under = min(top_of(m, (x, y), "roof:gable") for x in (-0.2, 0.2) for y in (-0.2, 0.2)) - recipe.ROOF_SLAB
     assert 6.0 < col["z1"] < 12.0 and col["z1"] == pytest.approx(under, abs=1e-6)
+
+
+# ---------------------------------------------------------------- light wells and shafts
+
+WELL = rect(650, 500, 950, 775)    # model x 1.5 .. 4.5, y 1.0 .. 3.75; its middle (3.0, 2.4)
+MID = (3.0, 2.4)
+
+
+def roofed(m, pt, z0=6.0):
+    """Some roof slab over the plan point between z0 and z0 + 4 m."""
+    return any(solid_at(m, "roof", pt, z0 + 0.05 * k) for k in range(81))
+
+
+def with_well(brief, kind="lightwell", name="AYDINLIK", form=None, top_only=False):
+    """The fixture house with a void on both storeys (or on the top storey alone); the other rooms shrink round it."""
+    b = copy.deepcopy(brief)
+    g, f = b["storeys"]
+    well = {**copy.deepcopy(g["rooms"][1]), "id": "well", "name": name, "type": kind, "flat": None, "area_text": None,
+            "outline": WELL}
+    g["rooms"][1]["outline"] = rect(625, 25, 975, 475)
+    f["rooms"] = [{**f["rooms"][0], "outline": rect(25, 25, 975, 475)},
+                  {**f["rooms"][0], "id": "yatak2", "outline": rect(25, 500, 625, 775)}, copy.deepcopy(well)]
+    if not top_only:
+        g["rooms"].append(well)
+    if form:
+        b["roof"] = {**b["roof"], "form": form}
+    validate(b)
+    return b
+
+
+@pytest.mark.parametrize("form", ["gable", "flat"])
+def test_a_light_well_is_open_from_its_floor_to_the_sky(brief, form):
+    m = recipe.build(with_well(brief, form=form))
+    assert solid_at(m, "floor", MID, -0.1)                       # the well's bottom stays
+    assert not solid_at(m, "floor", MID, 2.9)                    # no floor over it on the upper storey
+    assert solid_at(m, "floor", (-3.0, -2.0), 2.9)               # the rest of that floor is there
+    assert not any(solid_at(m, "ceiling", MID, z) for z in (5.8, 5.9, 6.0))   # no ceiling of its own
+    assert solid_at(m, "ceiling", (-3.0, -2.0), 5.9)
+    assert not roofed(m, MID)   # the roof is open over it
+    assert roofed(m, (-3.0, -2.0))
+    for z in (1.5, 4.5):                                         # its sides are walls on both storeys
+        assert solid_at(m, "wall", (1.4, 2.4), z) and solid_at(m, "wall", (3.0, 0.9), z)
+    if form == "gable":                                          # and up to the roof's underside in the attic
+        assert solid_at(m, "wall", (1.4, 2.4), 6.3) and solid_at(m, "wall", (3.0, 0.9), 6.3)
+        assert not solid_at(m, "wall", MID, 6.3)
+
+
+def test_a_shaft_has_no_floors_but_a_closed_roof(brief):
+    m = recipe.build(with_well(brief, "shaft", "TESİSAT ŞAFTI"))
+    assert solid_at(m, "floor", MID, -0.1) and not solid_at(m, "floor", MID, 2.9)
+    assert solid_at(m, "ceiling", MID, 5.9)
+    assert roofed(m, MID)
+    assert not any(p["id"].endswith(":well") for p in m.prisms)
+
+
+def test_a_shaft_named_a_light_well_is_a_light_well(brief):
+    m = recipe.build(with_well(brief, "shaft", "Aydınlık Boşluğu"))
+    assert not solid_at(m, "floor", MID, 2.9) and not solid_at(m, "ceiling", MID, 5.9)
+    assert not roofed(m, MID)
+
+
+def test_a_light_well_on_the_top_storey_alone_keeps_its_floor(brief):
+    m = recipe.build(with_well(brief, top_only=True))
+    assert solid_at(m, "floor", MID, 2.9) and not solid_at(m, "ceiling", MID, 5.9)
+
+
+def test_a_light_well_goes_through_a_storey_that_shares_a_plan(brief):
+    b = with_well(brief)
+    b["storeys"].append({**copy.deepcopy(b["storeys"][1]), "name": "2. KAT", "level": 6.0, "like": "1. KAT"})
+    validate(b)
+    m = recipe.build(b)
+    assert not solid_at(m, "floor", MID, 2.9) and not solid_at(m, "floor", MID, 5.9)
+    assert not solid_at(m, "ceiling", MID, 8.9) and solid_at(m, "wall", (1.4, 2.4), 7.5)
+    assert not roofed(m, MID, 9.0)
+
+
+def test_a_light_well_under_a_roof_of_planes_is_open(brief):
+    m = recipe.build(with_planes(with_well(brief), gable_planes()))
+    assert not roofed(m, MID)
+    assert roofed(m, (-3.0, -2.0))
+    assert solid_at(m, "wall", (1.4, 2.4), 6.3)

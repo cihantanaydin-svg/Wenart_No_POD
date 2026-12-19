@@ -18,6 +18,8 @@ Write this JSON:
   "inferred"). `name` as drawn. `area_text` is the area written in the room (null when none). `outline` runs along
   the inner faces of the room's walls, corner by corner; the room's label and area text lie inside it. `flat` is
   the flat the room belongs to (as drawn, or A, B, ... from left to right); null for the stair hall, lift, shafts.
+  A light well (AYDINLIK, AYDINLIK BOŞLUĞU, IŞIKLIK) is type "lightwell": a void open to the sky through every floor
+  above it and the roof. ŞAFT, TESİSAT ŞAFTI, HAVALANDIRMA BACASI are type "shaft": a closed duct.
 - Mirrored flats: write both halves in full. Rooms of an unlabelled half take their twin's names (`by`: "inferred").
 - `openings`: every door, window and glazed door (a door that is mostly glass, to a balcony or terrace). `at` is
   the two ends of the opening on the centre line of its wall. `rooms` are the ids on its two sides, "out" for
