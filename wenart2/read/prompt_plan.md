@@ -43,7 +43,8 @@ Write this JSON:
   answers a need, use the note and do not list the need again. Leave `needs` out when the sheet gives everything.
 - A plan that draws no windows at all (no window symbol and no window tag on the whole sheet) still stands in a
   building with windows: the rule is to guess them and flag them. Give every room that lies on an outer wall one
-  window in the middle of that wall (a living room: a wider one, or a glazed door where it has a balcony), and a wet
+  window in the middle of that wall (a living room: a wider one), every balcony and terrace one glazed door from the
+  room behind it (a balcony nobody can step onto is wrong), and a wet
   room beside a light well a small one onto the well; each with `by` "inferred" and `conf` at most 0.3; and write the
   `needs` entry "windows". On a plan that draws some windows, never add one: a room without a drawn window has none.
 - Before you answer, check each rectangular room: width times depth from your corners (times `unit_m` squared)
